@@ -39,7 +39,7 @@ import type {
 } from "./protocol.ts";
 
 import type { Server } from "node:http";
-import { startMcpHttpServer, closeStreamableHttpServer, getHttpSessionCount } from "@omni-sql/mcp-server";
+import { startMcpHttpServer, closeStreamableHttpServer, getHttpActiveRequestCount } from "@omni-sql/mcp-server";
 import { handlers, mcpAccessFor, mcpApprovalFor, runReadOnlyQuery } from "./handlers.ts";
 
 const MCP_APPROVAL_REQUIRED_MESSAGE = "This connection requires desktop approval for MCP SQL execution";
@@ -53,7 +53,7 @@ export async function closeMcpHttp(): Promise<void> {
 }
 function httpStatus(): McpHttpStatus {
   const address = httpServer?.address();
-  return { endpoint: address && typeof address !== "string" ? `http://127.0.0.1:${address.port}/mcp` : null, sessions: httpServer ? getHttpSessionCount(httpServer) : 0 };
+  return { endpoint: address && typeof address !== "string" ? `http://127.0.0.1:${address.port}/mcp` : null, activeRequests: httpServer ? getHttpActiveRequestCount(httpServer) : 0 };
 }
 
 /** Query values are data, not connection configuration: preserve positional cells. */

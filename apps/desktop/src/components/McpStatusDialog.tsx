@@ -26,7 +26,7 @@ export function McpStatusDialog({ open, onOpenChange, state, status, error }: Mc
   const [section, setSection] = useState<"configuration" | "activity">("configuration");
   const [client, setClient] = useState<"copilot" | "stdio" | "http">("copilot");
   const [config, setConfig] = useState<McpLauncherConfig | null>(null);
-  const [http, setHttp] = useState<McpHttpStatus>({ endpoint: null, sessions: 0 });
+  const [http, setHttp] = useState<McpHttpStatus>({ endpoint: null, activeRequests: 0 });
   const [httpToken, setHttpToken] = useState("");
   const [httpPort, setHttpPort] = useState("41922");
   const [httpOrigins, setHttpOrigins] = useState("");
@@ -41,7 +41,7 @@ export function McpStatusDialog({ open, onOpenChange, state, status, error }: Mc
   const label = state === "connected" ? t("mcpConnected") : state === "error" ? t("mcpError") : state === "listening" ? t("mcpListening") : t("mcpInactive");
   const color = state === "connected" ? tokens.colorPaletteGreenForeground1 : state === "error" ? tokens.colorPaletteRedForeground1 : state === "listening" ? tokens.colorPaletteYellowForeground1 : tokens.colorNeutralForeground2;
   const endpoint = safeHttpEndpoint(http.endpoint);
-  const refreshHttp = () => backend.call<McpHttpStatus>("mcp.http.status", undefined).then((value) => setHttp({ endpoint: value.endpoint ?? null, sessions: value.sessions ?? 0 })).catch((reason: unknown) => setHttpError(reason instanceof Error ? reason.message : String(reason)));
+  const refreshHttp = () => backend.call<McpHttpStatus>("mcp.http.status", undefined).then((value) => setHttp({ endpoint: value.endpoint ?? null, activeRequests: value.activeRequests ?? 0 })).catch((reason: unknown) => setHttpError(reason instanceof Error ? reason.message : String(reason)));
   const changeHttp = async () => {
     setHttpBusy(true);
     setHttpError(null);
@@ -111,7 +111,7 @@ export function McpStatusDialog({ open, onOpenChange, state, status, error }: Mc
               <div className="omni-mcp-stat"><span>{t("mcpDesktopUi")}</span><strong className={status?.uiConnected ? "is-ok" : undefined}>{status?.uiConnected ? t("mcpReady") : t("mcpNotReady")}</strong></div>
               <div className="omni-mcp-stat"><span>{t("mcpQueue")}</span><strong>{status?.queueSize ?? 0}</strong></div>
               <div className="omni-mcp-stat"><span>{t("mcpInFlight")}</span><strong>{status?.inFlight ?? 0}</strong></div>
-              <div className="omni-mcp-stat"><span>{t("mcpHttpSessions")}</span><strong>{http.sessions}</strong></div>
+              <div className="omni-mcp-stat"><span>{t("mcpHttpActiveRequests")}</span><strong>{http.activeRequests}</strong></div>
             </div>
 
             {(error || configError) && <div className="omni-mcp-error" role="alert">{error ?? configError}</div>}

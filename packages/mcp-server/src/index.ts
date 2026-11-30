@@ -1,9 +1,10 @@
-import { timingSafeEqual, randomUUID } from "node:crypto";
+import { timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server as HttpServer, type ServerResponse } from "node:http";
 import { isIP } from "node:net";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { createMcpHandler, McpServer, type McpHttpHandler, type Transport } from "@modelcontextprotocol/server";
+import type { SkillCatalog } from "@modelcontextprotocol/server/ext/skills";
+import { serveStdio, type StdioServerHandle } from "@modelcontextprotocol/server/stdio";
+import { toNodeHandler, type NodeMcpRequestHandler } from "@modelcontextprotocol/node";
 import { z } from "zod";
 import { MCP_DEFAULT_QUERY_LIMIT, MCP_MAX_QUERY_LIMIT } from "@omni-sql/ts-types";
 import {
@@ -18,9 +19,11 @@ import {
   readRuntimeDescriptor,
   type RuntimeDescriptor,
 } from "./backend-client.ts";
+import { loadOmniSqlSkills } from "./skills.ts";
 
 export { BackendClientError, BackendMcpClient, mcpToolNames, readRuntimeDescriptor } from "./backend-client.ts";
 export type { RuntimeDescriptor } from "./backend-client.ts";
+export { loadOmniSqlSkills, OMNI_SQL_SKILL_FILES } from "./skills.ts";
 
 export type McpTransportMode = "stdio" | "streamable-http";
 
@@ -30,8 +33,8 @@ export interface StreamableHttpServerOptions {
   httpToken?: string;
   /** @deprecated Use httpToken. Kept for callers of initial Streamable HTTP API. */
   authToken?: string;
-  maxSessions?: number;
-  sessionIdleTimeoutMs?: number;
+  /** Requests served at once; further requests get 503 until one finishes. */
+  maxConcurrentRequests?: number;
   allowedOrigins?: readonly string[];
   allowedHosts?: readonly string[];
 }
@@ -39,8 +42,25 @@ export interface StreamableHttpServerOptions {
 export const DEFAULT_MCP_HTTP_HOST = "127.0.0.1";
 export const DEFAULT_MCP_HTTP_PORT = 41922;
 export const MCP_HTTP_PATH = "/mcp";
-export const DEFAULT_MCP_HTTP_MAX_SESSIONS = 16;
-export const DEFAULT_MCP_HTTP_SESSION_IDLE_TIMEOUT_MS = 15 * 60 * 1_000;
+export const DEFAULT_MCP_HTTP_MAX_CONCURRENT_REQUESTS = 16;
+
+declare const __OMNI_SQL_VERSION__: string | undefined;
+/** Release version injected by build.mjs; source runs (tests, dev) report a dev version. */
+export const MCP_SERVER_VERSION = typeof __OMNI_SQL_VERSION__ === "string" && __OMNI_SQL_VERSION__
+  ? __OMNI_SQL_VERSION__
+  : "0.0.0-dev";
+
+export const MCP_SERVER_INSTRUCTIONS = [
+  "omni-sql exposes the user's local omni-sql desktop SQL IDE and its database connections.",
+  "Start with listConnections or getActiveConnectionContext and check each connection's environment and mcpAccess before acting; be conservative on production.",
+  "Use getSchemaSummary (filtered and paged), getTableIndexes and explainSql to understand the database before writing SQL; they never change data.",
+  "executeSql always waits for the user's approval in the desktop, may modify data and is row- and byte-limited: pass a small limit and read rowsMoreAvailable/truncated.",
+  "To change the SQL in the user's editor, use proposeSqlEdit; the user accepts or rejects it and it never executes anything.",
+  "Clients that support MCP skills can load the omni-sql skills for complete workflows (safe execution, fixing a failed query, optimizing a query, exploring a schema).",
+].join(" ");
+
+/** Tool, prompt and resource lists are static for the life of the process. */
+const LIST_CACHE_TTL_MS = 60 * 60 * 1_000;
 
 export function isLoopbackHost(host: string): boolean {
   const normalized = host.toLowerCase();
@@ -97,6 +117,60 @@ const schemaSummaryInputSchema = z.object({
   offset: z.number().int().min(0).optional(),
   limit: z.number().int().min(1).max(100).optional(),
 }).strict();
+
+// Output schemas describe the documented fields so clients can rely on them. They are
+// loose (extra fields allowed) because the desktop backend owns these payloads; executeSql
+// stays strict because its shape is bounded and assembled by the backend for MCP only.
+const connectionSummaryOutput = z.object({
+  connectionId: z.string(),
+  label: z.string(),
+  dialect: z.string(),
+  mcpAccess: z.enum(["read", "write"]),
+  environment: z.object({ id: z.string(), name: z.string() }).loose().optional(),
+}).loose();
+const getActiveSqlOutputSchema = z.object({
+  sql: z.string(),
+  dialect: z.string().nullable().describe("Dialect of the active tab's connection; null when it has no connection."),
+}).loose();
+const listConnectionsOutputSchema = z.object({
+  activeConnectionId: z.string().nullable(),
+  connections: z.array(connectionSummaryOutput),
+}).loose();
+const schemaSummaryOutputSchema = z.object({
+  connectionId: z.string(),
+  schemas: z.array(z.object({
+    name: z.string(),
+    relations: z.array(z.object({
+      name: z.string(),
+      kind: z.enum(["table", "view"]),
+      columns: z.array(z.object({ name: z.string(), dataType: z.string() }).loose()),
+    }).loose()),
+  }).loose()),
+  nextOffset: z.number().int().min(0).optional().describe("Pass as offset to read the next page; absent on the last page."),
+}).loose();
+const tableIndexesOutputSchema = z.object({
+  connectionId: z.string(),
+  indexes: z.array(z.object({
+    name: z.string(),
+    unique: z.boolean(),
+    primary: z.boolean(),
+    columns: z.array(z.string()),
+  }).loose()),
+}).loose();
+const explainSqlOutputSchema = z.object({
+  connectionId: z.string(),
+  textual: z.string(),
+  format: z.enum(["text", "json", "xml", "dot"]),
+}).loose();
+const latestSqlExecutionErrorOutputSchema = z.object({
+  error: z.object({
+    message: z.string(),
+    code: z.string().optional(),
+    position: z.object({ start: z.number(), end: z.number().optional() }).loose().optional()
+      .describe("Character offsets into the SQL returned by getActiveSql."),
+  }).loose().nullable(),
+}).loose();
+const proposeSqlEditOutputSchema = z.object({ approved: z.boolean() }).loose();
 const executeSqlOutputSchema = z.object({
   connectionId: z.string(),
   columns: z.array(z.object({ name: z.string(), dataType: z.string(), nullable: z.boolean() })),
@@ -163,148 +237,175 @@ export class DesktopUnavailableBackend implements McpToolBackend {
   }
 }
 
-export function createMcpServer(client: McpToolBackend): McpServer {
-  const server = new McpServer({ name: "omni-sql", version: "0.0.0" });
+export interface CreateMcpServerOptions {
+  /** Skill catalog served through the MCP Skills extension; omitted means no skills. */
+  skills?: SkillCatalog;
+}
+
+const READ_ONLY = { readOnlyHint: true, destructiveHint: false, openWorldHint: false } as const;
+
+export function createMcpServer(client: McpToolBackend, options: CreateMcpServerOptions = {}): McpServer {
+  const server = new McpServer({
+    name: "omni-sql",
+    title: "omni-sql",
+    version: MCP_SERVER_VERSION,
+    description: "Local omni-sql desktop SQL IDE: schema, plans and approved SQL execution.",
+  }, {
+    instructions: MCP_SERVER_INSTRUCTIONS,
+    cacheHints: {
+      "tools/list": { ttlMs: LIST_CACHE_TTL_MS, cacheScope: "private" },
+      "server/discover": { ttlMs: LIST_CACHE_TTL_MS, cacheScope: "private" },
+    },
+  });
 
   server.registerTool(
     "getActiveSql",
     {
+      title: "Read active SQL",
       description: "Read SQL from active Omni SQL tab.",
       inputSchema: emptyInputSchema,
-      annotations: { readOnlyHint: true, destructiveHint: false },
+      outputSchema: getActiveSqlOutputSchema,
+      annotations: READ_ONLY,
     },
-    async (input, extra) => invoke(() => {
+    async (input, ctx) => invoke(() => {
       emptyInputSchema.parse(input);
-      return client.call("getActiveSql", {}, extra.signal);
+      return client.call("getActiveSql", {}, ctx.mcpReq.signal);
     }),
   );
 
   server.registerTool(
     "getActiveConnectionContext",
     {
+      title: "Read active connection",
       description: "Read safe context for the active Omni SQL connection: id, label, dialect, MCP access level and environment (e.g. development, staging, production).",
       inputSchema: emptyInputSchema,
-      annotations: { readOnlyHint: true, destructiveHint: false },
+      outputSchema: connectionSummaryOutput,
+      annotations: READ_ONLY,
     },
-    async (input, extra) => invoke(() => {
+    async (input, ctx) => invoke(() => {
       emptyInputSchema.parse(input);
-      return client.call("getActiveConnectionContext", {}, extra.signal);
+      return client.call("getActiveConnectionContext", {}, ctx.mcpReq.signal);
     }),
   );
 
   server.registerTool(
     "listConnections",
     {
+      title: "List connections",
       description: "List Omni SQL connections available to MCP with id, label, dialect, MCP access level and environment, plus the active connection id. Pass a connectionId to the other tools to work on a connection other than the active one; check the environment before targeting production.",
       inputSchema: emptyInputSchema,
-      annotations: { readOnlyHint: true, destructiveHint: false },
+      outputSchema: listConnectionsOutputSchema,
+      annotations: READ_ONLY,
     },
-    async (input, extra) => invoke(() => {
+    async (input, ctx) => invoke(() => {
       emptyInputSchema.parse(input);
-      return client.call("listConnections", {}, extra.signal);
+      return client.call("listConnections", {}, ctx.mcpReq.signal);
     }),
   );
 
   server.registerTool(
     "getSchemaSummary",
     {
+      title: "Read schema summary",
       description: "Read schema summary for a connection (the active one unless connectionId is given). Use schema/table filters and offset/limit to page large databases.",
       inputSchema: schemaSummaryInputSchema,
-      annotations: { readOnlyHint: true, destructiveHint: false },
+      outputSchema: schemaSummaryOutputSchema,
+      annotations: READ_ONLY,
     },
-    async (input, extra) => invoke(() => {
-      return client.call("getSchemaSummary", schemaSummaryInputSchema.parse(input), extra.signal);
-    }),
+    async (input, ctx) => invoke(() => client.call("getSchemaSummary", schemaSummaryInputSchema.parse(input), ctx.mcpReq.signal)),
   );
 
   server.registerTool(
     "getTableIndexes",
     {
+      title: "Read table indexes",
       description: "Read indexes for a table in an Omni SQL connection (the active one unless connectionId is given).",
       inputSchema: tableIndexesInputSchema,
-      annotations: { readOnlyHint: true, destructiveHint: false },
+      outputSchema: tableIndexesOutputSchema,
+      annotations: READ_ONLY,
     },
-    async (input, extra) => invoke(() => {
-      const parsed = tableIndexesInputSchema.parse(input);
-      return client.call("getTableIndexes", parsed, extra.signal);
-    }),
+    async (input, ctx) => invoke(() => client.call("getTableIndexes", tableIndexesInputSchema.parse(input), ctx.mcpReq.signal)),
   );
 
   server.registerTool(
     "explainSql",
     {
+      title: "Explain SQL",
       description: "Generate a non-executing query plan on an Omni SQL connection (the active one unless connectionId is given).",
       inputSchema: explainSqlInputSchema,
-      annotations: { readOnlyHint: true, destructiveHint: false },
+      outputSchema: explainSqlOutputSchema,
+      annotations: READ_ONLY,
     },
-    async (input, extra) => invoke(() => {
-      const parsed = explainSqlInputSchema.parse(input);
-      return client.call("explainSql", parsed, extra.signal);
-    }),
+    async (input, ctx) => invoke(() => client.call("explainSql", explainSqlInputSchema.parse(input), ctx.mcpReq.signal)),
   );
 
   server.registerTool(
     "getLatestSqlExecutionError",
     {
+      title: "Read latest SQL error",
       description: "Read latest failed SQL execution error from active Omni SQL tab.",
       inputSchema: getLatestSqlExecutionErrorInputSchema,
-      annotations: { readOnlyHint: true, destructiveHint: false },
+      outputSchema: latestSqlExecutionErrorOutputSchema,
+      annotations: READ_ONLY,
     },
-    async (input, extra) => invoke(() => {
+    async (input, ctx) => invoke(() => {
       getLatestSqlExecutionErrorInputSchema.parse(input);
-      return client.call("getLatestSqlExecutionError", {}, extra.signal);
+      return client.call("getLatestSqlExecutionError", {}, ctx.mcpReq.signal);
     }),
   );
-
 
   server.registerTool(
     "proposeSqlEdit",
     {
+      title: "Propose SQL edit",
       description: "Propose SQL edit for explicit UI approval; never applies it automatically.",
       inputSchema: proposeSqlEditInputSchema,
-      annotations: { readOnlyHint: false, destructiveHint: false },
+      outputSchema: proposeSqlEditOutputSchema,
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     },
-    async (input, extra) => invoke(() => {
-      const parsed = proposeSqlEditInputSchema.parse(input);
-      return client.call("proposeSqlEdit", parsed, extra.signal);
-    }),
+    async (input, ctx) => invoke(() => client.call("proposeSqlEdit", proposeSqlEditInputSchema.parse(input), ctx.mcpReq.signal)),
   );
 
   server.registerTool("executeSql", {
+    title: "Execute SQL (requires approval)",
     description: `Execute SQL after explicit approval in the desktop. Runs on the active connection unless connectionId suggests another one; the user can change the connection when approving, and the result's connectionId is the one actually used. Defaults to ${MCP_DEFAULT_QUERY_LIMIT} rows, at most ${MCP_MAX_QUERY_LIMIT}. Results are also byte-limited. May modify data or schema.`,
     inputSchema: executeSqlInputSchema,
     outputSchema: executeSqlOutputSchema,
-    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false },
-  }, async (input, extra) => invoke(() => client.call("executeSql", executeSqlInputSchema.parse(input), extra.signal)));
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+  }, async (input, ctx) => invoke(() => client.call("executeSql", executeSqlInputSchema.parse(input), ctx.mcpReq.signal)));
+
+  options.skills?.attach(server);
   return server;
 }
 
-export async function startMcpServer(
+/** Builds a server with the bundled skills; transports call it once per connection or request. */
+async function createServerWithSkills(client: McpToolBackend): Promise<McpServer> {
+  return createMcpServer(client, { skills: await loadOmniSqlSkills() });
+}
+
+/**
+ * Serves the tools over STDIO for 2026-07-28 clients and 2025-era clients alike.
+ * `transport` replaces process stdin/stdout (tests and embedding).
+ */
+export function startMcpServer(
   descriptor: RuntimeDescriptor,
-  transport = new StdioServerTransport(),
-): Promise<void> {
-  await createMcpServer(new BackendMcpClient(descriptor)).connect(transport);
+  transport?: Transport,
+): StdioServerHandle {
+  const client = new BackendMcpClient(descriptor);
+  return serveStdio(() => createServerWithSkills(client), transport ? { transport } : {});
 }
 
 /** Serves the same tools and schemas over STDIO, but every call reports that the desktop is not running. */
-export async function startStandaloneMcpServer(transport = new StdioServerTransport()): Promise<void> {
-  await createMcpServer(new DesktopUnavailableBackend()).connect(transport);
+export function startStandaloneMcpServer(transport?: Transport): StdioServerHandle {
+  const client = new DesktopUnavailableBackend();
+  return serveStdio(() => createServerWithSkills(client), transport ? { transport } : {});
 }
 
-type HttpSession = {
-  server: McpServer;
-  transport: StreamableHTTPServerTransport;
-  idleTimer?: ReturnType<typeof setTimeout>;
-  activeRequests: number;
-  tracked: boolean;
-  disposed: boolean;
-};
-
 type HttpServerState = {
-  sessions: Map<string, HttpSession>;
-  maxSessions: number;
-  sessionIdleTimeoutMs: number;
-  pendingInitializations: number;
+  activeRequests: number;
+  maxConcurrentRequests: number;
+  handler: McpHttpHandler;
+  nodeHandler: NodeMcpRequestHandler;
 };
 
 class HttpRequestError extends Error {
@@ -439,87 +540,24 @@ async function readJsonBody(request: IncomingMessage): Promise<unknown> {
   }
 }
 
-function isInitializeRequest(value: unknown): boolean {
-  const messages = Array.isArray(value) ? value : [value];
-  return messages.some((message) => (
-    typeof message === "object"
-    && message !== null
-    && !Array.isArray(message)
-    && "method" in message
-    && message.method === "initialize"
-  ));
-}
-
-function forgetSession(state: HttpServerState, session: HttpSession): void {
-  if (session.idleTimer) clearTimeout(session.idleTimer);
-  session.idleTimer = undefined;
-  session.tracked = false;
-  for (const [sessionId, candidate] of state.sessions) {
-    if (candidate === session) state.sessions.delete(sessionId);
-  }
-}
-
-function armSessionIdleTimer(state: HttpServerState, session: HttpSession): void {
-  if (session.disposed || !session.tracked || session.activeRequests > 0) return;
-  if (session.idleTimer) clearTimeout(session.idleTimer);
-  session.idleTimer = setTimeout(() => {
-    session.idleTimer = undefined;
-    if (session.activeRequests > 0) return;
-    void disposeSession(state, session);
-  }, state.sessionIdleTimeoutMs);
-  session.idleTimer.unref?.();
-}
-
-function touchSession(state: HttpServerState, session: HttpSession): void {
-  armSessionIdleTimer(state, session);
-}
-
-function beginSessionRequest(session: HttpSession): void {
-  if (session.idleTimer) clearTimeout(session.idleTimer);
-  session.idleTimer = undefined;
-  session.activeRequests += 1;
-}
-
-function endSessionRequest(state: HttpServerState, session: HttpSession): void {
-  session.activeRequests = Math.max(0, session.activeRequests - 1);
-  if (session.activeRequests === 0) touchSession(state, session);
-}
-
-async function disposeSession(state: HttpServerState, session: HttpSession): Promise<void> {
-  if (session.disposed) return;
-  session.disposed = true;
-  forgetSession(state, session);
-  try {
-    await session.server.close();
-  } catch {
-    await session.transport.close().catch(() => undefined);
-  }
-}
-
-function sessionOptions(options: StreamableHttpServerOptions): {
+function httpOptions(options: StreamableHttpServerOptions): {
   httpToken: string;
-  maxSessions: number;
-  sessionIdleTimeoutMs: number;
+  maxConcurrentRequests: number;
 } {
   const httpToken = options.httpToken ?? options.authToken;
   if (typeof httpToken !== "string" || !httpToken || httpToken.length > MAX_TOKEN_LENGTH) {
     throw new Error("MCP HTTP token must be configured with OMNI_SQL_MCP_HTTP_TOKEN");
   }
-  const maxSessions = options.maxSessions ?? DEFAULT_MCP_HTTP_MAX_SESSIONS;
-  if (!Number.isSafeInteger(maxSessions) || maxSessions < 1) {
-    throw new Error("MCP HTTP max sessions must be a positive integer");
+  const maxConcurrentRequests = options.maxConcurrentRequests ?? DEFAULT_MCP_HTTP_MAX_CONCURRENT_REQUESTS;
+  if (!Number.isSafeInteger(maxConcurrentRequests) || maxConcurrentRequests < 1) {
+    throw new Error("MCP HTTP max concurrent requests must be a positive integer");
   }
-  const sessionIdleTimeoutMs = options.sessionIdleTimeoutMs ?? DEFAULT_MCP_HTTP_SESSION_IDLE_TIMEOUT_MS;
-  if (!Number.isSafeInteger(sessionIdleTimeoutMs) || sessionIdleTimeoutMs < 1) {
-    throw new Error("MCP HTTP session idle timeout must be a positive integer");
-  }
-  return { httpToken, maxSessions, sessionIdleTimeoutMs };
+  return { httpToken, maxConcurrentRequests };
 }
 
 async function handleStreamableHttpRequest(
   request: IncomingMessage,
   response: ServerResponse,
-  client: BackendMcpClient,
   state: HttpServerState,
   options: StreamableHttpServerOptions,
 ): Promise<void> {
@@ -546,22 +584,22 @@ async function handleStreamableHttpRequest(
     writeHttpError(response, 401, "unauthorized");
     return;
   }
-  if (request.method !== "POST" && request.method !== "GET" && request.method !== "DELETE") {
+  // The endpoint is stateless (2026-07-28 and stateless 2025 serving): every exchange is a
+  // POST; there are no sessions to resume with GET or to end with DELETE.
+  if (request.method !== "POST") {
     request.resume();
-    response.writeHead(405, { allow: "GET, POST, DELETE" });
+    response.writeHead(405, { allow: "POST" });
     response.end();
     return;
   }
-
-  const sessionId = headerValue(request.headers["mcp-session-id"]);
-  const session = sessionId ? state.sessions.get(sessionId) : undefined;
-  if (sessionId && !session) {
+  if (state.activeRequests >= state.maxConcurrentRequests) {
     request.resume();
-    writeHttpError(response, 404, "session not found");
+    writeHttpError(response, 503, "MCP request capacity reached");
     return;
   }
 
-  if (request.method === "POST") {
+  state.activeRequests += 1;
+  try {
     let parsedBody: unknown;
     try {
       parsedBody = await readJsonBody(request);
@@ -572,82 +610,17 @@ async function handleStreamableHttpRequest(
       }
       throw error;
     }
-
-    if (!sessionId && isInitializeRequest(parsedBody)) {
-      if (state.sessions.size + state.pendingInitializations >= state.maxSessions) {
-        writeHttpError(response, 503, "MCP session capacity reached");
-        return;
-      }
-      state.pendingInitializations += 1;
-      const sessionRef: { session?: HttpSession } = {};
-      const transport = new StreamableHTTPServerTransport({
-        sessionIdGenerator: randomUUID,
-        onsessioninitialized: (initializedSessionId) => {
-          if (sessionRef.session) {
-            state.sessions.set(initializedSessionId, sessionRef.session);
-            sessionRef.session.tracked = true;
-            touchSession(state, sessionRef.session);
-          }
-        },
-        onsessionclosed: (closedSessionId) => {
-          const closedSession = state.sessions.get(closedSessionId);
-          if (closedSession) forgetSession(state, closedSession);
-        },
-        enableJsonResponse: true,
-      });
-      const server = createMcpServer(client);
-      const newSession: HttpSession = {
-        server,
-        transport,
-        activeRequests: 0,
-        tracked: false,
-        disposed: false,
-      };
-      sessionRef.session = newSession;
-      beginSessionRequest(newSession);
-      try {
-        await server.connect(transport);
-        await transport.handleRequest(request, response, parsedBody);
-        if (response.statusCode >= 400) await disposeSession(state, newSession);
-      } catch (error) {
-        await disposeSession(state, newSession);
-        throw error;
-      } finally {
-        endSessionRequest(state, newSession);
-        state.pendingInitializations -= 1;
-      }
-      return;
-    }
-
-    if (!session) {
-      writeHttpError(response, 400, "valid MCP session is required");
-      return;
-    }
-    beginSessionRequest(session);
-    try {
-      await session.transport.handleRequest(request, response, parsedBody);
-    } finally {
-      endSessionRequest(state, session);
-    }
-    return;
-  }
-
-  if (!session) {
-    writeHttpError(response, 400, "valid MCP session is required");
-    return;
-  }
-  beginSessionRequest(session);
-  try {
-    await session.transport.handleRequest(request, response);
+    await state.nodeHandler(request, response, parsedBody);
   } finally {
-    endSessionRequest(state, session);
+    state.activeRequests -= 1;
   }
 }
 
-const serverSessionCounts = new WeakMap<HttpServer, () => number>();
-export function getHttpSessionCount(server: HttpServer): number { return serverSessionCounts.get(server)?.() ?? 0; }
+const serverRequestCounts = new WeakMap<HttpServer, () => number>();
+/** MCP requests the HTTP endpoint is serving right now (tool calls awaiting approval included). */
+export function getHttpActiveRequestCount(server: HttpServer): number { return serverRequestCounts.get(server)?.() ?? 0; }
 
-const serverSessionClosers = new WeakMap<HttpServer, () => Promise<void>>();
+const serverHandlers = new WeakMap<HttpServer, McpHttpHandler>();
 const serverClosePromises = new WeakMap<HttpServer, Promise<void>>();
 
 function validateHttpPort(port: number): void {
@@ -665,30 +638,29 @@ function closeHttpListener(server: HttpServer): Promise<void> {
 }
 
 export function createStreamableHttpServer(
-  client: BackendMcpClient,
+  client: McpToolBackend,
   options: StreamableHttpServerOptions = {},
 ): HttpServer {
   requireLoopbackHost(options.host ?? DEFAULT_MCP_HTTP_HOST);
   validateHttpPort(options.port ?? DEFAULT_MCP_HTTP_PORT);
-  const { httpToken, maxSessions, sessionIdleTimeoutMs } = sessionOptions(options);
+  const { httpToken, maxConcurrentRequests } = httpOptions(options);
+  // A fresh McpServer answers each request: no per-client state lives in this process.
+  const handler = createMcpHandler(() => createServerWithSkills(client), { maxRequestBodySize: MAX_REQUEST_BYTES });
   const state: HttpServerState = {
-    sessions: new Map(),
-    maxSessions,
-    sessionIdleTimeoutMs,
-    pendingInitializations: 0,
+    activeRequests: 0,
+    maxConcurrentRequests,
+    handler,
+    nodeHandler: toNodeHandler(handler, { maxRequestBodySize: MAX_REQUEST_BYTES }),
   };
   const server = createServer((request, response) => {
-    handleStreamableHttpRequest(request, response, client, state, { ...options, authToken: httpToken }).catch(() => {
+    handleStreamableHttpRequest(request, response, state, { ...options, authToken: httpToken }).catch(() => {
       writeHttpError(response, 500, "MCP request failed");
     });
   });
-  const closeSessions = async (): Promise<void> => {
-    await Promise.all([...state.sessions.values()].map((session) => disposeSession(state, session)));
-  };
-  serverSessionCounts.set(server, () => state.sessions.size);
-  serverSessionClosers.set(server, closeSessions);
+  serverRequestCounts.set(server, () => state.activeRequests);
+  serverHandlers.set(server, handler);
   server.once("close", () => {
-    void closeSessions();
+    void handler.close().catch(() => undefined);
   });
   return server;
 }
@@ -697,7 +669,7 @@ export async function closeStreamableHttpServer(server: HttpServer): Promise<voi
   const existing = serverClosePromises.get(server);
   if (existing) return existing;
   const closing = (async () => {
-    await serverSessionClosers.get(server)?.();
+    await serverHandlers.get(server)?.close().catch(() => undefined);
     await closeHttpListener(server);
   })();
   serverClosePromises.set(server, closing);
@@ -888,12 +860,12 @@ export async function main(argv = process.argv.slice(2), env = process.env): Pro
   const options = parseMcpCliMode(argv, env);
   if ("standalone" in options) {
     process.stderr.write("[omni-sql-mcp] standalone mode: tools are listed, but every call fails until the desktop app starts the server\n");
-    await startStandaloneMcpServer();
+    startStandaloneMcpServer();
     return;
   }
   const descriptor = await readRuntimeDescriptor(options.descriptorPath);
   if (options.transport === "stdio") {
-    await startMcpServer(descriptor);
+    startMcpServer(descriptor);
     return;
   }
   const server = await startMcpHttpServer(descriptor, {

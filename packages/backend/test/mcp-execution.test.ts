@@ -24,7 +24,6 @@ process.env.OMNI_SQL_PORT = String(address.port);
 const base = `http://127.0.0.1:${address.port}`;
 const httpToken = "mcp-execution-http-token";
 let endpoint = "";
-let session = "";
 let nextId = 0;
 let executions = 0;
 let readOnlyExecutions = 0;
@@ -51,14 +50,20 @@ async function rpc<T>(method: string, params?: unknown): Promise<T> {
   return body.result;
 }
 async function mcp(body: unknown, extra: Record<string, string> = {}, signal?: AbortSignal): Promise<Response> {
-  return fetch(endpoint, { method: "POST", headers: { accept: "application/json, text/event-stream", "content-type": "application/json", authorization: `Bearer ${httpToken}`, ...(session ? { "mcp-session-id": session } : {}), ...extra }, body: JSON.stringify(body), signal });
+  return fetch(endpoint, { method: "POST", headers: { accept: "application/json, text/event-stream", "content-type": "application/json", authorization: `Bearer ${httpToken}`, ...extra }, body: JSON.stringify(body), signal });
+}
+/** 2025-era requests are answered as a one-event SSE stream; 2026-07-28 ones as JSON. */
+async function mcpJson<T>(response: Response): Promise<T> {
+  const text = await response.text();
+  const data = text.split("\n").find((line) => line.startsWith("data:"));
+  return JSON.parse(data ? data.slice("data:".length) : text) as T;
 }
 async function requestExecution(sql: string, limit?: number) {
   await rpc("mcp.ui.next", { listenerId: "execution-ui" });
   const id = ++nextId;
   const controller = new AbortController();
   const result = mcp({ jsonrpc: "2.0", id, method: "tools/call", params: { name: "executeSql", arguments: { sql, ...(limit === undefined ? {} : { limit }) } } }, {}, controller.signal).then(async (response) => {
-    const body = await response.json() as { result: { isError?: boolean; structuredContent?: McpToolResultByName["executeSql"]; content: { text: string }[] } };
+    const body = await mcpJson<{ result: { isError?: boolean; structuredContent?: McpToolResultByName["executeSql"]; content: { text: string }[] } }>(response);
     return body.result;
   });
   const request = await rpc<McpBridgeRequest>("mcp.ui.next", { listenerId: "execution-ui", waitMs: 2_000 });
@@ -77,7 +82,8 @@ before(async () => {
   endpoint = status.endpoint!;
   const response = await mcp({ jsonrpc: "2.0", id: ++nextId, method: "initialize", params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "mcp-execution-test", version: "1" } } });
   assert.equal(response.status, 200);
-  session = response.headers.get("mcp-session-id")!;
+  // The endpoint is stateless: 2025-era clients get no session to carry.
+  assert.equal(response.headers.get("mcp-session-id"), null);
   await response.arrayBuffer();
   const initialized = await mcp({ jsonrpc: "2.0", method: "notifications/initialized" });
   await initialized.arrayBuffer();
@@ -106,7 +112,7 @@ test("HTTP MCP executes only after approval, prevents replay, bounds rows, and r
   const history = await rpc<{ entries: { tool: string; status: string }[] }>("mcp.history");
   assert.equal(history.entries[0]?.tool, "executeSql");
   assert.equal(history.entries[0]?.status, "completed");
-  assert.equal((await rpc<McpHttpStatus>("mcp.http.status")).sessions, 1);
+  assert.equal((await rpc<McpHttpStatus>("mcp.http.status")).activeRequests, 0, "no request is left in flight");
 });
 
 test("HTTP MCP rejects unapproved execution and validates origin and token", async () => {
@@ -124,18 +130,18 @@ test("HTTP MCP rejects unapproved execution and validates origin and token", asy
 });
 
 test("MCP cancellation reaches the running adapter and frees the connection", async () => {
-  const { id, request, result, controller } = await requestExecution("WAIT");
+  const { request, result, controller } = await requestExecution("WAIT");
   const cancelledResult = assert.rejects(result);
   const running = rpc("mcp.ui.execute", { id: request.id, listenerId: "execution-ui", connectionId: "memory" });
   const rejected = assert.rejects(running);
   // Wait for the adapter to own the query before notifying cancellation.
   for (let attempt = 0; !cancelSlow && attempt < 100; attempt++) await new Promise((resolve) => setTimeout(resolve, 5));
   assert.ok(cancelSlow);
-  const cancelled = await mcp({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: id, reason: "test cancellation" } });
-  await cancelled.arrayBuffer();
-  await rejected;
+  // A stateless endpoint has no session to route notifications/cancelled to the call:
+  // the client cancels by closing the request, which aborts the desktop request and the query.
   controller.abort();
   await cancelledResult;
+  await rejected;
   const next = await requestExecution("SELECT 1");
   await approve(next.request);
   assert.equal((await next.result).isError, undefined);
@@ -145,7 +151,7 @@ type ToolResult = { isError?: boolean; structuredContent?: unknown; content: { t
 async function callReadTool(tool: string, args: Record<string, unknown>, uiResult: unknown): Promise<ToolResult> {
   await rpc("mcp.ui.next", { listenerId: "execution-ui" });
   const pending = mcp({ jsonrpc: "2.0", id: ++nextId, method: "tools/call", params: { name: tool, arguments: args } })
-    .then(async (response) => (await response.json() as { result: ToolResult }).result);
+    .then(async (response) => (await mcpJson<{ result: ToolResult }>(response)).result);
   const request = await rpc<McpBridgeRequest>("mcp.ui.next", { listenerId: "execution-ui", waitMs: 2_000 });
   assert.equal(request.tool, tool);
   await rpc("mcp.ui.respond", { id: request.id, listenerId: "execution-ui", ok: true, result: uiResult });
@@ -284,7 +290,7 @@ test("PostgreSQL executes SQL through MCP HTTP, approval RPC, backend and real a
 test("MCP cancellation interrupts a real PostgreSQL query and allows another query", { skip: process.env.OMNI_SQL_RUN_INTEGRATION !== "1", timeout: 15_000 }, async () => {
   for (const id of ["pg-cancel", "pg-observer"]) await rpc("connection.add", { config: { id, label: id, dialect: "postgres", endpoint: "127.0.0.1:5432/omni_test", user: "omni" }, password: "omni" });
   try {
-    const { id, request, result, controller } = await requestExecution("SELECT pg_sleep(10)");
+    const { request, result, controller } = await requestExecution("SELECT pg_sleep(10)");
     const cancelledResult = assert.rejects(result);
     const running = rpc("mcp.ui.execute", { id: request.id, listenerId: "execution-ui", connectionId: "pg-cancel" });
     const rejected = assert.rejects(running);
@@ -295,8 +301,6 @@ test("MCP cancellation interrupts a real PostgreSQL query and allows another que
       if (!active) await new Promise((resolve) => setTimeout(resolve, 25));
     }
     assert.equal(active, true);
-    const notification = await mcp({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: id, reason: "cancel PostgreSQL" } });
-    await notification.arrayBuffer();
     controller.abort();
     await cancelledResult;
     await rejected;

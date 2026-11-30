@@ -42,8 +42,9 @@ flowchart LR
 - **JVM sidecar:** Kotlin + Apache Calcite. Resolves CTE output columns for
   tier-2 autocomplete and loads user-supplied JDBC drivers. See its
   [README](../services/jvm-sidecar/README.md).
-- **MCP server:** STDIO by default, optional authenticated Streamable HTTP on
-  `41922`. It forwards to the backend's separate `/mcp` bridge. See [MCP.md](MCP.md).
+- **MCP server:** STDIO by default, optional authenticated, stateless Streamable
+  HTTP on `41922`; MCP SDK v2, protocol 2026-07-28 plus 2025-era clients, with
+  bundled skills. It forwards to the backend's separate `/mcp` bridge. See [MCP.md](MCP.md).
 - **Analytical engine:** Rust + embedded DuckDB in `apps/desktop/src-tauri/src/data_engine.rs`.
 
 ## Autocomplete
