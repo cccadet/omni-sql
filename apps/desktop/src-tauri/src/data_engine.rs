@@ -1470,13 +1470,15 @@ impl DataEngine {
             }
             let sql = validate_s3_sql(&request.sql)?;
             let normalized_sql = sql.to_ascii_lowercase();
+            // Imported JOIN tables may be written as local."x" or, as the local DuckDB tab suggests, plain "x".
+            let identifiers = sql_tokens_with_identifiers(sql, true)?.into_iter().collect::<HashSet<_>>();
             let local_datasets = {
                 let inner = self.lock()?;
                 inner.datasets.values()
                     .filter(|dataset| dataset.workspace_id == "local-duckdb" || dataset.workspace_id == "federated")
                     .filter(|dataset| {
                         let name = dataset.relation_name.to_ascii_lowercase();
-                        [
+                        identifiers.contains(&name) || [
                             format!("local.{name}"),
                             format!("local.{}", quote_identifier(&name)),
                             format!("\"local\".{name}"),
@@ -1576,6 +1578,13 @@ impl DataEngine {
                 ));
                 let _ = std::fs::remove_file(&temporary_path);
                 stage_result.map_err(|error| format!("failed to stage local dataset for S3 join: {error}"))?;
+                // Unqualified names resolve in main only, so this alias never shadows an S3 bucket schema's views.
+                let shadows_source = request.sources.iter().any(|source|
+                    source.schema.eq_ignore_ascii_case("main") && source.name.eq_ignore_ascii_case(&relation_name));
+                if !shadows_source {
+                    remote.execute_batch(&format!("CREATE VIEW main.{0} AS SELECT * FROM local.{0}", quote_identifier(&relation_name)))
+                        .map_err(|error| format!("failed to alias local dataset for S3 join: {error}"))?;
+                }
             }
             restrict_remote_reader(&remote, &spill.0, &self.memory_limit())?;
             query(&remote, sql)
@@ -3597,6 +3606,11 @@ mod tests {
         };
         let result = engine.query_s3_catalog(request("SELECT * from \"local\".\"dim_documento\"")).unwrap();
         assert_eq!(result.rows, vec![vec![JsonValue::from(7)]]);
+        // The local DuckDB tab writes the imported table without the local schema; the S3 query must accept that too.
+        let unqualified = engine.query_s3_catalog(request(
+            "WITH dim_Documento AS (select * from \"dim_documento\") SELECT d.id FROM (SELECT 7 AS id) m LEFT JOIN dim_Documento d ON d.id = m.id",
+        )).unwrap();
+        assert_eq!(unqualified.rows, vec![vec![JsonValue::from(7)]]);
         let error = engine.query_s3_catalog(request("SELECT 1")).unwrap_err();
         assert!(error.contains("no S3 catalog table or local dataset"), "{error}");
     }
