@@ -6,10 +6,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import type { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
+import { SkillsClient } from "@modelcontextprotocol/client/ext/skills";
+import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import { InMemoryTransport } from "@modelcontextprotocol/server";
 import { MCP_MAX_BRIDGE_RESULT_BYTES } from "@omni-sql/ts-types";
 import {
   BackendClientError,
@@ -29,8 +29,13 @@ import {
   DEFAULT_MCP_HTTP_PORT,
   DESKTOP_UNAVAILABLE_MESSAGE,
   emptyInputSchema,
+  getHttpActiveRequestCount,
   getLatestSqlExecutionErrorInputSchema,
   isLoopbackHost,
+  main,
+  MCP_SERVER_INSTRUCTIONS,
+  MCP_SERVER_VERSION,
+  type McpToolBackend,
   parseMcpCliMode,
   parseMcpCliOptions,
   proposeSqlEditInputSchema,
@@ -81,8 +86,9 @@ async function rawPost(
   return { status: response.statusCode ?? 0, body: responseBody };
 }
 
-async function initializeSession(port: number, token = httpToken, headers: Record<string, string> = {}): Promise<string> {
-  const response = await fetch(`http://127.0.0.1:${port}/mcp`, {
+/** A 2025-era client's first request; the stateless endpoint answers it without a session. */
+async function legacyInitialize(port: number, token = httpToken, headers: Record<string, string> = {}): Promise<Response> {
+  return fetch(`http://127.0.0.1:${port}/mcp`, {
     method: "POST",
     headers: {
       accept: "application/json, text/event-stream",
@@ -101,15 +107,69 @@ async function initializeSession(port: number, token = httpToken, headers: Recor
       },
     }),
   });
-  assert.equal(response.status, 200);
-  await response.arrayBuffer();
-  const sessionId = response.headers.get("mcp-session-id");
-  assert.ok(sessionId);
-  return sessionId;
 }
 
-function wait(milliseconds: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, milliseconds));
+async function waitFor(condition: () => boolean, what: string): Promise<void> {
+  for (let attempt = 0; attempt < 200 && !condition(); attempt++) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.ok(condition(), `timed out waiting for ${what}`);
+}
+
+/** Connects a client to an HTTP server; `modern` negotiates 2026-07-28, otherwise a 2025-era handshake. */
+async function connectHttp(port: number, modern: boolean): Promise<Client> {
+  const client = new Client({ name: "test-client", version: "0.0.0" }, modern ? { versionNegotiation: { mode: "auto" } } : {});
+  await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`), {
+    requestInit: { headers: { authorization: `Bearer ${httpToken}` } },
+  }));
+  return client;
+}
+
+/** Backend results shaped like the desktop's, so tool output schemas validate them. */
+const desktopResults: Record<string, unknown> = {
+  getActiveSql: { sql: "select 1", dialect: "postgres" },
+  getActiveConnectionContext: { connectionId: "conn-1", label: "Local", dialect: "postgres", mcpAccess: "read", environment: { id: "production", name: "Production" } },
+  listConnections: { activeConnectionId: "conn-1", connections: [{ connectionId: "conn-1", label: "Local", dialect: "postgres", mcpAccess: "read" }] },
+  getSchemaSummary: { connectionId: "conn-1", schemas: [{ name: "public", relations: [{ name: "orders", kind: "table", columns: [{ name: "id", dataType: "integer" }] }] }], nextOffset: 50 },
+  getTableIndexes: { connectionId: "conn-2", indexes: [{ name: "orders_pkey", unique: true, primary: true, columns: ["id"] }] },
+  explainSql: { connectionId: "conn-1", textual: "Seq Scan on orders", format: "text" },
+  getLatestSqlExecutionError: { error: { message: "column \"nmae\" does not exist", code: "42703", position: { start: 7 } } },
+  proposeSqlEdit: { approved: false },
+  executeSql: { connectionId: "conn-1", columns: [{ name: "n", dataType: "int4", nullable: false }], rows: [[1]], rowsMoreAvailable: false, elapsedMs: 1, truncated: false },
+};
+
+/** Fake desktop backend recording each forwarded call. */
+function recordingBackend(): BackendMcpClient & { forwarded: Array<{ tool: string; args: unknown }> } {
+  const forwarded: Array<{ tool: string; args: unknown }> = [];
+  const client = new BackendMcpClient(descriptor, {
+    fetchImpl: async (_input, init) => {
+      const body = JSON.parse(String(init?.body)) as { tool: string; args: unknown };
+      forwarded.push(body);
+      return new Response(JSON.stringify({ result: desktopResults[body.tool] }), { status: 200 });
+    },
+  });
+  return Object.assign(client, { forwarded });
+}
+
+/** Backend whose calls stay pending until released or aborted, like an approval dialog left open. */
+function pendingBackend(): McpToolBackend & { started: number; aborted: number; release: () => void } {
+  const waiting = new Set<() => void>();
+  const backend = {
+    started: 0,
+    aborted: 0,
+    release: () => { for (const resolve of waiting) resolve(); waiting.clear(); },
+    call<T>(_tool: string, _args: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
+      backend.started += 1;
+      return new Promise<T>((resolve, reject) => {
+        const done = () => resolve(desktopResults.getActiveSql as T);
+        waiting.add(done);
+        signal?.addEventListener("abort", () => {
+          backend.aborted += 1;
+          waiting.delete(done);
+          reject(new BackendClientError({ code: "unavailable", message: "cancelled" }));
+        }, { once: true });
+      });
+    },
+  };
+  return backend;
 }
 
 test("STDIO remains default and accepts explicit transport selection", async () => {
@@ -150,25 +210,67 @@ test("STDIO remains default and accepts explicit transport selection", async () 
   assert.equal(isLoopbackHost("127.0.0.2"), true);
   assert.equal(isLoopbackHost("::1"), true);
   assert.equal(isLoopbackHost("0.0.0.0"), false);
+});
 
-  let started = false;
-  const transport = {
-    start: async () => {
-      started = true;
-    },
-  } as unknown as StdioServerTransport;
-  await startMcpServer(descriptor, transport);
-  assert.equal(started, true);
+test("STDIO server serves a 2025-era client the tools, instructions, version and skills", async () => {
+  const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+  const handle = startMcpServer(descriptor, serverSide);
+  const client = new Client({ name: "stdio-test", version: "1.0.0" });
+  try {
+    await client.connect(clientSide);
+    assert.deepEqual(client.getServerVersion(), {
+      name: "omni-sql",
+      title: "omni-sql",
+      version: MCP_SERVER_VERSION,
+      description: "Local omni-sql desktop SQL IDE: schema, plans and approved SQL execution.",
+    });
+    assert.equal(client.getInstructions(), MCP_SERVER_INSTRUCTIONS);
+    assert.deepEqual((await client.listTools()).tools.map((tool) => tool.name), [...mcpToolNames]);
+    const { skills } = await new SkillsClient(client).list();
+    assert.deepEqual(skills.map((skill) => skill.uri).sort(), [
+      "skill://omni-sql/explore-schema/SKILL.md",
+      "skill://omni-sql/fix-failed-query/SKILL.md",
+      "skill://omni-sql/optimize-query/SKILL.md",
+      "skill://omni-sql/safe-execution/SKILL.md",
+    ]);
+  } finally {
+    await client.close();
+    await handle.close();
+  }
+});
+
+test("skills are complete and readable by a modern client", async () => {
+  const backend = recordingBackend();
+  const server = createStreamableHttpServer(backend, { httpToken });
+  const port = await listen(server);
+  const client = await connectHttp(port, true);
+  try {
+    const skills = new SkillsClient(client);
+    assert.equal(skills.supported, true);
+    const { skills: entries } = await skills.list();
+    for (const entry of entries) {
+      // read() verifies size, digest and that the frontmatter matches the listing.
+      const file = await skills.read(entry);
+      assert.ok(file.body && file.body.length > 200, `${entry.frontmatter.name} has instructions`);
+      assert.ok(entry.frontmatter.description.length > 40, `${entry.frontmatter.name} explains when to use it`);
+      // Every tool a skill teaches must be a real omni-sql tool.
+      for (const [, tool] of file.body.matchAll(/`([a-z][A-Za-z]+)`/gu)) {
+        if (/^(get|list|explain|propose|execute)[A-Z]/u.test(tool ?? "")) assert.ok(mcpToolNames.includes(tool as never), `${entry.frontmatter.name} mentions unknown tool ${tool}`);
+      }
+    }
+    assert.deepEqual(backend.forwarded, [], "skills are served locally, never from the desktop");
+  } finally {
+    await client.close();
+    await closeStreamableHttpServer(server);
+  }
 });
 
 test("CLI and HTTP server option validation reject invalid startup inputs", async () => {
   const client = new BackendMcpClient(descriptor, { fetchImpl: async () => new Response("{}") });
   assert.throws(() => createStreamableHttpServer(client));
   assert.throws(() => createStreamableHttpServer(client, { httpToken: "x".repeat(4_097) }));
-  assert.throws(() => createStreamableHttpServer(client, { httpToken, maxSessions: 0 }));
-  assert.throws(() => createStreamableHttpServer(client, { httpToken, maxSessions: 1.5 }));
-  assert.throws(() => createStreamableHttpServer(client, { httpToken, sessionIdleTimeoutMs: 0 }));
-  assert.throws(() => createStreamableHttpServer(client, { httpToken, sessionIdleTimeoutMs: 1.5 }));
+  assert.throws(() => createStreamableHttpServer(client, { httpToken, maxConcurrentRequests: 0 }));
+  assert.throws(() => createStreamableHttpServer(client, { httpToken, maxConcurrentRequests: 1.5 }));
   assert.throws(() => createStreamableHttpServer(client, { httpToken, port: -1 }));
   assert.throws(() => createStreamableHttpServer(client, { httpToken, port: 65_536 }));
   assert.throws(() => createStreamableHttpServer(client, { httpToken, host: "0.0.0.0" }));
@@ -229,6 +331,9 @@ test("standalone CLI answers initialize and tools/list over STDIO and refuses ev
     const executeSql = tools.find((tool) => tool.name === "executeSql");
     assert.ok(executeSql?.inputSchema.properties && "sql" in executeSql.inputSchema.properties);
     assert.equal(executeSql.annotations?.destructiveHint, true);
+    // Clients decide what to auto-approve from these hints: only executeSql and proposeSqlEdit may change anything.
+    assert.deepEqual(tools.filter((tool) => tool.annotations?.readOnlyHint !== true).map((tool) => tool.name), ["proposeSqlEdit", "executeSql"]);
+    assert.ok(tools.every((tool) => tool.outputSchema), "every tool declares its structured output");
 
     for (const [name, args] of [
       ["executeSql", { sql: "select 1" }],
@@ -247,7 +352,7 @@ test("standalone CLI answers initialize and tools/list over STDIO and refuses ev
   }
 });
 
-test("advertises exactly nine approved tools", async () => {
+test("advertises exactly nine approved tools and no skills unless given a catalog", async () => {
   const expectedTools = [
     "getActiveSql",
     "getActiveConnectionContext",
@@ -259,18 +364,19 @@ test("advertises exactly nine approved tools", async () => {
     "proposeSqlEdit",
     "executeSql",
   ];
-  const client = new BackendMcpClient(
-    { endpoint: "http://127.0.0.1:41920", token: "test-token", pid: 1234, startNonce: "run-1" },
-    { fetchImpl: async () => new Response("{}") },
-  );
-  const server = createMcpServer(client);
-  const registered = (server as unknown as {
-    _registeredTools: Record<string, unknown>;
-  })._registeredTools;
-
-  assert.deepEqual(mcpToolNames, expectedTools);
-  assert.deepEqual(Object.keys(registered), expectedTools);
-  assert.equal(Object.keys(registered).length, expectedTools.length);
+  const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+  const server = createMcpServer(new BackendMcpClient(descriptor, { fetchImpl: async () => new Response("{}") }));
+  const client = new Client({ name: "tools-test", version: "1.0.0" });
+  try {
+    await server.connect(serverSide);
+    await client.connect(clientSide);
+    assert.deepEqual(mcpToolNames, expectedTools);
+    assert.deepEqual((await client.listTools()).tools.map((tool) => tool.name), expectedTools);
+    assert.equal(new SkillsClient(client).supported, false);
+  } finally {
+    await client.close();
+    await server.close();
+  }
 });
 
 test("input schemas reject unknown fields and oversized values", () => {
@@ -519,20 +625,13 @@ test("backend client rejects unsupported and oversized requests before fetch", a
   assert.equal(fetched, false);
 });
 
-test("Streamable HTTP rejects invalid ingress before MCP session dispatch", async () => {
-  const client = new BackendMcpClient(descriptor, { fetchImpl: async () => new Response("{}") });
-  const server = createStreamableHttpServer(client, { httpToken });
+test("Streamable HTTP rejects invalid ingress before MCP dispatch", async () => {
+  const backend = recordingBackend();
+  const server = createStreamableHttpServer(backend, { httpToken });
   const port = await listen(server);
   const endpoint = `http://127.0.0.1:${port}/mcp`;
   const headers = { authorization: `Bearer ${httpToken}`, "content-type": "application/json" };
   try {
-    const noSession = await fetch(endpoint, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
-    });
-    assert.equal(noSession.status, 400);
-
     const invalidJson = await fetch(endpoint, { method: "POST", headers, body: "{" });
     assert.equal(invalidJson.status, 400);
 
@@ -548,6 +647,7 @@ test("Streamable HTTP rejects invalid ingress before MCP session dispatch", asyn
 
     const missingPath = await fetch(`http://127.0.0.1:${port}/other`, { method: "POST", headers });
     assert.equal(missingPath.status, 404);
+    assert.deepEqual(backend.forwarded, []);
   } finally {
     await closeStreamableHttpServer(server);
   }
@@ -566,58 +666,94 @@ test("Streamable HTTP rejects malformed raw ingress headers and chunked oversize
     assert.equal((await rawPost(port, "/mcp", { ...headers, host: "tunnel.example/path" }, body)).status, 400);
     assert.equal((await rawPost(port, "/mcp", { ...headers, origin: "file:///tmp/mcp" }, body)).status, 400);
     assert.equal((await rawPost(port, "//mcp", headers, body)).status, 400);
+    assert.equal((await rawPost(port, "/mcp", { ...headers, "content-length": "-1" }, "")).status, 400);
     const oversized = await rawPost(port, "/mcp", headers, "x".repeat(MAX_REQUEST_BYTES + 1));
     assert.equal(oversized.status, 413);
     assert.match(oversized.body, /request is too large/u);
+
+    // Without Content-Length the cap must hold while streaming, not after buffering everything.
+    const chunked = httpRequest({ hostname: "127.0.0.1", port, path: "/mcp", method: "POST", headers: { ...headers, "transfer-encoding": "chunked" } });
+    const chunkedResponse = once(chunked, "response") as Promise<[IncomingMessage]>;
+    chunked.on("error", () => undefined);
+    for (let sent = 0; sent <= MAX_REQUEST_BYTES; sent += 16 * 1024) chunked.write("x".repeat(16 * 1024));
+    chunked.end();
+    const [response] = await chunkedResponse;
+    assert.equal(response.statusCode, 413);
+    response.resume();
   } finally {
     await close(server);
   }
 });
-test("Streamable HTTP validates request methods and session requirements", async () => {
-  const client = new BackendMcpClient(descriptor, { fetchImpl: async () => new Response("{}") });
-  const server = createStreamableHttpServer(client, { httpToken });
+
+test("Streamable HTTP is stateless: only POST, and session ids from an earlier server are harmless", async () => {
+  const backend = recordingBackend();
+  const server = createStreamableHttpServer(backend, { httpToken });
   const port = await listen(server);
-  const headers = { authorization: `Bearer ${httpToken}`, "content-type": "application/json" };
+  const headers = { authorization: `Bearer ${httpToken}`, "content-type": "application/json", accept: "application/json, text/event-stream" };
   try {
-    assert.equal((await rawPost(port, "/mcp", headers, "", "GET")).status, 400);
-    assert.equal((await rawPost(port, "/mcp", headers, "", "DELETE")).status, 400);
-    assert.equal((await rawPost(port, "/mcp", headers, "", "PUT")).status, 405);
-    assert.equal((await rawPost(port, "/mcp", headers, JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }))).status, 400);
+    for (const method of ["GET", "DELETE", "PUT"]) {
+      const response = await fetch(`http://127.0.0.1:${port}/mcp`, { method, headers });
+      assert.equal(response.status, 405, method);
+      assert.equal(response.headers.get("allow"), "POST");
+    }
+    const initialized = await legacyInitialize(port);
+    assert.equal(initialized.status, 200);
+    assert.equal(initialized.headers.get("mcp-session-id"), null, "no session is created");
+    await initialized.arrayBuffer();
+    // A client that kept a session id across an omni-sql restart keeps working.
+    const call = await fetch(`http://127.0.0.1:${port}/mcp`, {
+      method: "POST",
+      headers: { ...headers, "mcp-session-id": "from-before-restart", "mcp-protocol-version": "2025-03-26" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "getActiveSql", arguments: {} } }),
+    });
+    assert.equal(call.status, 200);
+    assert.match(await call.text(), /select 1/u);
+    assert.deepEqual(backend.forwarded, [{ tool: "getActiveSql", args: {} }]);
   } finally {
     await close(server);
   }
 });
 
-test("Streamable HTTP initializes, lists approved tools, and forwards a tool call", async () => {
-  let bridgeTool: string | undefined;
-
-  const client = new BackendMcpClient(descriptor, {
-    fetchImpl: async (_input, init) => {
-      const body = JSON.parse(String(init?.body)) as { tool: string };
-      bridgeTool = body.tool;
-      return new Response(JSON.stringify({ result: { sql: "select 1" } }), { status: 200 });
-    },
+for (const modern of [false, true]) {
+  test(`Streamable HTTP serves a ${modern ? "2026-07-28" : "2025-era"} client and forwards every tool with validated arguments`, async () => {
+    const backend = recordingBackend();
+    const server = createStreamableHttpServer(backend, { httpToken });
+    const port = await listen(server);
+    const client = await connectHttp(port, modern);
+    try {
+      assert.equal(client.getNegotiatedProtocolVersion(), modern ? "2026-07-28" : "2025-11-25");
+      assert.equal(client.getServerVersion()?.version, MCP_SERVER_VERSION);
+      assert.equal(client.getInstructions(), MCP_SERVER_INSTRUCTIONS);
+      assert.deepEqual((await client.listTools()).tools.map((tool) => tool.name), [...mcpToolNames]);
+      const calls = [
+        ["getActiveSql", {}],
+        ["getActiveConnectionContext", {}],
+        ["listConnections", {}],
+        ["getSchemaSummary", { schema: "public", offset: 0, limit: 50 }],
+        ["getTableIndexes", { connectionId: "conn-2", schema: "public", table: "orders" }],
+        ["explainSql", { sql: "SELECT * FROM orders" }],
+        ["getLatestSqlExecutionError", {}],
+        ["proposeSqlEdit", { sql: "SELECT 1", rationale: "Use a literal" }],
+        ["executeSql", { sql: "SELECT 1", limit: 10 }],
+      ] as const;
+      for (const [name, args] of calls) {
+        const result = await client.callTool({ name, arguments: args });
+        // Output schemas must accept what the desktop really returns, or clients get errors instead of data.
+        assert.equal(result.isError, undefined, `${name}: ${JSON.stringify(result.content)}`);
+        assert.deepEqual(result.structuredContent, desktopResults[name], name);
+        assert.deepEqual(result.content, [{ type: "text", text: JSON.stringify(desktopResults[name]) }], name);
+      }
+      const rejected = await client.callTool({ name: "listConnections", arguments: { connectionId: "conn-2" } });
+      assert.equal(rejected.isError, true);
+      const outOfRange = await client.callTool({ name: "executeSql", arguments: { sql: "SELECT 1", limit: 1_001 } });
+      assert.equal(outOfRange.isError, true);
+      assert.deepEqual(backend.forwarded, calls.map(([tool, args]) => ({ tool, args })), "invalid calls never reach the desktop");
+    } finally {
+      await client.close();
+      await close(server);
+    }
   });
-  const server = createStreamableHttpServer(client, { httpToken });
-  const port = await listen(server);
-  const transport = new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`), {
-    requestInit: { headers: { authorization: `Bearer ${httpToken}` } },
-  });
-  const mcpClient = new Client({ name: "test-client", version: "0.0.0" });
-
-  try {
-    await mcpClient.connect(transport);
-    const tools = await mcpClient.listTools();
-    assert.deepEqual(tools.tools.map((tool) => tool.name), mcpToolNames);
-    const result = await mcpClient.callTool({ name: "getActiveSql", arguments: {} });
-    assert.deepEqual(result.content, [{ type: "text", text: JSON.stringify({ sql: "select 1" }) }]);
-    assert.equal(bridgeTool, "getActiveSql");
-    await transport.terminateSession();
-  } finally {
-    await mcpClient.close();
-    await close(server);
-  }
-});
+}
 
 test("Streamable HTTP exposes backend failures as safe tool errors", async () => {
   const client = new BackendMcpClient(descriptor, {
@@ -627,68 +763,15 @@ test("Streamable HTTP exposes backend failures as safe tool errors", async () =>
   });
   const server = createStreamableHttpServer(client, { httpToken });
   const port = await listen(server);
-  const transport = new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`), {
-    requestInit: { headers: { authorization: `Bearer ${httpToken}` } },
-  });
-  const mcpClient = new Client({ name: "test-client", version: "0.0.0" });
+  const mcpClient = await connectHttp(port, true);
 
   try {
-    await mcpClient.connect(transport);
     const result = await mcpClient.callTool({ name: "getActiveSql", arguments: {} });
     assert.equal(result.isError, true);
     assert.deepEqual(result.content, [{
       type: "text",
       text: JSON.stringify({ code: "unavailable", message: "backend is starting" }),
     }]);
-    await transport.terminateSession();
-  } finally {
-    await mcpClient.close();
-    await close(server);
-  }
-});
-
-test("Streamable HTTP forwards every remaining approved tool with validated arguments", async () => {
-  const forwarded: Array<{ tool: string; args: unknown }> = [];
-  const client = new BackendMcpClient(descriptor, {
-    fetchImpl: async (_input, init) => {
-      const body = JSON.parse(String(init?.body)) as { tool: string; args: unknown };
-      forwarded.push(body);
-      return new Response(JSON.stringify({ result: body }), { status: 200 });
-    },
-  });
-  const server = createStreamableHttpServer(client, { httpToken });
-  const port = await listen(server);
-  const transport = new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`), {
-    requestInit: { headers: { authorization: `Bearer ${httpToken}` } },
-  });
-  const mcpClient = new Client({ name: "test-client", version: "0.0.0" });
-
-  try {
-    await mcpClient.connect(transport);
-    for (const [name, args] of [
-      ["getActiveConnectionContext", {}],
-      ["listConnections", {}],
-      ["getSchemaSummary", {}],
-      ["getTableIndexes", { connectionId: "conn-2", schema: "public", table: "orders" }],
-      ["explainSql", { sql: "SELECT * FROM orders" }],
-      ["getLatestSqlExecutionError", {}],
-      ["proposeSqlEdit", { sql: "SELECT 1", rationale: "Use a literal" }],
-    ] as const) {
-      const result = await mcpClient.callTool({ name, arguments: args });
-      assert.deepEqual(result.content, [{ type: "text", text: JSON.stringify({ tool: name, args }) }]);
-    }
-    const rejected = await mcpClient.callTool({ name: "listConnections", arguments: { connectionId: "conn-2" } });
-    assert.equal(rejected.isError, true);
-    assert.deepEqual(forwarded, [
-      { tool: "getActiveConnectionContext", args: {} },
-      { tool: "listConnections", args: {} },
-      { tool: "getSchemaSummary", args: {} },
-      { tool: "getTableIndexes", args: { connectionId: "conn-2", schema: "public", table: "orders" } },
-      { tool: "explainSql", args: { sql: "SELECT * FROM orders" } },
-      { tool: "getLatestSqlExecutionError", args: {} },
-      { tool: "proposeSqlEdit", args: { sql: "SELECT 1", rationale: "Use a literal" } },
-    ]);
-    await transport.terminateSession();
   } finally {
     await mcpClient.close();
     await close(server);
@@ -734,81 +817,61 @@ test("Streamable HTTP keeps fixed path and accepts tunnel-forwarded host and ori
     });
     assert.equal(wrongPath.status, 404);
 
-    const sessionId = await initializeSession(port, httpToken, {
+    const tunneled = await legacyInitialize(port, httpToken, {
       host: "mcp-tunnel.example",
       origin: "https://chatgpt.example",
     });
-    const controller = new AbortController();
-    const sse = await fetch(`http://127.0.0.1:${port}/mcp`, {
-      headers: {
-        accept: "text/event-stream",
-        authorization: `Bearer ${httpToken}`,
-        "mcp-session-id": sessionId,
-        origin: "https://chatgpt.example",
-      },
+    assert.equal(tunneled.status, 200);
+    await tunneled.arrayBuffer();
+  } finally {
+    await closeStreamableHttpServer(server);
+  }
+});
+
+test("concurrent requests are bounded, counted, and the slot frees when a request ends", async () => {
+  const backend = pendingBackend();
+  const server = createStreamableHttpServer(backend, { httpToken, maxConcurrentRequests: 1 });
+  const port = await listen(server);
+  const callBody = JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "getActiveSql", arguments: {} } });
+  const headers = { authorization: `Bearer ${httpToken}`, "content-type": "application/json", accept: "application/json, text/event-stream", "mcp-protocol-version": "2025-03-26" };
+  try {
+    const first = fetch(`http://127.0.0.1:${port}/mcp`, { method: "POST", headers, body: callBody });
+    await waitFor(() => backend.started === 1, "the first call to reach the desktop");
+    assert.equal(getHttpActiveRequestCount(server), 1);
+    const rejected = await fetch(`http://127.0.0.1:${port}/mcp`, { method: "POST", headers, body: callBody });
+    assert.equal(rejected.status, 503);
+    assert.match(await rejected.text(), /capacity reached/u);
+    assert.equal(backend.started, 1, "the rejected request never reached the desktop");
+
+    backend.release();
+    assert.equal((await first).status, 200);
+    await waitFor(() => getHttpActiveRequestCount(server) === 0, "the slot to free");
+    const next = await legacyInitialize(port);
+    assert.equal(next.status, 200);
+    await next.arrayBuffer();
+  } finally {
+    await closeStreamableHttpServer(server);
+  }
+});
+
+test("a client that abandons a tool call cancels the pending desktop request", async () => {
+  const backend = pendingBackend();
+  const server = createStreamableHttpServer(backend, { httpToken });
+  const port = await listen(server);
+  const controller = new AbortController();
+  try {
+    const pending = fetch(`http://127.0.0.1:${port}/mcp`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${httpToken}`, "content-type": "application/json", accept: "application/json, text/event-stream", "mcp-protocol-version": "2025-03-26" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "executeSql", arguments: { sql: "DELETE FROM orders" } } }),
       signal: controller.signal,
-    });
-    assert.equal(sse.status, 200);
-    assert.match(sse.headers.get("content-type") ?? "", /^text\/event-stream/u);
+    }).catch((error: unknown) => error);
+    await waitFor(() => backend.started === 1, "the call to reach the desktop");
     controller.abort();
-  } finally {
-    await closeStreamableHttpServer(server);
-  }
-});
-
-test("unknown MCP session IDs return 404", async () => {
-  const client = new BackendMcpClient(descriptor, { fetchImpl: async () => new Response("{}") });
-  const server = createStreamableHttpServer(client, { httpToken });
-  const port = await listen(server);
-  try {
-    const response = await fetch(`http://127.0.0.1:${port}/mcp`, {
-      headers: {
-        accept: "application/json, text/event-stream",
-        authorization: `Bearer ${httpToken}`,
-        "mcp-session-id": "missing-session",
-      },
-    });
-    assert.equal(response.status, 404);
-  } finally {
-    await closeStreamableHttpServer(server);
-  }
-});
-
-test("MCP sessions have bounded capacity, failed init does not consume it, and idle sessions expire", async () => {
-  const client = new BackendMcpClient(descriptor, { fetchImpl: async () => new Response("{}") });
-  const server = createStreamableHttpServer(client, {
-    httpToken,
-    maxSessions: 1,
-    sessionIdleTimeoutMs: 30,
-  });
-  const port = await listen(server);
-  try {
-    const invalidInit = await fetch(`http://127.0.0.1:${port}/mcp`, {
-      method: "POST",
-      headers: { authorization: `Bearer ${httpToken}`, "content-type": "application/json" },
-      body: "{",
-    });
-    assert.equal(invalidInit.status, 400);
-
-    const sessionId = await initializeSession(port);
-    const atCapacity = await fetch(`http://127.0.0.1:${port}/mcp`, {
-      method: "POST",
-      headers: {
-        authorization: `Bearer ${httpToken}`,
-        "content-type": "application/json",
-      },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "initialize", params: {} }),
-    });
-    assert.equal(atCapacity.status, 503);
-
-    await wait(75);
-    const expired = await fetch(`http://127.0.0.1:${port}/mcp`, {
-      headers: {
-        authorization: `Bearer ${httpToken}`,
-        "mcp-session-id": sessionId,
-      },
-    });
-    assert.equal(expired.status, 404);
+    await pending;
+    // Without this, an approval dialog for a call nobody waits for could still run the SQL.
+    await waitFor(() => backend.aborted === 1, "the desktop request to be aborted");
+    await waitFor(() => getHttpActiveRequestCount(server) === 0, "the slot to free");
   } finally {
     await closeStreamableHttpServer(server);
   }
@@ -830,13 +893,22 @@ test("HTTP ingress token is separate from descriptor backend token", async () =>
   }
 });
 
-test("graceful HTTP close disposes listener and MCP sessions", async () => {
-  const client = new BackendMcpClient(descriptor, { fetchImpl: async () => new Response("{}") });
-  const server = createStreamableHttpServer(client, { httpToken });
+test("graceful HTTP close aborts in-flight calls and releases the listener", async () => {
+  const backend = pendingBackend();
+  const server = createStreamableHttpServer(backend, { httpToken });
   const port = await listen(server);
-  await initializeSession(port);
+  const pending = fetch(`http://127.0.0.1:${port}/mcp`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${httpToken}`, "content-type": "application/json", accept: "application/json, text/event-stream", "mcp-protocol-version": "2025-03-26" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "executeSql", arguments: { sql: "SELECT 1" } } }),
+  }).catch((error: unknown) => error);
+  await waitFor(() => backend.started === 1, "the call to reach the desktop");
   await closeStreamableHttpServer(server);
+  await pending;
   assert.equal(server.listening, false);
+  await waitFor(() => backend.aborted === 1, "the in-flight desktop request to be aborted");
+  // Closing twice is safe (the backend may stop HTTP while shutting down).
+  await closeStreamableHttpServer(server);
 });
 
 test("HTTP host and origin allowlists restrict ingress and allow the configured tunnel", async () => {
@@ -849,8 +921,11 @@ test("HTTP host and origin allowlists restrict ingress and allow the configured 
     assert.equal(badHost.status, 403);
     const badOrigin = await rawPost(port, "/mcp", { ...headers, origin: "https://evil.example" }, "{}");
     assert.equal(badOrigin.status, 403);
-    const sessionId = await initializeSession(port, httpToken, { host: "tunnel.example", origin: "https://tunnel.example" });
-    assert.ok(sessionId);
+    for (const allowed of [{ host: "tunnel.example", origin: "https://tunnel.example" }, { host: `127.0.0.1:${port}` }] as Record<string, string>[]) {
+      const response = await legacyInitialize(port, httpToken, allowed);
+      assert.equal(response.status, 200, JSON.stringify(allowed));
+      await response.arrayBuffer();
+    }
   } finally { await closeStreamableHttpServer(server); }
 });
 
@@ -868,5 +943,78 @@ test("CLI startup failures produce a diagnostic and a failing exit code", async 
     process.argv = previousArgs;
     process.exitCode = previousExitCode;
     diagnostic.mock.restore();
+  }
+});
+
+test("tool errors never leak unexpected backend failure details", async () => {
+  const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+  const server = createMcpServer({ call: async () => { throw new Error("connect ECONNREFUSED postgres://admin:s3cret@db.internal"); } });
+  const client = new Client({ name: "errors-test", version: "1.0.0" });
+  try {
+    await server.connect(serverSide);
+    await client.connect(clientSide);
+    const result = await client.callTool({ name: "explainSql", arguments: { sql: "SELECT 1" } });
+    assert.equal(result.isError, true);
+    assert.deepEqual(result.content, [{ type: "text", text: JSON.stringify({ code: "backend_error", message: "MCP backend request failed" }) }]);
+  } finally {
+    await client.close();
+    await server.close();
+  }
+});
+
+test("backend client cancels with the caller and reports an unreachable desktop as unavailable", async () => {
+  let fetchSignal: AbortSignal | undefined;
+  const hangingFetch: typeof fetch = (_input, init) => new Promise<Response>((_resolve, reject) => {
+    fetchSignal = init?.signal ?? undefined;
+    fetchSignal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")), { once: true });
+  });
+  const hanging = new BackendMcpClient(descriptor, { fetchImpl: hangingFetch });
+  const caller = new AbortController();
+  const pending = hanging.call("executeSql", { sql: "SELECT 1" }, caller.signal);
+  await waitFor(() => fetchSignal !== undefined, "the backend request");
+  caller.abort();
+  await assert.rejects(pending, (error: unknown) => error instanceof BackendClientError && error.code === "unavailable");
+  assert.equal(fetchSignal?.aborted, true, "the desktop request is cancelled, not left running");
+
+  const timedOut = new BackendMcpClient(descriptor, { timeoutMs: 10, fetchImpl: hangingFetch });
+  await assert.rejects(timedOut.call("getActiveSql", {}), /backend request timed out/u);
+
+  const refused = new BackendMcpClient(descriptor, { fetchImpl: async () => { throw new TypeError("fetch failed"); } });
+  await assert.rejects(refused.call("getActiveSql", {}), (error: unknown) => error instanceof BackendClientError
+    && error.code === "unavailable" && error.message === "backend is unavailable");
+});
+
+test("HTTP startup on a busy port fails cleanly", async () => {
+  const blocker = await startMcpHttpServer(descriptor, { httpToken, port: 0 });
+  const address = blocker.address();
+  assert.ok(address && typeof address !== "string");
+  try {
+    await assert.rejects(startMcpHttpServer(descriptor, { httpToken, port: address.port }), /EADDRINUSE/u);
+  } finally {
+    await closeStreamableHttpServer(blocker);
+  }
+});
+
+test("CLI HTTP mode serves MCP and shuts down gracefully on SIGTERM", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "omni-sql-mcp-cli-"));
+  const descriptorPath = join(directory, "runtime.json");
+  await writeFile(descriptorPath, JSON.stringify(descriptor));
+  const stderr = t.mock.method(process.stderr, "write", () => true);
+  const signalListeners = process.listenerCount("SIGTERM");
+  try {
+    await main([descriptorPath, "--http", "--port=0"], { OMNI_SQL_MCP_HTTP_TOKEN: httpToken });
+    const listening = stderr.mock.calls.map((call) => String(call.arguments[0])).find((line) => line.includes("Streamable HTTP listening"));
+    const port = Number(listening?.match(/:(\d+)\/mcp/u)?.[1]);
+    assert.ok(port > 0, listening);
+    const response = await legacyInitialize(port);
+    assert.equal(response.status, 200);
+    await response.arrayBuffer();
+
+    process.emit("SIGTERM");
+    await waitFor(() => process.listenerCount("SIGTERM") === signalListeners, "signal handlers to be removed");
+    await assert.rejects(legacyInitialize(port), "the listener is closed");
+  } finally {
+    stderr.mock.restore();
+    await rm(directory, { recursive: true, force: true });
   }
 });

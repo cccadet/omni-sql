@@ -205,7 +205,7 @@ export const simplifiedChinese = {
   mcpHttpStart: "启动 HTTP",
   mcpHttpStop: "停止 HTTP",
   mcpHttpHelp: "请使用至少 16 个字符的独立令牌。在客户端配置 Authorization: Bearer 和此令牌。关闭 Omni SQL 时 HTTP 服务将停止。",
-  mcpHttpSessions: "HTTP 会话",
+  mcpHttpActiveRequests: "活动 HTTP 请求",
   mcpUiReady: "桌面端就绪",
   mcpInFlight: "正在处理的请求",
   mcpExecuteTitle: "批准执行 SQL",

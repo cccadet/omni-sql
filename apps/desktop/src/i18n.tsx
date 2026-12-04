@@ -210,7 +210,7 @@ const english = {
   mcpHttpStart: "Start HTTP",
   mcpHttpStop: "Stop HTTP",
   mcpHttpHelp: "Use a separate token with at least 16 characters. Configure the client with Authorization: Bearer and this token. HTTP stops when Omni SQL closes.",
-  mcpHttpSessions: "HTTP sessions",
+  mcpHttpActiveRequests: "Active HTTP requests",
   mcpUiReady: "Desktop ready",
   mcpInFlight: "Requests in progress",
   mcpExecuteTitle: "Approve SQL execution",

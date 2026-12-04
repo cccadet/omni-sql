@@ -121,7 +121,7 @@ test("StatusBar: hides unavailable update", () => {
 
 test("StatusBar: produces the VS Code GitHub Copilot MCP configuration from the safe launcher", async () => {
   const launcher = { command: "/usr/bin/node", args: ["/opt/mcp/index.js", "/run/mcp.json"] };
-  vi.mocked(backend.call).mockResolvedValue({ endpoint: null, sessions: 0 });
+  vi.mocked(backend.call).mockResolvedValue({ endpoint: null, activeRequests: 0 });
   vi.mocked(invoke).mockResolvedValue(launcher);
   renderWithLanguage(<StatusBar mcpState="connected" mcpStatus={{ uiConnected: true, queueSize: 1, inFlight: 0, maxQueueSize: 8, timeoutMs: 30_000 }} />);
 
@@ -140,7 +140,7 @@ test("StatusBar: produces the VS Code GitHub Copilot MCP configuration from the 
 });
 
 test("StatusBar: clears launcher config when refresh fails", async () => {
-  vi.mocked(backend.call).mockResolvedValue({ endpoint: null, sessions: 0 });
+  vi.mocked(backend.call).mockResolvedValue({ endpoint: null, activeRequests: 0 });
   vi.mocked(invoke).mockRejectedValue(new Error("MCP runtime unavailable"));
   renderWithLanguage(<StatusBar mcpState="listening" />);
   fireEvent.click(screen.getByRole("button", { name: /MCP: MCP ready/ }));
@@ -150,7 +150,7 @@ test("StatusBar: clears launcher config when refresh fails", async () => {
 
 test("StatusBar: shows HTTP endpoint without exposing descriptor data", async () => {
   vi.mocked(invoke).mockResolvedValue({ command: "node", args: [] });
-  vi.mocked(backend.call).mockResolvedValue({ endpoint: "http://127.0.0.1:41922/mcp", sessions: 1 });
+  vi.mocked(backend.call).mockResolvedValue({ endpoint: "http://127.0.0.1:41922/mcp", activeRequests: 1 });
   renderWithLanguage(<StatusBar mcpState="listening" />);
 
   fireEvent.click(screen.getByRole("button", { name: /MCP: MCP ready/ }));
@@ -209,7 +209,7 @@ test("StatusBar: shows empty state when no MCP requests were recorded", async ()
 
 test("StatusBar: starts and stops HTTP using a separate token and the actual listener endpoint", async () => {
   vi.mocked(invoke).mockResolvedValue({ command: "node", args: ["mcp.js", "runtime.json"] });
-  vi.mocked(backend.call).mockImplementation(async (method) => method === "mcp.http.start" ? { endpoint: "http://127.0.0.1:41922/mcp", sessions: 0 } : { endpoint: null, sessions: 0 });
+  vi.mocked(backend.call).mockImplementation(async (method) => method === "mcp.http.start" ? { endpoint: "http://127.0.0.1:41922/mcp", activeRequests: 0 } : { endpoint: null, activeRequests: 0 });
   renderWithLanguage(<StatusBar mcpState="listening" />);
   fireEvent.click(screen.getByRole("button", { name: /MCP: MCP ready/ }));
   fireEvent.click(await screen.findByRole("radio", { name: "HTTP" }));

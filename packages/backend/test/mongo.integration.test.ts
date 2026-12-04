@@ -111,18 +111,16 @@ test("HTTP RPC MongoDB connection, metadata, BSON reads, writes and destructive 
     const http = await rpc("mcp.http.start", { token: httpToken, port: 0 });
     assert.equal(http.error, undefined, http.error?.message);
     const mcpEndpoint = String(http.result?.endpoint);
-    let session = "";
     let mcpId = 0;
     async function mcp(body: unknown) {
       return fetch(mcpEndpoint, {
         method: "POST",
-        headers: { authorization: `Bearer ${httpToken}`, "content-type": "application/json", accept: "application/json, text/event-stream", ...(session ? { "mcp-session-id": session } : {}) },
+        headers: { authorization: `Bearer ${httpToken}`, "content-type": "application/json", accept: "application/json, text/event-stream" },
         body: JSON.stringify(body),
       });
     }
     const initialized = await mcp({ jsonrpc: "2.0", id: ++mcpId, method: "initialize", params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "mongo-integration", version: "1" } } });
     assert.equal(initialized.status, 200);
-    session = initialized.headers.get("mcp-session-id")!;
     await initialized.arrayBuffer();
     await (await mcp({ jsonrpc: "2.0", method: "notifications/initialized" })).arrayBuffer();
     // Simulate desktop responses; transport, backend, catalog and MongoDB are real.
@@ -138,7 +136,10 @@ test("HTTP RPC MongoDB connection, metadata, BSON reads, writes and destructive 
       assert.equal(accepted.error, undefined, accepted.error?.message);
       const response = await pending;
       assert.equal(response.status, 200);
-      const body = await response.json() as { result: { isError?: boolean; structuredContent: unknown } };
+      // 2025-era requests are answered as a one-event SSE stream.
+      const text = await response.text();
+      const data = text.split("\n").find((line) => line.startsWith("data:"));
+      const body = JSON.parse(data ? data.slice("data:".length) : text) as { result: { isError?: boolean; structuredContent: unknown } };
       assert.equal(body.result.isError, undefined);
       assert.deepEqual(body.result.structuredContent, expected);
       return expected;

@@ -542,7 +542,8 @@ export interface McpHistoryEntry {
 
 export interface McpHttpStatus {
   readonly endpoint: string | null;
-  readonly sessions: number;
+  /** MCP requests being served now; the endpoint is stateless, so there are no sessions. */
+  readonly activeRequests: number;
 }
 
 export interface McpHttpStartParams {

@@ -135,6 +135,9 @@ jobs:
 
       - name: Prepare native resources
         shell: bash
+        env:
+          # Reported by the bundled MCP server as its serverInfo version.
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
           if [[ "$RUNNER_OS" != "Windows" ]]; then
             chmod +x services/jvm-sidecar/bootstrap.sh services/jvm-sidecar/gradlew

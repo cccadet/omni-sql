@@ -5,6 +5,12 @@ the SQL tab you have open. It uses STDIO by default and talks only to the
 authenticated backend on `127.0.0.1:41920`. Streamable HTTP is opt-in and
 listens on loopback only.
 
+The server is built on the official MCP TypeScript SDK v2 and speaks the
+2026-07-28 revision of the protocol (stateless, discovered with
+`server/discover`) as well as the 2025 revisions (`2025-11-25` back to
+`2024-11-05`) that most clients still use, on both transports. It reports its
+release version and short usage instructions to every client.
+
 ![Review an SQL edit proposed through MCP before applying it](images/mcp-sql-proposal.png)
 
 ```text
@@ -25,6 +31,27 @@ AI client ──MCP (STDIO or HTTP)──▶ local MCP server ──▶ backend 
 | `getLatestSqlExecutionError` | Latest execution error in the active tab |
 | `proposeSqlEdit` | Before/after proposal that you apply or reject in the desktop; stale proposals are rejected |
 | `executeSql` | Runs SQL after desktop approval; accepts `sql`, `limit` (default 100, max 1,000) and a suggested `connectionId`, and returns the `connectionId` actually used, columns, rows, timing, affected count and `truncated`/`rowsMoreAvailable`, capped at 256 KiB |
+
+Every tool declares an output schema, so clients receive typed
+`structuredContent`, and annotations: only `proposeSqlEdit` and `executeSql`
+are not read-only, and only `executeSql` is marked destructive.
+
+### Skills
+
+Clients that support the MCP Skills extension (`io.modelcontextprotocol/skills`,
+for example Claude Code and VS Code) also get four skills that teach complete
+workflows with these tools. They are plain instructions bundled with the server;
+clients list their names and load a skill only when they use it.
+
+| Skill | Workflow |
+| --- | --- |
+| `safe-execution` | Check environment and access, confirm names, explain first, limit rows, one change per approval |
+| `fix-failed-query` | Latest error → active SQL → schema check → validated fix proposed with `proposeSqlEdit` |
+| `optimize-query` | Read the plan per dialect, compare with indexes, propose rewrites; index DDL only when asked |
+| `explore-schema` | Page through schemas, relations, columns and indexes without flooding the context |
+
+Skills never contain credentials, connection details or data, and clients that
+do not support the extension simply ignore them.
 
 ### Choosing a connection
 
@@ -77,8 +104,11 @@ the text check alone; use a least-privilege database user anyway.
 and to the connection chosen in the dialog, cannot be replayed and expires with
 the request (120 s). Rejecting, cancelling the request, or the chosen
 connection being removed or losing MCP access before you approve starts no SQL.
-The proposed SQL is shown with the editor's syntax colors. MCP cancellation and timeouts reach the adapter when it
+The proposed SQL is shown with the editor's syntax colors. Cancellation (the client
+closing or abandoning the request) and timeouts reach the adapter when it
 supports cancellation; cancelling does not undo statements already committed.
+Over HTTP the endpoint keeps no sessions, so a separate `notifications/cancelled`
+message cannot target an earlier call: clients cancel by closing the request.
 
 ### Approval modes
 
@@ -99,7 +129,7 @@ allows it. Auto-approved runs appear in the MCP history like any other call.
 
 While omni-sql is in the background, approval requests show a desktop
 notification (Settings → General → Desktop notifications). The MCP panel shows
-desktop availability, pending requests, HTTP sessions and a history of tool
+desktop availability, pending requests, active HTTP requests and a history of tool
 calls (timing and outcome, never returned rows). A pending approval does not
 block read tools.
 
@@ -166,7 +196,7 @@ In the desktop, open **MCP → Configuration → HTTP**, enter a token of at lea
 16 characters and a port (default 41922), and choose **Start HTTP**. Configure
 the client with the displayed endpoint (`http://127.0.0.1:41922/mcp`) and an
 `Authorization: Bearer <token>` header. The token is not persisted or included
-in copied configurations. **Stop HTTP** ends the sessions; closing omni-sql
+in copied configurations. **Stop HTTP** ends the requests in progress; closing omni-sql
 stops the listener. `http://127.0.0.1:41920/mcp` is the internal bridge and does
 not speak MCP.
 
@@ -182,15 +212,18 @@ OMNI_SQL_MCP_HTTP_TOKEN='<separate secret>' \
 ```
 
 `OMNI_SQL_MCP_HTTP_TOKEN` authenticates HTTP clients; never reuse the
-descriptor's token. Non-loopback hosts are rejected, and sessions are few and
-expire when idle.
+descriptor's token. Non-loopback hosts are rejected. The endpoint is stateless:
+it creates no sessions (a session id a client kept from an earlier run is
+ignored), accepts only `POST`, and serves at most 16 requests at once,
+answering `503` beyond that. Requests from 2025-era clients are answered as a
+one-event SSE stream, which those clients must accept.
 
 A secure tunnel must be the only public boundary: it terminates HTTPS and public
 authentication, injects `Authorization: Bearer <OMNI_SQL_MCP_HTTP_TOKEN>`
 upstream without exposing it, and forwards to `http://127.0.0.1:41922/mcp`
-preserving `POST`/`GET`/`DELETE`, the `Mcp-Session-Id`, `Mcp-Protocol-Version`,
-`Last-Event-ID`, `Accept` and `Content-Type` headers, and SSE/chunked streaming
-without buffering.
+preserving `POST`, the `Mcp-Protocol-Version`, `Mcp-Method`, `Mcp-Name`,
+`Accept` and `Content-Type` headers, and SSE/chunked streaming without
+buffering.
 
 ## Standalone mode
 

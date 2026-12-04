@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 
@@ -20,6 +21,8 @@ await build({
   target: "node22",
   sourcemap: false,
   legalComments: "none",
+  // The release workflow exports VERSION (from the tag); local builds report a dev version.
+  define: { __OMNI_SQL_VERSION__: JSON.stringify(process.env.VERSION ?? "0.0.0-dev") },
 });
 
 fs.writeFileSync(path.join(distDir, "package.json"), '{"type":"module"}\n');
