@@ -1660,7 +1660,7 @@ impl DataEngine {
                     .replace('\'', "''");
                 remote.execute_batch(&format!("SET memory_limit = '{}'; SET temp_directory = '{spill_path}'; SET max_temp_directory_size = '{MAX_TEMP_DIRECTORY_SIZE}';", self.memory_limit()))
                     .map_err(|error| format!("failed to prepare local join staging: {error}"))?;
-                remote.execute_batch("LOAD parquet")
+                remote.execute_batch("INSTALL parquet; LOAD parquet;")
                     .map_err(|error| format!("failed to load Parquet for local join: {error}"))?;
                 remote.execute_batch("CREATE SCHEMA local")
                     .map_err(|error| format!("failed to create local schema: {error}"))?;

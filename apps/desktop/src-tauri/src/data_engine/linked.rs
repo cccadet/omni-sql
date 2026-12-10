@@ -624,6 +624,8 @@ fn bind_keys(reader: &Connection, key_sql: &str, column: &DatasetColumn) -> Resu
         };
         keys.push(literal);
     }
+    // DISTINCT has no order; a stable order keeps the source SQL, and so the cache key, stable.
+    keys.sort_unstable();
     Ok(Some(keys))
 }
 
