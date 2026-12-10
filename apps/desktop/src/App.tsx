@@ -10,6 +10,7 @@ import { useEditorMonacoTheme, type ThemeName } from "./theme";
 import type { Density } from "./lib/density";
 import { LONG_QUERY_NOTIFY_MS, loadDesktopNotificationsEnabled, notifyDesktop, saveDesktopNotificationsEnabled } from "./lib/desktop-notify";
 import { loadUpdateChannel, saveUpdateChannel, type UpdateChannel } from "./lib/update-channel";
+import { loadLinkedTablesEnabled, saveLinkedTablesEnabled } from "./lib/experimental";
 import { useSession, makeTab } from "./hooks/useSession";
 import { useConnections } from "./hooks/useConnections";
 import { Toolbar } from "./components/Toolbar";
@@ -51,7 +52,7 @@ import { McpUiBridge, type McpExecutionOutcome, type McpUiConnection, type McpUi
 import { EnvironmentBadge, environmentName, findConnectionEnvironment } from "./components/Environments";
 import { useEnvironments, type EnvironmentDefinition } from "./lib/environments";
 import { localizeSuggestionLabels } from "./lib/localize-suggestions";
-import { cancelAnalysis, dropAnalysisDataset, exportAnalysis, getAnalysisOperationStatus, importAnalysisFile, importQueryResult, importQuerySource, importS3CatalogQuery, listAnalysisDatasets, listAnalysisS3, runMongoSql, runAnalysis, runS3CatalogQuery, suggestAnalysisDatasetName, type AnalysisOperationStatus, type DatasetRef } from "./lib/analysis";
+import { cancelAnalysis, clearLinkedCache, dropAnalysisDataset, exportAnalysis, getAnalysisOperationStatus, importAnalysisFile, importQueryResult, importQuerySource, importS3CatalogQuery, linkQuerySource, listAnalysisDatasets, listAnalysisS3, runMongoSql, runAnalysis, runS3CatalogQuery, suggestAnalysisDatasetName, type AnalysisOperationStatus, type DatasetRef, type LinkedFetch } from "./lib/analysis";
 import { s3Buckets } from "./lib/s3-buckets";
 import { discoverConfiguredS3Tables, duckLakeCandidatePrefixes, resolveDuckLakeSource, selectReferencedS3Sources, type S3DiscoveryCredentials, type S3TableSource } from "./lib/s3-sources";
 import { mongoCommandSql } from "./lib/mongo-command";
@@ -283,6 +284,8 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
   const [crossSourceBusy, setCrossSourceBusy] = useState(false);
   const [crossSourceLimit, setCrossSourceLimit] = useState(10000);
   const [crossSourceAllRows, setCrossSourceAllRows] = useState(false);
+  const [linkedTablesEnabled, setLinkedTablesEnabled] = useState(loadLinkedTablesEnabled);
+  const [crossSourceLink, setCrossSourceLink] = useState(true);
   const [analysisSelection, setAnalysisSelection] = useState<"full" | "first_n" | "reservoir">("full");
   const [analysisLoadOrigin, setAnalysisLoadOrigin] = useState<"displayed" | "source">("source");
   const [analysisSampleRows, setAnalysisSampleRows] = useState(1_000);
@@ -841,23 +844,38 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
     setCrossSourceError(null);
     try {
       const name = suggestAnalysisDatasetName(crossSourceSql, crossSourceConnection?.label ?? "Imported table");
-      const imported = await importQuerySource({ workspaceId: "federated", name,
-        connectionId: crossSourceConnectionId, sql: crossSourceSql.trim(),
-        selection: crossSourceAllRows ? { mode: "full" } : { mode: "first_n", rows: crossSourceLimit } });
+      const link = linkedTablesEnabled && crossSourceLink;
+      const imported = link
+        ? await linkQuerySource({ name, connectionId: crossSourceConnectionId, sql: crossSourceSql.trim(), dialect: crossSourceConnection?.dialect ?? "generic" })
+        : await importQuerySource({ workspaceId: "federated", name,
+          connectionId: crossSourceConnectionId, sql: crossSourceSql.trim(),
+          selection: crossSourceAllRows ? { mode: "full" } : { mode: "first_n", rows: crossSourceLimit } });
       if (activeConnectionId) {
         setSidebarCache((previous) => { const next = { ...previous }; delete next[activeConnectionId]; return next; });
         await loadSidebarData(activeConnectionId);
       }
       setCrossSourceOpen(false);
       setLocalDatasetsRevision((value) => value + 1);
-      setBusyMsg(`${imported.relationName}: ${imported.rowCount.toLocaleString()} linhas disponíveis como local."${imported.relationName.replaceAll('"', '""')}"`);
+      setBusyMsg(link
+        ? t("linkedTableAdded").replace("{name}", imported.relationName)
+        : `${imported.relationName}: ${imported.rowCount.toLocaleString()} linhas disponíveis como local."${imported.relationName.replaceAll('"', '""')}"`);
       window.setTimeout(() => setBusyMsg(null), 8000);
     } catch (error) {
       setCrossSourceError(error instanceof Error ? error.message : String(error));
     } finally {
       setCrossSourceBusy(false);
     }
-  }, [activeConnectionId, crossSourceAllRows, crossSourceBusy, crossSourceConnection, crossSourceConnectionId, crossSourceLimit, crossSourceSql, loadSidebarData]);
+  }, [activeConnectionId, crossSourceAllRows, crossSourceBusy, crossSourceConnection, crossSourceConnectionId, crossSourceLimit, crossSourceLink, crossSourceSql, linkedTablesEnabled, loadSidebarData, t]);
+
+  const refreshLinkedData = useCallback(async () => {
+    try {
+      await clearLinkedCache();
+      setBusyMsg(t("linkedCacheCleared"));
+    } catch (error) {
+      setBusyMsg(`${t("error")}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    window.setTimeout(() => setBusyMsg(null), 6000);
+  }, [t]);
 
   const loadS3Columns = useCallback(async (connectionId: string, schema: string, table: string): Promise<RelationColumn[]> => {
     const existing = sidebarCache[connectionId]?.relations.find((relation) => relation.schema === schema && relation.name === table);
@@ -1192,6 +1210,19 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
               limit: activeTab.queryLimit,
               operationId: activeQuery.engineOperationId,
             });
+            const linkedFetches = (lastResult as { linkedFetches?: readonly LinkedFetch[] }).linkedFetches;
+            if (linkedFetches?.length) {
+              setBusyMsg(linkedFetches.map((fetch) => t("linkedFetchSummary")
+                .replace("{name}", fetch.relationName)
+                .replace("{rows}", fetch.rows.toLocaleString(language))
+                .replace("{how}", [
+                  fetch.strategy === "keys" ? t("linkedStrategyKeys").replace("{keys}", (fetch.keys ?? 0).toLocaleString(language))
+                    : fetch.strategy === "filtered" ? t("linkedStrategyFiltered") : t("linkedStrategyFull"),
+                  `${fetch.fetchedColumns}/${fetch.totalColumns}`,
+                  ...(fetch.cachedAgeMs === undefined ? [] : [t("linkedCached").replace("{minutes}", String(Math.floor(fetch.cachedAgeMs / 60_000)))]),
+                ].join(", "))).join(" · "));
+              window.setTimeout(() => setBusyMsg(null), 10_000);
+            }
             continue;
           }
           if (activeConnection.dialect === "mongodb" && activeTab.mongoSqlMode) {
@@ -1272,7 +1303,7 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
         }
       }
     },
-    [activeConnectionId, activeConnection, activeDialect, activeTab, discoverS3Catalog, finishQuery, pushHistory, s3Catalog, trustedWarningConnections, updateTab, t],
+    [activeConnectionId, activeConnection, activeDialect, activeTab, discoverS3Catalog, finishQuery, language, pushHistory, s3Catalog, trustedWarningConnections, updateTab, t],
   );
 
   const handleCancelRun = useCallback(() => {
@@ -1926,6 +1957,7 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
           onInsert={(text) => editorRef.current?.insertAtCursor(text)}
           onAddConnection={onAddConnection}
           onDeleteLocalDataset={(relationName) => void onDeleteLocalDataset(relationName)}
+          onRefreshLinkedData={localDatasets.some((dataset) => dataset.linked) ? () => void refreshLinkedData() : undefined}
           onImportDatabaseTable={() => { setCrossSourceConnectionId(""); setCrossSourceSql(""); setCrossSourceSearch(""); setCrossSourceError(null); setCrossSourceOpen(true); }}
           onEditConnection={onEditConnection}
           onRefreshMetadata={onRefreshMetadata}
@@ -2059,8 +2091,9 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
                   {crossSourceTableOptions.map((qualified) => <Option key={qualified} value={qualified}>{qualified}</Option>)}
                 </Combobox>
                 <textarea className="omni-cross-source-sql" aria-label={t("sourceSql")} value={crossSourceSql} onChange={(event) => setCrossSourceSql(event.target.value)} rows={4} placeholder="SELECT * FROM schema.table WHERE ..." />
-                <label><input type="checkbox" checked={crossSourceAllRows} onChange={(event) => setCrossSourceAllRows(event.target.checked)} /> {t("importAllRows")}</label>
-                {!crossSourceAllRows && <Input type="number" min={1} max={1000000} aria-label={t("rowLimit")} value={String(crossSourceLimit)} onChange={(_, data) => setCrossSourceLimit(Math.max(1, Math.min(1000000, Number(data.value) || 1)))} />}
+                {linkedTablesEnabled && <label><input type="checkbox" checked={crossSourceLink} onChange={(event) => setCrossSourceLink(event.target.checked)} /> {t("linkSourceTable")}</label>}
+                {!(linkedTablesEnabled && crossSourceLink) && <label><input type="checkbox" checked={crossSourceAllRows} onChange={(event) => setCrossSourceAllRows(event.target.checked)} /> {t("importAllRows")}</label>}
+                {!(linkedTablesEnabled && crossSourceLink) && !crossSourceAllRows && <Input type="number" min={1} max={1000000} aria-label={t("rowLimit")} value={String(crossSourceLimit)} onChange={(_, data) => setCrossSourceLimit(Math.max(1, Math.min(1000000, Number(data.value) || 1)))} />}
                 <div>{t("crossSourceLocalHint")}</div>
               </>}
               {crossSourceError && <MessageBar intent="error"><MessageBarBody>{crossSourceError}</MessageBarBody></MessageBar>}
@@ -2167,6 +2200,8 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
         onDensityChange={onDensityChange}
         desktopNotifications={desktopNotifications}
         onDesktopNotificationsChange={(enabled) => { setDesktopNotifications(enabled); saveDesktopNotificationsEnabled(enabled); }}
+        linkedTables={linkedTablesEnabled}
+        onLinkedTablesChange={(enabled) => { setLinkedTablesEnabled(enabled); saveLinkedTablesEnabled(enabled); }}
         {...(supportsInAppUpdate() && !portableInstall ? {
           betaUpdates: updateChannel === "beta",
           onBetaUpdatesChange: (enabled: boolean) => { const channel = enabled ? "beta" : "stable"; setUpdateChannel(channel); saveUpdateChannel(channel); },

@@ -739,6 +739,17 @@ const english = {
   sqliteOpenReadOnly: "Open read-only",
   betaUpdates: "Receive beta versions",
   betaUpdatesHint: "Windows only. Installs prerelease builds with features still being tested; they may have bugs. Stable releases are still offered when newer.",
+  linkedTables: "Linked tables (experimental)",
+  linkedTablesHint: "In S3 queries, \"Add table to join\" can link a source table instead of copying it. Each query fetches only the columns, filtered rows and join keys it needs; fetched rows are reused for 10 minutes.",
+  linkSourceTable: "Link without copying (fetch on demand)",
+  linkedTableAdded: "{name} linked: S3 queries fetch it on demand.",
+  linkedFetchSummary: "{name}: {rows} rows from the source ({how})",
+  linkedStrategyKeys: "{keys} join keys",
+  linkedStrategyFiltered: "filtered",
+  linkedStrategyFull: "whole table",
+  linkedCached: "cached {minutes} min ago",
+  refreshLinkedData: "Refresh linked data",
+  linkedCacheCleared: "Linked tables will be read again on the next query.",
 } as const;
 
 export type TranslationKey = keyof typeof english;
@@ -1036,6 +1047,17 @@ const portugueseBrazil = [
   "Abrir somente leitura",
   "Receber versões beta",
   "Somente Windows. Instala versões de pré-lançamento com recursos ainda em teste; podem ter bugs. Versões estáveis mais novas continuam sendo oferecidas.",
+  "Tabelas vinculadas (experimental)",
+  "Em consultas S3, \"Adicionar tabela ao join\" pode vincular a tabela de origem em vez de copiá-la. Cada consulta busca só as colunas, linhas filtradas e chaves de join necessárias; as linhas buscadas são reaproveitadas por 10 minutos.",
+  "Vincular sem copiar (buscar sob demanda)",
+  "{name} vinculada: consultas S3 buscam os dados sob demanda.",
+  "{name}: {rows} linhas da origem ({how})",
+  "{keys} chaves do join",
+  "filtrada",
+  "tabela inteira",
+  "cache de {minutes} min",
+  "Atualizar dados vinculados",
+  "As tabelas vinculadas serão lidas de novo na próxima consulta.",
 ] as const satisfies readonly string[];
 
 const portugueseBrazilDictionary = Object.fromEntries(

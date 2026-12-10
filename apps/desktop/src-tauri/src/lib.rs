@@ -1816,7 +1816,10 @@ async fn analysis_query_s3_catalog(
     app: AppHandle,
     request: data_engine::S3CatalogQueryRequest,
 ) -> Result<data_engine::AnalysisQueryResult, String> {
-    tauri::async_runtime::spawn_blocking(move || app.state::<data_engine::DataEngine>().query_s3_catalog(request))
+    // Linked tables read their source through the backend; plain S3 queries do not need it.
+    let token = wait_for_auth_token(&app.state::<AuthToken>()).ok();
+    tauri::async_runtime::spawn_blocking(move || app.state::<data_engine::DataEngine>()
+        .query_s3_catalog(request, token.as_deref().map(|token| (token, BACKEND_PORT))))
         .await.map_err(|error| format!("S3 catalog query task failed: {error}"))?
 }
 
@@ -1825,8 +1828,22 @@ async fn analysis_import_s3_catalog(
     app: AppHandle,
     request: data_engine::S3CatalogImportRequest,
 ) -> Result<data_engine::DatasetRef, String> {
-    tauri::async_runtime::spawn_blocking(move || app.state::<data_engine::DataEngine>().import_s3_catalog(request))
+    let token = wait_for_auth_token(&app.state::<AuthToken>()).ok();
+    tauri::async_runtime::spawn_blocking(move || app.state::<data_engine::DataEngine>()
+        .import_s3_catalog(request, token.as_deref().map(|token| (token, BACKEND_PORT))))
         .await.map_err(|error| format!("S3 catalog import task failed: {error}"))?
+}
+
+#[tauri::command]
+async fn analysis_link_source(app: AppHandle, request: data_engine::SourceLinkRequest) -> Result<data_engine::DatasetRef, String> {
+    let token = wait_for_auth_token(&app.state::<AuthToken>())?;
+    tauri::async_runtime::spawn_blocking(move || app.state::<data_engine::DataEngine>().link_source(request, &token, BACKEND_PORT))
+        .await.map_err(|error| format!("linked table task failed: {error}"))?
+}
+
+#[tauri::command]
+fn analysis_clear_linked_cache(engine: tauri::State<'_, data_engine::DataEngine>) -> Result<usize, String> {
+    engine.clear_linked_cache()
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -1916,7 +1933,9 @@ pub fn run() {
             analysis_list_s3,
             analysis_list_ducklake,
             analysis_query_s3_catalog,
-            analysis_import_s3_catalog
+            analysis_import_s3_catalog,
+            analysis_link_source,
+            analysis_clear_linked_cache
         ])
         .manage(AuthToken {
             token: Mutex::new(None),

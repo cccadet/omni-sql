@@ -30,6 +30,20 @@ export interface DatasetRef {
   readonly sourceUri?: string;
   readonly sourceStartedAtMs?: number;
   readonly sourceFinishedAtMs?: number;
+  /** A linked source table keeps no rows; S3 queries fetch what they need. */
+  readonly linked?: boolean;
+  readonly sourceDialect?: string;
+}
+
+/** What one linked table contributed to an S3 query. */
+export interface LinkedFetch {
+  readonly relationName: string;
+  readonly rows: number;
+  readonly strategy: "keys" | "filtered" | "full";
+  readonly keys?: number;
+  readonly fetchedColumns: number;
+  readonly totalColumns: number;
+  readonly cachedAgeMs?: number;
 }
 
 export interface AnalysisOperationStatus {
@@ -340,8 +354,10 @@ export async function runS3CatalogQuery(input: {
   sql: string;
   limit: number;
   operationId?: string;
-}): Promise<QueryResult> {
-  const result = await invoke<Omit<QueryResult, "elapsedMs">>("analysis_query_s3_catalog", {
+  /** Ignore cached rows of linked tables. */
+  refreshLinked?: boolean;
+}): Promise<QueryResult & { linkedFetches?: readonly LinkedFetch[] }> {
+  const result = await invoke<Omit<QueryResult, "elapsedMs"> & { linkedFetches?: readonly LinkedFetch[] }>("analysis_query_s3_catalog", {
     request: { ...input, operationId: input.operationId ?? `s3-catalog-${crypto.randomUUID()}` },
   });
   return { ...result, elapsedMs: 0 };
@@ -354,6 +370,18 @@ export async function importS3CatalogQuery(input: Parameters<typeof runS3Catalog
   return invoke<DatasetRef>("analysis_import_s3_catalog", {
     request: { ...input, operationId: input.operationId ?? `s3-import-${crypto.randomUUID()}` },
   });
+}
+
+/** Registers a source table for S3 joins without copying its rows. */
+export async function linkQuerySource(input: { name: string; connectionId: string; sql: string; dialect: string; operationId?: string }): Promise<DatasetRef> {
+  return invoke<DatasetRef>("analysis_link_source", {
+    request: { ...input, operationId: input.operationId ?? `link-${crypto.randomUUID()}` },
+  });
+}
+
+/** Drops cached rows of linked tables, so the next query reads the sources again. */
+export async function clearLinkedCache(): Promise<number> {
+  return invoke<number>("analysis_clear_linked_cache");
 }
 
 export async function listAnalysisDatasets(workspaceId: string): Promise<readonly DatasetRef[]> {
