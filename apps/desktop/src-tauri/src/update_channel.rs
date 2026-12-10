@@ -53,21 +53,43 @@ fn newer<'a>(left: Option<&'a str>, right: Option<&'a str>) -> Option<&'a str> {
     }
 }
 
-async fn newest_update(app: &AppHandle) -> Result<Option<Update>, String> {
-    // A missing beta manifest (no beta published yet) must not hide stable updates.
-    let beta = check_manifest(app, BETA_MANIFEST).await;
-    let stable = check_manifest(app, STABLE_MANIFEST).await;
+/// Chooses between the beta and stable manifest results. A failed or missing
+/// beta manifest (no beta published yet) must not hide stable updates; only
+/// both failing is an error.
+fn pick_update<T>(
+    beta: Result<Option<T>, String>,
+    stable: Result<Option<T>, String>,
+    version: impl Fn(&T) -> &str,
+) -> Result<Option<T>, String> {
     let (beta, stable) = match (beta, stable) {
         (Err(error), Err(_)) => return Err(error),
         (beta, stable) => (beta.ok().flatten(), stable.ok().flatten()),
     };
-    let winner = newer(beta.as_ref().map(|u| u.version.as_str()), stable.as_ref().map(|u| u.version.as_str()))
-        .map(str::to_owned);
+    let winner = newer(beta.as_ref().map(&version), stable.as_ref().map(&version)).map(str::to_owned);
     Ok(match winner {
-        Some(version) if beta.as_ref().is_some_and(|u| u.version == version) => beta,
+        Some(winner) if beta.as_ref().is_some_and(|update| version(update) == winner) => beta,
         Some(_) => stable,
         None => None,
     })
+}
+
+async fn newest_update(app: &AppHandle) -> Result<Option<Update>, String> {
+    let beta = check_manifest(app, BETA_MANIFEST).await;
+    let stable = check_manifest(app, STABLE_MANIFEST).await;
+    pick_update(beta, stable, |update| update.version.as_str())
+}
+
+/// Turns the updater's chunk callback into UI events: one `Started`, then a
+/// `Progress` per chunk.
+fn progress_reporter(send: impl Fn(DownloadEvent)) -> impl FnMut(usize, Option<u64>) {
+    let mut started = false;
+    move |chunk_length, content_length| {
+        if !started {
+            started = true;
+            send(DownloadEvent::Started { content_length });
+        }
+        send(DownloadEvent::Progress { chunk_length });
+    }
 }
 
 /// Downloads and installs the newest beta-or-stable update. Returns the
@@ -79,18 +101,8 @@ pub async fn install_beta_update(app: AppHandle, on_event: Channel<DownloadEvent
     }
     let Some(update) = newest_update(&app).await? else { return Ok(None) };
     let progress = on_event.clone();
-    let mut started = false;
     let bytes = update
-        .download(
-            move |chunk_length, content_length| {
-                if !started {
-                    started = true;
-                    let _ = progress.send(DownloadEvent::Started { content_length });
-                }
-                let _ = progress.send(DownloadEvent::Progress { chunk_length });
-            },
-            || {},
-        )
+        .download(progress_reporter(move |event| { let _ = progress.send(event); }), || {})
         .await
         .map_err(|error| error.to_string())?;
     let _ = on_event.send(DownloadEvent::Finished);
@@ -101,7 +113,36 @@ pub async fn install_beta_update(app: AppHandle, on_event: Channel<DownloadEvent
 
 #[cfg(test)]
 mod tests {
-    use super::newer;
+    use super::{newer, pick_update, progress_reporter};
+    use std::cell::RefCell;
+
+    fn pick(beta: Result<Option<&'static str>, String>, stable: Result<Option<&'static str>, String>) -> Result<Option<&'static str>, String> {
+        pick_update(beta, stable, |version| version)
+    }
+
+    #[test]
+    fn picks_the_newer_manifest_and_tolerates_one_failing() {
+        assert_eq!(pick(Ok(Some("0.28.0-beta.1")), Ok(Some("0.27.3"))), Ok(Some("0.28.0-beta.1")));
+        assert_eq!(pick(Ok(Some("0.27.0-beta.2")), Ok(Some("0.27.0"))), Ok(Some("0.27.0")));
+        assert_eq!(pick(Err("no beta yet".into()), Ok(Some("0.27.0"))), Ok(Some("0.27.0")));
+        assert_eq!(pick(Ok(Some("0.28.0-beta.1")), Err("offline".into())), Ok(Some("0.28.0-beta.1")));
+        assert_eq!(pick(Ok(None), Ok(None)), Ok(None));
+        assert_eq!(pick(Err("beta down".into()), Err("stable down".into())), Err("beta down".into()));
+    }
+
+    #[test]
+    fn reports_download_start_once_then_each_chunk() {
+        let events = RefCell::new(Vec::new());
+        let mut report = progress_reporter(|event| events.borrow_mut().push(serde_json::to_value(event).unwrap()));
+        report(10, Some(30));
+        report(20, Some(30));
+        drop(report);
+        assert_eq!(events.into_inner(), vec![
+            serde_json::json!({ "event": "Started", "data": { "contentLength": 30 } }),
+            serde_json::json!({ "event": "Progress", "data": { "chunkLength": 10 } }),
+            serde_json::json!({ "event": "Progress", "data": { "chunkLength": 20 } }),
+        ]);
+    }
 
     #[test]
     fn a_stable_release_supersedes_its_own_beta() {
