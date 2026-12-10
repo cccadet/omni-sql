@@ -1595,6 +1595,17 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
   }, [connections, analysisDataset, localDatasetsRevision]);
 
   const openLocalDataset = useCallback(async (dataset?: DatasetRef) => {
+    // A linked table has no rows locally; only S3 queries fetch it, so open it there.
+    const s3ConnectionId = dataset?.linked
+      ? (activeConnection?.dialect === "s3" ? activeConnectionId : connections.find((connection) => connection.dialect === "s3")?.id)
+      : undefined;
+    if (dataset && s3ConnectionId) {
+      const tab = makeTab({ title: dataset.name, connectionId: s3ConnectionId,
+        sql: `SELECT * FROM "${dataset.relationName.replaceAll('"', '""')}" LIMIT 1000` });
+      setTabs((previous) => [...previous, tab]);
+      selectTab(tab.id);
+      return;
+    }
     try {
       await backend.call("connection.add", { config: { id: "local-duckdb", label: "Local DuckDB", dialect: "duckdb", endpoint: "local.duckdb", user: "" } });
       await loadConnections();
@@ -1605,7 +1616,7 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
     } catch (error) {
       updateTab(activeTab.id, { error: `${t("error")}: ${error instanceof Error ? error.message : String(error)}` });
     }
-  }, [activeTab.id, loadConnections, selectTab, setTabs, t, updateTab]);
+  }, [activeConnection, activeConnectionId, activeTab.id, connections, loadConnections, selectTab, setTabs, t, updateTab]);
 
   useEffect(() => {
     void invoke("set_native_menu_language", { language }).catch(() => undefined);

@@ -255,6 +255,29 @@ describe("App execution flow", () => {
     });
   });
 
+  it("opens a linked table in an S3 tab, where its rows can be fetched", async () => {
+    seedSession("SELECT 42", 1000, "conn-1");
+    const dataset = { id: "dim", workspaceId: "federated", name: "dim_documento", relationName: "dim_documento", columns: [], rowCount: 0, approximateBytes: 0, createdAtMs: 1, coverage: "complete", selection: { mode: "full" }, scannedRows: 0, linked: true, sourceDialect: "oracle" };
+    vi.mocked(invoke).mockImplementation(async (command, args) => command === "analysis_list_datasets"
+      ? (args as { workspaceId?: string })?.workspaceId === "federated" ? [dataset] : [] : undefined);
+    const defaultCall = call.getMockImplementation()!;
+    call.mockImplementation((method, params, signal) => method === "connection.list"
+      ? Promise.resolve({ configs: [
+        { id: "conn-1", label: "Local Postgres", dialect: "postgres", endpoint: "localhost", user: "user" },
+        { id: "lake", label: "Lakehouse", dialect: "s3", endpoint: "s3", user: "" },
+      ] }) : defaultCall(method, params, signal));
+    renderApp();
+    fireEvent.click(await screen.findByRole("button", { name: "Local analysis" }));
+    fireEvent.click(await screen.findByRole("button", { name: "dim_documento" }));
+    await waitFor(() => {
+      const session = JSON.parse(localStorage.getItem("omni-sql:session") ?? "null");
+      expect(session.tabs).toEqual(expect.arrayContaining([
+        expect.objectContaining({ connectionId: "lake", sql: 'SELECT * FROM "dim_documento" LIMIT 1000' }),
+      ]));
+      expect(session.tabs).not.toEqual(expect.arrayContaining([expect.objectContaining({ connectionId: "local-duckdb" })]));
+    });
+  });
+
   it("previews a local CSV and waits for confirmation before creating the connection or dataset", async () => {
     vi.mocked(pickAnalysisImportPath).mockResolvedValue("C:/tmp/orders.csv");
     vi.mocked(invoke).mockImplementation(async (command) => command === "analysis_preview_csv"
