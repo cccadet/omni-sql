@@ -1511,7 +1511,7 @@ impl DataEngine {
             };
             remote.execute_batch(&format!("CREATE VIEW s3_source AS SELECT * FROM {relation}"))
                 .map_err(|error| format!("failed to open S3 source: {error}"))?;
-            restrict_remote_reader(&remote, &spill.0, &self.memory_limit())?;
+            restrict_remote_reader(&remote, Some(&spill.0), &self.memory_limit())?;
             // The editor can refer to the registered view, but cannot invoke file readers.
             Self::query_preview(&remote, sql, request.limit)
         })
@@ -1653,7 +1653,8 @@ impl DataEngine {
                 remote.execute_batch(&statement)
                     .map_err(|error| format!("failed to register S3 source: {error}"))?;
             }
-            if !local_datasets.is_empty() {
+            let local_datasets_staged = !local_datasets.is_empty();
+            if local_datasets_staged {
                 // Staging copies whole local tables into this in-memory reader; give it the spill directory first.
                 let spill_path = spill.0.to_str()
                     .ok_or_else(|| "analytical temporary path is not valid UTF-8".to_string())?
@@ -1722,7 +1723,8 @@ impl DataEngine {
                 }
             }
             let linked_fetches = self.materialize_linked(&remote, sql, &linked_datasets, &request.operation_id, backend, request.refresh_linked)?;
-            restrict_remote_reader(&remote, &spill.0, &self.memory_limit())?;
+            // Staging local tables already set the spill directory and may have used it.
+            restrict_remote_reader(&remote, (!local_datasets_staged).then_some(spill.0.as_path()), &self.memory_limit())?;
             query(&remote, sql, linked_fetches)
     }
 
@@ -2760,14 +2762,19 @@ const REMOTE_READER_PREFIXES: &[&str] = &[
 
 /// Locks a remote reader down to object stores plus its own spill directory, so large sorts,
 /// joins and window functions can spill past `memory_limit` instead of failing.
-fn restrict_remote_reader(remote: &Connection, spill_directory: &Path, memory_limit: &str) -> Result<(), String> {
-    let spill_directory = spill_directory.to_str()
-        .ok_or_else(|| "analytical temporary path is not valid UTF-8".to_string())?
-        .replace('\'', "''");
+/// `spill_directory` is None when staging already set it: DuckDB refuses to
+/// set it again once it has been used.
+fn restrict_remote_reader(remote: &Connection, spill_directory: Option<&Path>, memory_limit: &str) -> Result<(), String> {
+    let temp_directory = match spill_directory {
+        Some(path) => format!("SET temp_directory = '{}';", path.to_str()
+            .ok_or_else(|| "analytical temporary path is not valid UTF-8".to_string())?
+            .replace('\'', "''")),
+        None => String::new(),
+    };
     let prefixes = REMOTE_READER_PREFIXES.iter().map(|prefix| format!("'{prefix}'")).collect::<Vec<_>>().join(", ");
     remote.execute_batch(&format!(
         "SET memory_limit = '{memory_limit}';\
-         SET temp_directory = '{spill_directory}';\
+         {temp_directory}\
          SET max_temp_directory_size = '{MAX_TEMP_DIRECTORY_SIZE}';\
          SET allowed_directories = [{prefixes}];\
          SET enable_external_access = false;\
@@ -4579,12 +4586,29 @@ mod tests {
     }
 
     #[test]
+    fn restricts_a_reader_whose_spill_directory_staging_already_used() {
+        let engine = DataEngine::open_in_memory().unwrap();
+        let spill = engine.remote_spill_directory().unwrap();
+        let path = spill.0.to_str().unwrap().replace('\'', "''");
+        let remote = Connection::open_in_memory().unwrap();
+        // Staging a large linked or local table spills before the reader is restricted.
+        remote.execute_batch(&format!("SET threads = 2; SET memory_limit = '64MB'; SET temp_directory = '{path}';\
+            CREATE TABLE staged AS SELECT i, repeat('x', 100) AS pad FROM range(2000000) t(i);")).unwrap();
+        let rows: i64 = remote.query_row("SELECT count(*) FROM (SELECT * FROM staged ORDER BY pad, i DESC)", [], |row| row.get(0)).unwrap();
+        assert_eq!(rows, 2_000_000);
+        let error = restrict_remote_reader(&remote, Some(&spill.0), "64MB").unwrap_err();
+        assert!(error.contains("temporary directory"), "{error}");
+        restrict_remote_reader(&remote, None, "64MB").unwrap();
+        assert!(remote.execute_batch("SET enable_external_access = true").is_err());
+    }
+
+    #[test]
     fn restricted_remote_reader_spills_windows_but_blocks_local_files() {
         let engine = DataEngine::open_in_memory().unwrap();
         let spill = engine.remote_spill_directory().unwrap();
         let remote = Connection::open_in_memory().unwrap();
         remote.execute_batch("SET threads = 2;").unwrap();
-        restrict_remote_reader(&remote, &spill.0, "128MB").unwrap();
+        restrict_remote_reader(&remote, Some(&spill.0), "128MB").unwrap();
         // Same shape as the reported DuckLake query: per-key MIN/MAX windows plus a global ORDER BY.
         let rows: i64 = remote.query_row(
             "SELECT count(*) FROM (SELECT k, v, MIN(v) OVER (PARTITION BY k) AS mn, MAX(v) OVER (PARTITION BY k) AS mx \
