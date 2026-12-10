@@ -29,6 +29,7 @@ import {
   ArrowEnterRegular,
   OpenRegular,
   LinkRegular,
+  ArrowSyncRegular,
   DatabaseRegular,
   TableRegular,
   EyeRegular,
@@ -66,6 +67,8 @@ export interface SidebarProps {
   onAddConnection?: () => void;
   onDeleteLocalDataset?: (relationName: string) => void;
   onImportDatabaseTable?: () => void;
+  /** Drops cached rows of linked tables; shown when any table is linked. */
+  onRefreshLinkedData?: () => void;
   onEditConnection?: (id: string) => void;
   onRefreshMetadata?: () => void;
   onLoadS3Columns?: (schema: string, table: string) => Promise<RelationColumn[]>;
@@ -198,6 +201,7 @@ export function Sidebar({
   onAddConnection,
   onDeleteLocalDataset,
   onImportDatabaseTable,
+  onRefreshLinkedData,
   onEditConnection,
   onRefreshMetadata,
   onLoadS3Columns,
@@ -875,6 +879,7 @@ export function Sidebar({
           </DialogSurface>
         </Dialog>
         {connection?.dialect === "s3" && <Button size="small" appearance="outline" icon={<LinkRegular fontSize={14} />} style={{ width: "100%", marginBottom: 10 }} onClick={onImportDatabaseTable}>{tr("addTableToJoin")}</Button>}
+        {connection?.dialect === "s3" && onRefreshLinkedData && <Button size="small" appearance="subtle" icon={<ArrowSyncRegular fontSize={14} />} style={{ width: "100%", marginBottom: 10 }} onClick={onRefreshLinkedData}>{tr("refreshLinkedData")}</Button>}
         <div style={{ display: "flex", gap: 4, alignItems: "center" }}>
         <Input
           ref={searchInputRef}

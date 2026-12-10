@@ -1,4 +1,7 @@
 use duckdb::{appender_params_from_iter, types::Value, Connection, InterruptHandle};
+
+mod linked;
+pub use linked::LinkedFetch;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 use std::{
@@ -123,6 +126,11 @@ pub struct DatasetRef {
     pub source_started_at_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_finished_at_ms: Option<u64>,
+    /// A linked source table keeps no rows; S3 catalog queries fetch what they need.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub linked: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_dialect: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -194,6 +202,17 @@ pub struct SourceImportRequest {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceLinkRequest {
+    pub operation_id: String,
+    pub name: String,
+    pub connection_id: String,
+    pub sql: String,
+    /// Source dialect, for identifier quoting in the SQL sent to it.
+    pub dialect: String,
+}
+
+#[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum StreamMessage {
     Batch {
@@ -210,6 +229,8 @@ pub struct AnalysisQueryResult {
     pub columns: Vec<QueryColumn>,
     pub rows: Vec<Vec<JsonValue>>,
     pub rows_more_available: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub linked_fetches: Vec<LinkedFetch>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -314,6 +335,9 @@ pub struct S3CatalogQueryRequest {
     pub secret_access_key: Option<String>,
     pub sql: String,
     pub limit: usize,
+    /// Ignore cached rows of linked tables and read them again.
+    #[serde(default)]
+    pub refresh_linked: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -686,6 +710,7 @@ pub struct DataEngine {
     operation_status: Mutex<Option<OperationStatus>>,
     source_cancellation: Mutex<Option<SourceCancellation>>,
     cancel_requested: AtomicBool,
+    linked_cache: linked::LinkedCache,
     // Declared last so the DuckDB connection is dropped before spill cleanup.
     _temp_directory: TempDirectory,
 }
@@ -792,6 +817,7 @@ impl DataEngine {
             operation_status: Mutex::new(None),
             source_cancellation: Mutex::new(None),
             cancel_requested: AtomicBool::new(false),
+            linked_cache: Mutex::new(HashMap::new()),
             _temp_directory: temp_directory,
         })
     }
@@ -899,11 +925,90 @@ impl DataEngine {
             source_uri: None,
             source_started_at_ms: None,
             source_finished_at_ms: None,
+            linked: false,
+            source_dialect: None,
         };
         if dataset.workspace_id != "federated" { persist_dataset(&transaction, &dataset)?; }
         transaction.commit().map_err(|error| format!("snapshot commit failed: {error}"))?;
         inner.datasets.insert(id, dataset.clone());
         Ok(dataset)
+    }
+
+    /// Registers a linked source table: its columns only, read from an empty
+    /// result. A placeholder table keeps rename/drop/clear uniform; queries in
+    /// the local DuckDB tab refuse it (see `ensure_workspace_relations`).
+    pub fn link_source(&self, request: SourceLinkRequest, backend_token: &str, backend_port: u16) -> Result<DatasetRef, String> {
+        self.run_operation(request.operation_id.clone(), || {
+            if request.name.trim().is_empty() || request.name.len() > 128 {
+                return Err("dataset name must contain between 1 and 128 characters".to_string());
+            }
+            let source_sql = request.sql.trim().trim_end_matches(';').trim_end();
+            if request.connection_id.is_empty() || source_sql.is_empty() {
+                return Err("source connection and SQL are required".to_string());
+            }
+            if request.dialect.is_empty() || request.dialect.len() > 32 || !request.dialect.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+                return Err("invalid source dialect".to_string());
+            }
+            let response = reqwest::blocking::Client::builder()
+                .connect_timeout(std::time::Duration::from_secs(5))
+                .timeout(std::time::Duration::from_secs(120))
+                .build()
+                .map_err(|error| format!("failed to create analytical stream client: {error}"))?
+                .post(format!("http://127.0.0.1:{backend_port}/analysis/stream"))
+                .bearer_auth(backend_token)
+                .json(&serde_json::json!({
+                    "connectionId": request.connection_id,
+                    "sql": format!("SELECT * FROM ({source_sql}) omni_src WHERE 1 = 0"),
+                    "batchSize": 1,
+                }))
+                .send()
+                .map_err(|error| format!("failed to read linked table columns: {error}"))?;
+            if !response.status().is_success() {
+                let status = response.status();
+                let detail = response.json::<serde_json::Value>().ok()
+                    .and_then(|body| body.get("error").and_then(|value| value.as_str()).map(str::to_owned));
+                return Err(detail.unwrap_or_else(|| format!("linked table columns failed with HTTP {status}")));
+            }
+            let source_columns = match read_stream_message(&mut BufReader::new(response))? {
+                Some(StreamMessage::Batch { columns, .. }) => columns,
+                Some(StreamMessage::Error { error }) => return Err(format!("linked table columns failed: {error}")),
+                _ => return Err("linked table returned no columns".to_string()),
+            };
+            let columns = normalize_columns(&source_columns)?;
+            let mut inner = self.lock()?;
+            ensure_dataset_capacity(&inner)?;
+            let relation_name = available_relation_name(&inner, &request.name, None);
+            inner.connection.execute_batch(&format!(
+                "CREATE TEMP TABLE {} ({})",
+                quote_identifier(&relation_name),
+                columns.iter().map(|column| format!("{} {}", quote_identifier(&column.name), column.data_type)).collect::<Vec<_>>().join(", ")
+            )).map_err(|error| format!("failed to register linked table: {error}"))?;
+            let now = now_ms()?;
+            let dataset = DatasetRef {
+                id: random_id()?,
+                workspace_id: "federated".to_string(),
+                name: request.name,
+                relation_name,
+                columns,
+                row_count: 0,
+                approximate_bytes: 0,
+                created_at_ms: now,
+                coverage: DatasetCoverage::Complete,
+                selection: ImportSelection::Full,
+                retained_target: None,
+                scanned_rows: 0,
+                source_total: None,
+                source_connection_id: Some(request.connection_id),
+                source_sql: Some(source_sql.to_string()),
+                source_uri: None,
+                source_started_at_ms: Some(now),
+                source_finished_at_ms: Some(now),
+                linked: true,
+                source_dialect: Some(request.dialect),
+            };
+            inner.datasets.insert(dataset.id.clone(), dataset.clone());
+            Ok(dataset)
+        })
     }
 
     pub fn import_source(
@@ -1125,6 +1230,8 @@ impl DataEngine {
             source_uri: None,
             source_started_at_ms: Some(source_started_at_ms),
             source_finished_at_ms: Some(now_ms()?),
+            linked: false,
+            source_dialect: None,
         };
         if dataset.workspace_id != "federated" { persist_dataset(&transaction, &dataset)?; }
         transaction.commit().map_err(|error| format!("source dataset commit failed: {error}"))?;
@@ -1377,7 +1484,7 @@ impl DataEngine {
                 let mut statement = remote.prepare(&format!("EXPLAIN {sql}")).map_err(|error| mongo_sql_query_error(sql, &error.to_string()))?;
                 let rows = statement.query_map([], |row| Ok(vec![JsonValue::String(row.get::<_, String>(0)?), JsonValue::String(row.get::<_, String>(1)?)]))
                     .map_err(|_| "Unable to explain MongoDB SQL query")?;
-                return Ok(AnalysisQueryResult { columns: vec![QueryColumn { name: "key".into(), data_type: "VARCHAR".into(), nullable: false }, QueryColumn { name: "plan".into(), data_type: "VARCHAR".into(), nullable: false }], rows: rows.collect::<Result<Vec<_>, _>>().map_err(|_| "Unable to read MongoDB SQL plan")?, rows_more_available: false });
+                return Ok(AnalysisQueryResult { columns: vec![QueryColumn { name: "key".into(), data_type: "VARCHAR".into(), nullable: false }, QueryColumn { name: "plan".into(), data_type: "VARCHAR".into(), nullable: false }], rows: rows.collect::<Result<Vec<_>, _>>().map_err(|_| "Unable to read MongoDB SQL plan")?, rows_more_available: false, linked_fetches: Vec::new() });
             }
             Self::query_preview(&remote, sql, request.limit)
                 .map_err(|error| mongo_sql_query_error(sql, &error))
@@ -1404,28 +1511,34 @@ impl DataEngine {
             };
             remote.execute_batch(&format!("CREATE VIEW s3_source AS SELECT * FROM {relation}"))
                 .map_err(|error| format!("failed to open S3 source: {error}"))?;
-            restrict_remote_reader(&remote, &spill.0, &self.memory_limit())?;
+            restrict_remote_reader(&remote, Some(&spill.0), &self.memory_limit())?;
             // The editor can refer to the registered view, but cannot invoke file readers.
             Self::query_preview(&remote, sql, request.limit)
         })
     }
 
-    pub fn query_s3_catalog(&self, request: S3CatalogQueryRequest) -> Result<AnalysisQueryResult, String> {
+    pub fn query_s3_catalog(&self, request: S3CatalogQueryRequest, backend: Option<(&str, u16)>) -> Result<AnalysisQueryResult, String> {
         let operation_id = request.operation_id.clone();
         self.run_operation(operation_id, || {
             if request.limit == 0 || request.limit > MAX_PREVIEW_ROWS {
                 return Err(format!("preview limit must be between 1 and {MAX_PREVIEW_ROWS}"));
             }
-            self.with_s3_catalog(&request, |remote, sql| Self::query_preview(remote, sql, request.limit))
+            let backend = backend.map(|(token, port)| linked::Backend { token, port });
+            self.with_s3_catalog(&request, backend.as_ref(), |remote, sql, linked_fetches| {
+                let mut result = Self::query_preview(remote, sql, request.limit)?;
+                result.linked_fetches = linked_fetches;
+                Ok(result)
+            })
         })
     }
 
-    pub fn import_s3_catalog(&self, request: S3CatalogImportRequest) -> Result<DatasetRef, String> {
+    pub fn import_s3_catalog(&self, request: S3CatalogImportRequest, backend: Option<(&str, u16)>) -> Result<DatasetRef, String> {
         let operation_id = request.query.operation_id.clone();
         self.run_operation(operation_id, || {
             validate_selection(&request.selection)?;
             let temporary_path = self._temp_directory.0.join(format!("{}.parquet", random_id()?));
-            let staged = self.with_s3_catalog(&request.query, |remote, sql| {
+            let backend = backend.map(|(token, port)| linked::Backend { token, port });
+            let staged = self.with_s3_catalog(&request.query, backend.as_ref(), |remote, sql, _| {
                 let mut statement = remote.prepare(sql).map_err(|error| format!("invalid S3 query: {error}"))?;
                 let mut batches = statement.stream_arrow([]).map_err(|error| format!("S3 query failed: {error}"))?;
                 let file = File::create_new(&temporary_path).map_err(|error| format!("failed to stage S3 query: {error}"))?;
@@ -1463,7 +1576,12 @@ impl DataEngine {
         })
     }
 
-    fn with_s3_catalog<T>(&self, request: &S3CatalogQueryRequest, query: impl FnOnce(&Connection, &str) -> Result<T, String>) -> Result<T, String> {
+    fn with_s3_catalog<T>(
+        &self,
+        request: &S3CatalogQueryRequest,
+        backend: Option<&linked::Backend<'_>>,
+        query: impl FnOnce(&Connection, &str, Vec<LinkedFetch>) -> Result<T, String>,
+    ) -> Result<T, String> {
             validate_workspace_id(&request.workspace_id)?;
             if request.sources.len() > 500 {
                 return Err("S3 catalog must contain at most 500 sources".to_string());
@@ -1485,7 +1603,7 @@ impl DataEngine {
                             format!("\"local\".{}", quote_identifier(&name)),
                         ].iter().any(|reference| normalized_sql.contains(reference))
                     })
-                    .map(|dataset| (dataset.relation_name.clone(), dataset.workspace_id.clone()))
+                    .cloned()
                     .collect::<Vec<_>>()
             };
             // A query may read only local datasets (imported for a JOIN), so S3 sources are optional then.
@@ -1535,19 +1653,40 @@ impl DataEngine {
                 remote.execute_batch(&statement)
                     .map_err(|error| format!("failed to register S3 source: {error}"))?;
             }
-            if !local_datasets.is_empty() {
+            let local_datasets_staged = !local_datasets.is_empty();
+            if local_datasets_staged {
                 // Staging copies whole local tables into this in-memory reader; give it the spill directory first.
                 let spill_path = spill.0.to_str()
                     .ok_or_else(|| "analytical temporary path is not valid UTF-8".to_string())?
                     .replace('\'', "''");
                 remote.execute_batch(&format!("SET memory_limit = '{}'; SET temp_directory = '{spill_path}'; SET max_temp_directory_size = '{MAX_TEMP_DIRECTORY_SIZE}';", self.memory_limit()))
                     .map_err(|error| format!("failed to prepare local join staging: {error}"))?;
-                remote.execute_batch("LOAD parquet")
+                remote.execute_batch("INSTALL parquet; LOAD parquet;")
                     .map_err(|error| format!("failed to load Parquet for local join: {error}"))?;
                 remote.execute_batch("CREATE SCHEMA local")
                     .map_err(|error| format!("failed to create local schema: {error}"))?;
             }
-            for (relation_name, workspace_id) in local_datasets {
+            let mut linked_datasets = Vec::new();
+            for dataset in local_datasets {
+                let relation_name = dataset.relation_name.clone();
+                let workspace_id = dataset.workspace_id.clone();
+                // Unqualified names resolve in main only, so this alias never shadows an S3 bucket schema's views.
+                let shadows_source = request.sources.iter().any(|source|
+                    source.schema.eq_ignore_ascii_case("main") && source.name.eq_ignore_ascii_case(&relation_name));
+                if dataset.linked {
+                    // An empty stand-in now; filled with what the query needs once every relation exists.
+                    remote.execute_batch(&format!(
+                        "CREATE TABLE local.{} ({})",
+                        quote_identifier(&relation_name),
+                        dataset.columns.iter().map(|column| format!("{} {}", quote_identifier(&column.name), column.data_type)).collect::<Vec<_>>().join(", ")
+                    )).map_err(|error| format!("failed to stage linked table: {error}"))?;
+                    if !shadows_source {
+                        remote.execute_batch(&format!("CREATE VIEW main.{0} AS SELECT * FROM local.{0}", quote_identifier(&relation_name)))
+                            .map_err(|error| format!("failed to alias linked table: {error}"))?;
+                    }
+                    linked_datasets.push(dataset);
+                    continue;
+                }
                 let temporary_path = self._temp_directory.0.join(format!("{}.parquet", random_id()?));
                 let escaped_path = temporary_path.to_string_lossy().replace('\'', "''");
                 let export_result = self.export_query_inner(ExportRequest { delimiter: None,
@@ -1578,16 +1717,15 @@ impl DataEngine {
                 ));
                 let _ = std::fs::remove_file(&temporary_path);
                 stage_result.map_err(|error| format!("failed to stage local dataset for S3 join: {error}"))?;
-                // Unqualified names resolve in main only, so this alias never shadows an S3 bucket schema's views.
-                let shadows_source = request.sources.iter().any(|source|
-                    source.schema.eq_ignore_ascii_case("main") && source.name.eq_ignore_ascii_case(&relation_name));
                 if !shadows_source {
                     remote.execute_batch(&format!("CREATE VIEW main.{0} AS SELECT * FROM local.{0}", quote_identifier(&relation_name)))
                         .map_err(|error| format!("failed to alias local dataset for S3 join: {error}"))?;
                 }
             }
-            restrict_remote_reader(&remote, &spill.0, &self.memory_limit())?;
-            query(&remote, sql)
+            let linked_fetches = self.materialize_linked(&remote, sql, &linked_datasets, &request.operation_id, backend, request.refresh_linked)?;
+            // Staging local tables already set the spill directory and may have used it.
+            restrict_remote_reader(&remote, (!local_datasets_staged).then_some(spill.0.as_path()), &self.memory_limit())?;
+            query(&remote, sql, linked_fetches)
     }
 
     fn import_s3_inner(&self, request: S3ImportRequest) -> Result<DatasetRef, String> {
@@ -1771,6 +1909,8 @@ impl DataEngine {
             source_uri,
             source_started_at_ms: None,
             source_finished_at_ms: None,
+            linked: false,
+            source_dialect: None,
         };
         if dataset.workspace_id != "federated" { persist_dataset(&transaction, &dataset)?; }
         transaction.commit().map_err(|error| format!("file dataset commit failed: {error}"))?;
@@ -1975,6 +2115,7 @@ impl DataEngine {
             columns,
             rows,
             rows_more_available,
+            linked_fetches: Vec::new(),
         })
     }
 
@@ -2621,14 +2762,19 @@ const REMOTE_READER_PREFIXES: &[&str] = &[
 
 /// Locks a remote reader down to object stores plus its own spill directory, so large sorts,
 /// joins and window functions can spill past `memory_limit` instead of failing.
-fn restrict_remote_reader(remote: &Connection, spill_directory: &Path, memory_limit: &str) -> Result<(), String> {
-    let spill_directory = spill_directory.to_str()
-        .ok_or_else(|| "analytical temporary path is not valid UTF-8".to_string())?
-        .replace('\'', "''");
+/// `spill_directory` is None when staging already set it: DuckDB refuses to
+/// set it again once it has been used.
+fn restrict_remote_reader(remote: &Connection, spill_directory: Option<&Path>, memory_limit: &str) -> Result<(), String> {
+    let temp_directory = match spill_directory {
+        Some(path) => format!("SET temp_directory = '{}';", path.to_str()
+            .ok_or_else(|| "analytical temporary path is not valid UTF-8".to_string())?
+            .replace('\'', "''")),
+        None => String::new(),
+    };
     let prefixes = REMOTE_READER_PREFIXES.iter().map(|prefix| format!("'{prefix}'")).collect::<Vec<_>>().join(", ");
     remote.execute_batch(&format!(
         "SET memory_limit = '{memory_limit}';\
-         SET temp_directory = '{spill_directory}';\
+         {temp_directory}\
          SET max_temp_directory_size = '{MAX_TEMP_DIRECTORY_SIZE}';\
          SET allowed_directories = [{prefixes}];\
          SET enable_external_access = false;\
@@ -3221,7 +3367,7 @@ fn query_mongo_snapshot(connection: &Connection, source: MongoSqlSource, limit: 
         let mut rows = vec![vec![JsonValue::String("mongo_source_documents".into()), JsonValue::String(source.row_count.to_string())]];
         if let Some(native) = source.native_plan { rows.push(vec![JsonValue::String("mongo_native".into()), JsonValue::String(native)]); }
         rows.extend(mapped.collect::<Result<Vec<_>, _>>().map_err(|error| error.to_string())?);
-        return Ok(AnalysisQueryResult { columns: vec![QueryColumn { name: "key".into(), data_type: "VARCHAR".into(), nullable: false }, QueryColumn { name: "plan".into(), data_type: "VARCHAR".into(), nullable: false }], rows, rows_more_available: false });
+        return Ok(AnalysisQueryResult { columns: vec![QueryColumn { name: "key".into(), data_type: "VARCHAR".into(), nullable: false }, QueryColumn { name: "plan".into(), data_type: "VARCHAR".into(), nullable: false }], rows, rows_more_available: false, linked_fetches: Vec::new() });
     }
     DataEngine::query_preview(connection, sql, limit)
 }
@@ -3326,6 +3472,10 @@ fn ensure_workspace_relations(
     sql: &str,
 ) -> Result<(), String> {
     let lowercase = sql.to_ascii_lowercase();
+    let identifiers = sql_tokens_with_identifiers(sql, true)?.into_iter().collect::<HashSet<_>>();
+    if let Some(dataset) = inner.datasets.values().find(|dataset| dataset.linked && identifiers.contains(&dataset.relation_name.to_ascii_lowercase())) {
+        return Err(format!("{} is a linked table; query it from an S3 connection tab", dataset.relation_name));
+    }
     for dataset in inner.datasets.values() {
         if dataset.workspace_id != workspace_id
             && !(workspace_id == "local-duckdb" && dataset.workspace_id == "federated")
@@ -3585,8 +3735,8 @@ mod tests {
             access_key_id: Some(std::env::var("AWS_ACCESS_KEY_ID").unwrap_or_else(|_| "omni_test".into())),
             secret_access_key: Some(std::env::var("AWS_SECRET_ACCESS_KEY").unwrap_or_else(|_| "omni_test_secret".into())),
             sql: "SELECT c.name, o.amount FROM \"omni-test\".orders o JOIN \"omni-extra\".customers c ON c.id = o.id JOIN \"omni-test\".parquet_orders p ON p.id = o.id JOIN \"omni-test\".delta_orders d ON d.id = o.id JOIN \"omni-test\".iceberg_orders i ON i.id = o.id JOIN \"local\".\"thresholds\" t ON t.id = o.id".into(),
-            limit: 1000,
-        }).unwrap();
+            limit: 1000, refresh_linked: false,
+        }, None).unwrap();
         assert_eq!(result.rows, vec![vec![JsonValue::from("Lin"), JsonValue::from(20)]]);
     }
 
@@ -3602,16 +3752,16 @@ mod tests {
         let request = |sql: &str| S3CatalogQueryRequest {
             operation_id: "s3-local-only".into(), workspace_id: "s3-local-only".into(), sources: vec![],
             region: String::new(), endpoint: None, access_key_id: None, secret_access_key: None,
-            sql: sql.into(), limit: 1000,
+            sql: sql.into(), limit: 1000, refresh_linked: false,
         };
-        let result = engine.query_s3_catalog(request("SELECT * from \"local\".\"dim_documento\"")).unwrap();
+        let result = engine.query_s3_catalog(request("SELECT * from \"local\".\"dim_documento\""), None).unwrap();
         assert_eq!(result.rows, vec![vec![JsonValue::from(7)]]);
         // The local DuckDB tab writes the imported table without the local schema; the S3 query must accept that too.
         let unqualified = engine.query_s3_catalog(request(
             "WITH dim_Documento AS (select * from \"dim_documento\") SELECT d.id FROM (SELECT 7 AS id) m LEFT JOIN dim_Documento d ON d.id = m.id",
-        )).unwrap();
+        ), None).unwrap();
         assert_eq!(unqualified.rows, vec![vec![JsonValue::from(7)]]);
-        let error = engine.query_s3_catalog(request("SELECT 1")).unwrap_err();
+        let error = engine.query_s3_catalog(request("SELECT 1"), None).unwrap_err();
         assert!(error.contains("no S3 catalog table or local dataset"), "{error}");
     }
 
@@ -3667,10 +3817,10 @@ mod tests {
                     region: "us-east-1".into(),
                     endpoint: Some(std::env::var("OMNI_SQL_TEST_S3_ENDPOINT").unwrap_or_else(|_| "http://127.0.0.1:9000".into())),
                     access_key_id: Some("omni_test".into()), secret_access_key: Some("omni_test_secret".into()),
-                    sql: "SELECT id, amount FROM orders.sales WHERE id >= 2 ORDER BY id".into(), limit: 1000,
+                    sql: "SELECT id, amount FROM orders.sales WHERE id >= 2 ORDER BY id".into(), limit: 1000, refresh_linked: false,
                 },
                 name: format!("catalog_orders_{index}"), selection,
-            }).unwrap();
+            }, None).unwrap();
             assert_eq!(dataset.workspace_id, "local-duckdb");
             assert_eq!(dataset.row_count, if index == 0 { 2 } else { 1 });
             let result = engine.query(QueryRequest {
@@ -4436,12 +4586,29 @@ mod tests {
     }
 
     #[test]
+    fn restricts_a_reader_whose_spill_directory_staging_already_used() {
+        let engine = DataEngine::open_in_memory().unwrap();
+        let spill = engine.remote_spill_directory().unwrap();
+        let path = spill.0.to_str().unwrap().replace('\'', "''");
+        let remote = Connection::open_in_memory().unwrap();
+        // Staging a large linked or local table spills before the reader is restricted.
+        remote.execute_batch(&format!("SET threads = 2; SET memory_limit = '64MB'; SET temp_directory = '{path}';\
+            CREATE TABLE staged AS SELECT i, repeat('x', 100) AS pad FROM range(2000000) t(i);")).unwrap();
+        let rows: i64 = remote.query_row("SELECT count(*) FROM (SELECT * FROM staged ORDER BY pad, i DESC)", [], |row| row.get(0)).unwrap();
+        assert_eq!(rows, 2_000_000);
+        let error = restrict_remote_reader(&remote, Some(&spill.0), "64MB").unwrap_err();
+        assert!(error.contains("temporary directory"), "{error}");
+        restrict_remote_reader(&remote, None, "64MB").unwrap();
+        assert!(remote.execute_batch("SET enable_external_access = true").is_err());
+    }
+
+    #[test]
     fn restricted_remote_reader_spills_windows_but_blocks_local_files() {
         let engine = DataEngine::open_in_memory().unwrap();
         let spill = engine.remote_spill_directory().unwrap();
         let remote = Connection::open_in_memory().unwrap();
         remote.execute_batch("SET threads = 2;").unwrap();
-        restrict_remote_reader(&remote, &spill.0, "128MB").unwrap();
+        restrict_remote_reader(&remote, Some(&spill.0), "128MB").unwrap();
         // Same shape as the reported DuckLake query: per-key MIN/MAX windows plus a global ORDER BY.
         let rows: i64 = remote.query_row(
             "SELECT count(*) FROM (SELECT k, v, MIN(v) OVER (PARTITION BY k) AS mn, MAX(v) OVER (PARTITION BY k) AS mx \
