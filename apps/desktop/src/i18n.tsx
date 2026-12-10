@@ -737,6 +737,8 @@ const english = {
   sqliteFile: "Database file",
   sqliteFileHint: "Absolute path to an existing .db/.sqlite file. Credentials are not used.",
   sqliteOpenReadOnly: "Open read-only",
+  betaUpdates: "Receive beta versions",
+  betaUpdatesHint: "Windows only. Installs prerelease builds with features still being tested; they may have bugs. Stable releases are still offered when newer.",
 } as const;
 
 export type TranslationKey = keyof typeof english;
@@ -1032,6 +1034,8 @@ const portugueseBrazil = [
   "Arquivo do banco",
   "Caminho absoluto de um arquivo .db/.sqlite existente. Credenciais não são usadas.",
   "Abrir somente leitura",
+  "Receber versões beta",
+  "Somente Windows. Instala versões de pré-lançamento com recursos ainda em teste; podem ter bugs. Versões estáveis mais novas continuam sendo oferecidas.",
 ] as const satisfies readonly string[];
 
 const portugueseBrazilDictionary = Object.fromEntries(

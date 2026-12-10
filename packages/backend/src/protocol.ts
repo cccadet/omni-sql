@@ -268,8 +268,11 @@ export interface CompletionResult {
   suggestions: readonly Suggestion[];
 }
 
+export type UpdateChannel = "stable" | "beta";
 export interface UpdateCheckParams {
   currentVersion: string;
+  /** Defaults to stable. Beta also offers prereleases (Windows builds only). */
+  channel?: UpdateChannel;
 }
 export interface UpdateCheckResult {
   available: boolean;

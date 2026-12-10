@@ -731,4 +731,6 @@ export const simplifiedChinese = {
   sqliteFile: "数据库文件",
   sqliteFileHint: "现有 .db/.sqlite 文件的绝对路径。不使用凭据。",
   sqliteOpenReadOnly: "以只读方式打开",
+  betaUpdates: "接收测试版",
+  betaUpdatesHint: "仅限 Windows。安装仍在测试中的预发布版本，可能存在缺陷。更新的稳定版仍会提供。",
 } satisfies Record<TranslationKey, string>;

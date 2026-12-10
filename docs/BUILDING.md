@@ -67,6 +67,16 @@ Published assets: Windows `.exe` and `x64-portable.zip`, Linux `.deb`, macOS
 `.dmg`, updater archives and signatures, `latest.json` and `SHA256SUMS`. The
 release notes become the GitHub Release body.
 
+### Beta releases (Windows only)
+
+Push a tag `vX.Y.Z-beta.N` from any branch. `release-beta.yml` runs typecheck,
+lint and `test:fast` (no coverage, SonarCloud or database integration), builds
+the Windows NSIS installer and publishes a GitHub prerelease. Notes come from
+`docs/releases/vX.Y.Z-beta.N.md` when present, otherwise GitHub generates them.
+It then uploads `latest.json` to the fixed `beta-channel` prerelease, which the
+app reads when "Receive beta versions" is enabled in Settings (off by default).
+Beta users are also offered newer stable releases; `release.yml` ignores beta tags.
+
 Versioning: features bump the minor version and reset the patch; fixes-only
 releases bump the patch. Never overwrite a pushed release tag.
 

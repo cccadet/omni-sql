@@ -22,7 +22,7 @@ const editorMockState = vi.hoisted(() => ({
 }));
 
 vi.mock("@tauri-apps/api/app", () => ({ getVersion: vi.fn() }));
-vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(), Channel: class { onmessage: (message: unknown) => void = () => undefined; } }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 vi.mock("@tauri-apps/plugin-updater", () => ({ check: vi.fn() }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn(async () => undefined) }));
@@ -717,7 +717,7 @@ describe("App update event listener", () => {
     });
 
     expect(await screen.findByText("Omni SQL is up to date.")).toBeTruthy();
-    expect(call).toHaveBeenCalledWith("update.check", { currentVersion: "0.1.0" });
+    expect(call).toHaveBeenCalledWith("update.check", { currentVersion: "0.1.0", channel: "stable" });
   });
 
   it("reports an event-triggered update check failure", async () => {
@@ -763,6 +763,29 @@ describe("App update event listener", () => {
     expect(vi.mocked(invoke)).toHaveBeenCalledWith("prepare_update_install");
     const prepareIndex = vi.mocked(invoke).mock.calls.findIndex(([command]) => command === "prepare_update_install");
     expect(vi.mocked(invoke).mock.invocationCallOrder[prepareIndex] ?? Infinity).toBeLessThan(install.mock.invocationCallOrder[0] ?? -1);
+    expect(screen.getByText("Installing update…")).toBeTruthy();
+  });
+
+  it("installs through the beta channel command when beta updates are enabled", async () => {
+    localStorage.setItem("omni-sql:updateChannel", "beta");
+    updateCheckResult = { available: true, version: "v0.27.0-beta.1" };
+    vi.stubGlobal("navigator", { ...window.navigator, userAgent: "Windows" });
+    vi.stubGlobal("confirm", vi.fn(() => true));
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command !== "install_beta_update") return undefined;
+      const channel = (args as { onEvent: { onmessage: (event: unknown) => void } }).onEvent;
+      channel.onmessage({ event: "Started", data: { contentLength: 100 } });
+      channel.onmessage({ event: "Progress", data: { chunkLength: 100 } });
+      channel.onmessage({ event: "Finished" });
+      return "0.27.0-beta.1";
+    });
+
+    renderApp();
+    await waitFor(() => expect(call).toHaveBeenCalledWith("update.check", { currentVersion: "0.1.0", channel: "beta" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Update v0.27.0-beta.1 available" }));
+
+    await waitFor(() => expect(vi.mocked(invoke)).toHaveBeenCalledWith("install_beta_update", expect.anything()));
+    expect(check).not.toHaveBeenCalled();
     expect(screen.getByText("Installing update…")).toBeTruthy();
   });
 
