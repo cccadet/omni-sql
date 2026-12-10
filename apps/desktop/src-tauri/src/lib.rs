@@ -1,6 +1,7 @@
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 mod data_engine;
+mod update_channel;
 #[cfg(windows)]
 use std::os::windows::io::FromRawHandle;
 #[cfg(windows)]
@@ -1890,6 +1891,7 @@ pub fn run() {
             get_auth_token,
             get_mcp_launcher_config,
             prepare_update_install,
+            update_channel::install_beta_update,
             set_native_menu_language,
             analysis_import_result,
             analysis_import_source,

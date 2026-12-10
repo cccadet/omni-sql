@@ -43,6 +43,9 @@ export interface FormatSettingsProps {
   /** Short MCP state shown under the "MCP server" section, e.g. "MCP ready · listening". */
   mcpSummary?: string;
   onOpenMcp?: () => void;
+  /** Present only where in-app updates work (Windows); beta is opt-in. */
+  betaUpdates?: boolean;
+  onBetaUpdatesChange?: (enabled: boolean) => void;
 }
 
 type SettingsSection = "general" | "editor" | "formatting" | "mcp";
@@ -66,7 +69,7 @@ const logicalOperatorOptions = [
 
 const PREVIEW_SQL = `GRANT SELECT, UPDATE, DELETE, INSERT ON DW.TEST_TABLE TO DREMIO;\n\nSELECT id, name, email FROM users WHERE active = 1 AND created_at >= '2024-01-01' ORDER BY created_at DESC LIMIT 100;`;
 
-export function FormatSettings({ open, dialect, settings, onClose, onSave, theme, onThemeChange, density, onDensityChange, desktopNotifications, onDesktopNotificationsChange, mcpSummary, onOpenMcp }: FormatSettingsProps) {
+export function FormatSettings({ open, dialect, settings, onClose, onSave, theme, onThemeChange, density, onDensityChange, desktopNotifications, onDesktopNotificationsChange, mcpSummary, onOpenMcp, betaUpdates, onBetaUpdatesChange }: FormatSettingsProps) {
   const { t, language, setLanguage } = useLanguage();
   const [draft, setDraft] = useState<FormatterSettings>(() => ({ ...settings }));
   const [previewSql, setPreviewSql] = useState(PREVIEW_SQL);
@@ -159,6 +162,16 @@ export function FormatSettings({ open, dialect, settings, onClose, onSave, theme
                 />
                 <Text size={200} style={{ display: "block", color: tokens.colorNeutralForeground2 }}>
                   {t("desktopNotificationsHint")}
+                </Text>
+              </div>}
+              {betaUpdates !== undefined && onBetaUpdatesChange && <div className="omni-settings-language-field">
+                <Checkbox
+                  checked={betaUpdates}
+                  label={t("betaUpdates")}
+                  onChange={(_, data) => onBetaUpdatesChange(data.checked === true)}
+                />
+                <Text size={200} style={{ display: "block", color: tokens.colorNeutralForeground2 }}>
+                  {t("betaUpdatesHint")}
                 </Text>
               </div>}
               </div>

@@ -4,6 +4,8 @@ on:
   push:
     tags:
       - "v*"
+      # Beta prereleases are built by release-beta.yml.
+      - "!v*-beta.*"
 
 permissions:
   contents: read

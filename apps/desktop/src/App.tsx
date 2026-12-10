@@ -2,13 +2,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button, Combobox, Dialog,DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, Dropdown, Input, Menu, MenuDivider, MenuItem, MenuList, MenuPopover, MenuTrigger, MessageBar, MessageBarBody, Option, Radio, RadioGroup, Title1, tokens } from "@fluentui/react-components";
 import { AddRegular, AppsListRegular, FolderRegular, ArrowSwapRegular, ArrowSyncRegular, SignOutRegular, BookRegular, DatabaseRegular, DocumentArrowUpRegular, FolderOpenRegular, HistoryRegular, NavigationRegular, PanelLeftRegular, SaveRegular, SettingsRegular, WeatherSunnyRegular, WeatherMoonRegular } from "@fluentui/react-icons";
 import { getVersion } from "@tauri-apps/api/app";
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { check } from "@tauri-apps/plugin-updater";
+import { check, type DownloadEvent } from "@tauri-apps/plugin-updater";
 import { useEditorMonacoTheme, type ThemeName } from "./theme";
 import type { Density } from "./lib/density";
 import { LONG_QUERY_NOTIFY_MS, loadDesktopNotificationsEnabled, notifyDesktop, saveDesktopNotificationsEnabled } from "./lib/desktop-notify";
+import { loadUpdateChannel, saveUpdateChannel, type UpdateChannel } from "./lib/update-channel";
 import { useSession, makeTab } from "./hooks/useSession";
 import { useConnections } from "./hooks/useConnections";
 import { Toolbar } from "./components/Toolbar";
@@ -300,6 +301,10 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
   const [history, setHistory] = useState<HistoryEntry[]>(loadHistory);
   const [formatSettingsOpen, setFormatSettingsOpen] = useState(false);
   const [desktopNotifications, setDesktopNotifications] = useState(loadDesktopNotificationsEnabled);
+  // Beta builds ship for Windows only, so other platforms always follow stable.
+  const [updateChannel, setUpdateChannel] = useState<UpdateChannel>(() => supportsInAppUpdate() ? loadUpdateChannel() : "stable");
+  const updateChannelRef = useRef(updateChannel);
+  updateChannelRef.current = updateChannel;
   const [commandLibraryOpen, setCommandLibraryOpen] = useState(false);
   const [formatterSettings, setFormatterSettings] = useState<FormatterSettings>(loadFormatterSettings);
   const [cursorPosition, setCursorPosition] = useState<{ line: number; column: number } | null>(null);
@@ -351,30 +356,45 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
 
     setUpdateCheckStatus({ state: "checking" });
     setBusyMsg(t("checkingForUpdates"));
+    let downloaded = 0;
+    let contentLength: number | undefined;
+    const onDownloadEvent = (event: DownloadEvent) => {
+      if (event.event === "Started") {
+        contentLength = event.data.contentLength;
+        setUpdateCheckStatus({ state: "downloading", percent: contentLength === 0 ? null : 0 });
+      } else if (event.event === "Progress") {
+        downloaded += event.data.chunkLength;
+        const percent = contentLength
+          ? Math.min(100, Math.round((downloaded / contentLength) * 100))
+          : null;
+        setUpdateCheckStatus({ state: "downloading", percent });
+      } else {
+        setUpdateCheckStatus({ state: "installing" });
+      }
+    };
+    const reportCurrent = () => {
+      setUpdateInfo({ available: false });
+      setUpdateCheckStatus({ state: "up-to-date" });
+    };
     try {
+      if (updateChannel === "beta") {
+        // Rust picks the newer of the beta and stable manifests, then downloads, stops sidecars and installs.
+        const onEvent = new Channel<DownloadEvent>();
+        onEvent.onmessage = onDownloadEvent;
+        setBusyMsg(null);
+        const installed = await invoke<string | null>("install_beta_update", { onEvent });
+        if (!installed) reportCurrent();
+        return;
+      }
       const update = await check({ timeout: 30_000 });
       if (!update) {
-        setUpdateInfo({ available: false });
-        setUpdateCheckStatus({ state: "up-to-date" });
+        reportCurrent();
         return;
       }
 
-      let downloaded = 0;
-      let contentLength: number | undefined;
       setBusyMsg(null);
       setUpdateCheckStatus({ state: "downloading", percent: null });
-      await update.download((event) => {
-        if (event.event === "Started") {
-          contentLength = event.data.contentLength;
-          setUpdateCheckStatus({ state: "downloading", percent: contentLength === 0 ? null : 0 });
-        } else if (event.event === "Progress") {
-          downloaded += event.data.chunkLength;
-          const percent = contentLength
-            ? Math.min(100, Math.round((downloaded / contentLength) * 100))
-            : null;
-          setUpdateCheckStatus({ state: "downloading", percent });
-        }
-      });
+      await update.download(onDownloadEvent);
       setUpdateCheckStatus({ state: "installing" });
       await invoke("prepare_update_install");
       await update.install();
@@ -386,17 +406,23 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
     } finally {
       setBusyMsg(null);
     }
-  }, [t, updateInfo?.version]);
+  }, [t, updateInfo?.version, updateChannel]);
 
   useEffect(() => {
-    void getVersion()
-      .then((currentVersion) => backend.call<UpdateInfo>("update.check", { currentVersion }))
-      .then(setUpdateInfo)
-      .catch(() => undefined);
     void invoke<boolean>("is_portable_install")
       .then((portable) => setPortableInstall(portable === true))
       .catch(() => undefined);
   }, []);
+
+  // Re-checks when the channel changes, so opting into beta shows a pending beta right away.
+  useEffect(() => {
+    let cancelled = false;
+    void getVersion()
+      .then((currentVersion) => backend.call<UpdateInfo>("update.check", { currentVersion, channel: updateChannel }))
+      .then((info) => { if (!cancelled) setUpdateInfo(info); })
+      .catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [updateChannel]);
 
   useEffect(() => {
     let cancelled = false;
@@ -410,7 +436,7 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
       setBusyMsg(t("checkingForUpdates"));
       try {
         const currentVersion = await getVersion();
-        const info = await backend.call<UpdateInfo>("update.check", { currentVersion });
+        const info = await backend.call<UpdateInfo>("update.check", { currentVersion, channel: updateChannelRef.current });
         if (cancelled) return;
         setUpdateInfo(info);
         setUpdateCheckStatus(info.available && info.version
@@ -2141,6 +2167,10 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
         onDensityChange={onDensityChange}
         desktopNotifications={desktopNotifications}
         onDesktopNotificationsChange={(enabled) => { setDesktopNotifications(enabled); saveDesktopNotificationsEnabled(enabled); }}
+        {...(supportsInAppUpdate() && !portableInstall ? {
+          betaUpdates: updateChannel === "beta",
+          onBetaUpdatesChange: (enabled: boolean) => { const channel = enabled ? "beta" : "stable"; setUpdateChannel(channel); saveUpdateChannel(channel); },
+        } : {})}
         mcpSummary={mcpState === "connected" ? t("mcpConnected") : mcpState === "error" ? t("mcpError") : mcpState === "listening" ? t("mcpListening") : t("mcpInactive")}
         onOpenMcp={() => { setFormatSettingsOpen(false); setMcpDialogOpen(true); }}
       />

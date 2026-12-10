@@ -26,3 +26,16 @@ test("publishes distinct signed Windows, Apple Silicon and Intel updates and rej
   fs.rmSync(path.join(directory, names[1]));
   assert.throws(() => createUpdaterManifest(directory, "0.7.0"), /Expected one updater asset for darwin-aarch64/);
 });
+
+test("a beta manifest lists only the Windows installer of that prerelease", (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "omni-updater-beta-"));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const name = "omni-sql_0.27.0-beta.1_x64-setup.exe";
+  fs.writeFileSync(path.join(directory, name), "installer");
+  fs.writeFileSync(path.join(directory, `${name}.sig`), "signature\n");
+  const manifest = createUpdaterManifest(directory, "0.27.0-beta.1");
+  assert.deepEqual(Object.keys(manifest.platforms), ["windows-x86_64"]);
+  assert.equal(manifest.platforms["windows-x86_64"].url, `https://github.com/cccadet/omni-sql/releases/download/v0.27.0-beta.1/${name}`);
+  assert.throws(() => createUpdaterManifest(directory, "0.27.0-rc.1"), /Expected release version/);
+  assert.throws(() => createUpdaterManifest(directory, "0.27.0"), /Expected one updater asset for darwin-aarch64/);
+});

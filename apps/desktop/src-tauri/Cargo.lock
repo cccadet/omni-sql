@@ -90,6 +90,7 @@ dependencies = [
  "log",
  "parquet",
  "reqwest",
+ "semver",
  "serde",
  "serde_json",
  "sha2",

@@ -149,58 +149,98 @@ async function withCancellableSession<T>(session: Session, signal: AbortSignal |
 const DEFAULT_QUERY_LIMIT = 1_000;
 const MAX_QUERY_LIMIT = 10_000;
 const RELEASES_URL = "https://api.github.com/repos/cccadet/omni-sql/releases/latest";
+// The beta channel considers every published release, prereleases included, so it also offers newer stables.
+const RELEASES_LIST_URL = "https://api.github.com/repos/cccadet/omni-sql/releases?per_page=30";
 const UPDATE_CHECK_TIMEOUT_MS = 2_000;
 
-type StableVersion = [number, number, number];
+interface ReleaseVersion { core: [number, number, number]; prerelease: string[] }
 
-function parseStableVersion(value: unknown): StableVersion | null {
+function parseReleaseVersion(value: unknown): ReleaseVersion | null {
   if (typeof value !== "string") return null;
-  const match = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.exec(value);
+  const match = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.exec(value);
   if (!match) return null;
-  const version: StableVersion = [Number(match[1]), Number(match[2]), Number(match[3])];
-  return version.every(Number.isSafeInteger) ? version : null;
+  const core: [number, number, number] = [Number(match[1]), Number(match[2]), Number(match[3])];
+  return core.every(Number.isSafeInteger) ? { core, prerelease: match[4]?.split(".") ?? [] } : null;
 }
 
-function isNewerVersion(latest: StableVersion, current: StableVersion): boolean {
-  for (let i = 0; i < latest.length; i += 1) {
-    if (latest[i] !== current[i]) return latest[i]! > current[i]!;
+/** Semantic-version precedence: a release outranks its prereleases; numeric identifiers compare numerically. */
+function compareVersions(left: ReleaseVersion, right: ReleaseVersion): number {
+  for (let i = 0; i < 3; i += 1) {
+    if (left.core[i] !== right.core[i]) return left.core[i]! - right.core[i]!;
   }
-  return false;
+  if (left.prerelease.length === 0 || right.prerelease.length === 0) {
+    return right.prerelease.length - left.prerelease.length;
+  }
+  for (let i = 0; i < Math.max(left.prerelease.length, right.prerelease.length); i += 1) {
+    const a = left.prerelease[i];
+    const b = right.prerelease[i];
+    if (a === undefined) return -1;
+    if (b === undefined) return 1;
+    if (a === b) continue;
+    const numericA = /^\d+$/.test(a);
+    const numericB = /^\d+$/.test(b);
+    if (numericA && numericB) return Number(a) - Number(b);
+    if (numericA !== numericB) return numericA ? -1 : 1;
+    return a < b ? -1 : 1;
+  }
+  return 0;
 }
 
-async function checkForUpdate({ currentVersion }: UpdateCheckParams): Promise<UpdateCheckResult> {
-  const current = parseStableVersion(currentVersion);
-  if (!current) throw new Error("invalid current application version");
+interface ReleaseCandidate { tag: string; url: string; version: ReleaseVersion }
 
+function releaseCandidate(payload: unknown): ReleaseCandidate {
+  if (payload === null || typeof payload !== "object") throw new Error("GitHub returned invalid release data");
+  const release = payload as { tag_name?: unknown; html_url?: unknown };
+  if (typeof release.tag_name !== "string" || typeof release.html_url !== "string") {
+    throw new Error("GitHub returned incomplete release data");
+  }
+  const version = parseReleaseVersion(release.tag_name);
+  let releaseUrl: URL;
   try {
-    const response = await fetch(RELEASES_URL, {
-      headers: { accept: "application/vnd.github+json" },
-      signal: AbortSignal.timeout(UPDATE_CHECK_TIMEOUT_MS),
-    });
-    if (!response.ok) throw new Error(`GitHub release check failed: HTTP ${response.status}`);
-    const payload: unknown = await response.json();
-    if (payload === null || typeof payload !== "object") throw new Error("GitHub returned invalid release data");
-    const release = payload as { tag_name?: unknown; html_url?: unknown };
-    if (typeof release.tag_name !== "string" || typeof release.html_url !== "string") {
-      throw new Error("GitHub returned incomplete release data");
-    }
-    const latest = parseStableVersion(release.tag_name);
-    let releaseUrl: URL;
-    try {
-      releaseUrl = new URL(release.html_url);
-    } catch {
-      throw new Error("GitHub returned invalid release URL");
-    }
-    if (!latest || releaseUrl.protocol !== "https:") {
-      throw new Error("GitHub returned an unsupported release");
-    }
-    if (!isNewerVersion(latest, current)) {
-      return { available: false };
-    }
-    return { available: true, version: release.tag_name, releaseUrl: release.html_url };
-  } catch (error) {
-    throw error instanceof Error ? error : new Error(String(error));
+    releaseUrl = new URL(release.html_url);
+  } catch {
+    throw new Error("GitHub returned invalid release URL");
   }
+  if (!version || releaseUrl.protocol !== "https:") {
+    throw new Error("GitHub returned an unsupported release");
+  }
+  return { tag: release.tag_name, url: release.html_url, version };
+}
+
+async function fetchReleases(url: string): Promise<unknown> {
+  const response = await fetch(url, {
+    headers: { accept: "application/vnd.github+json" },
+    signal: AbortSignal.timeout(UPDATE_CHECK_TIMEOUT_MS),
+  });
+  if (!response.ok) throw new Error(`GitHub release check failed: HTTP ${response.status}`);
+  return response.json();
+}
+
+async function newestBetaChannelRelease(): Promise<ReleaseCandidate | null> {
+  const payload = await fetchReleases(RELEASES_LIST_URL);
+  if (!Array.isArray(payload)) throw new Error("GitHub returned invalid release data");
+  let newest: ReleaseCandidate | null = null;
+  for (const item of payload) {
+    // Drafts are unpublished, and non-version tags (the beta-channel manifest holder) are not installable releases.
+    if (item === null || typeof item !== "object" || (item as { draft?: unknown }).draft === true) continue;
+    let candidate: ReleaseCandidate;
+    try {
+      candidate = releaseCandidate(item);
+    } catch {
+      continue;
+    }
+    if (!newest || compareVersions(candidate.version, newest.version) > 0) newest = candidate;
+  }
+  return newest;
+}
+
+async function checkForUpdate({ currentVersion, channel = "stable" }: UpdateCheckParams): Promise<UpdateCheckResult> {
+  const current = parseReleaseVersion(currentVersion);
+  if (!current) throw new Error("invalid current application version");
+  if (channel !== "stable" && channel !== "beta") throw new RpcValidationError("update.check channel must be stable or beta");
+  const latest = channel === "beta" ? await newestBetaChannelRelease() : releaseCandidate(await fetchReleases(RELEASES_URL));
+  if (!latest || compareVersions(latest.version, current) <= 0) return { available: false };
+  return { available: true, version: latest.tag, releaseUrl: latest.url };
 }
 
 /** Validate untrusted JSON-RPC input before it reaches an adapter. */
