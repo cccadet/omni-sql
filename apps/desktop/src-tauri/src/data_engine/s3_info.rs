@@ -191,7 +191,8 @@ impl DataEngine {
                     }
                 }
                 S3Format::Iceberg => {
-                    let table = literal(base);
+                    // A metadata file names the version; a bare table directory needs a version hint.
+                    let table = literal(if uri.ends_with(".metadata.json") { uri } else { base });
                     if let Some((count, latest, modified)) = optional_row(&remote, notes, "snapshots",
                         &format!("SELECT count(*), arg_max(snapshot_id, timestamp_ms)::VARCHAR, max(timestamp_ms)::VARCHAR FROM iceberg_snapshots({table})"),
                         |row| Ok((row.get::<_, Option<i64>>(0)?, row.get::<_, Option<String>>(1)?, row.get::<_, Option<String>>(2)?))) {
@@ -200,7 +201,7 @@ impl DataEngine {
                         info.last_modified = modified;
                     }
                     if let Some((files, rows)) = optional_row(&remote, notes, "files",
-                        &format!("SELECT count(*), sum(record_count)::BIGINT FROM iceberg_metadata({table}) WHERE content = 'DATA' AND status <> 'DELETED'"),
+                        &format!("SELECT count(*), sum(record_count)::BIGINT FROM iceberg_metadata({table}) WHERE manifest_content = 'DATA' AND status <> 'DELETED'"),
                         |row| Ok((row.get::<_, Option<i64>>(0)?, row.get::<_, Option<i64>>(1)?))) {
                         info.file_count = non_negative(files);
                         info.row_count = non_negative(rows);
@@ -273,5 +274,37 @@ mod tests {
             ]
         });
         assert_eq!(iceberg_partition_fields(&metadata), ["day(ts)", "region"]);
+    }
+
+    #[test]
+    fn reads_storage_details_of_s3_csv_parquet_delta_and_iceberg_tables() {
+        if std::env::var("OMNI_SQL_RUN_S3_INTEGRATION").as_deref() != Ok("1") { return; }
+        let engine = DataEngine::open_in_memory().unwrap();
+        let info = |format: S3Format, uri: &str| engine.s3_table_info(S3TableInfoRequest {
+            operation_id: format!("s3-info-{}", uri.len()), uri: uri.into(), format,
+            table_schema: None, table_name: None, catalog: None, region: "us-east-1".into(),
+            endpoint: Some(std::env::var("OMNI_SQL_TEST_S3_ENDPOINT").unwrap_or_else(|_| "http://127.0.0.1:9000".into())),
+            access_key_id: Some(std::env::var("AWS_ACCESS_KEY_ID").unwrap_or_else(|_| "omni_test".into())),
+            secret_access_key: Some(std::env::var("AWS_SECRET_ACCESS_KEY").unwrap_or_else(|_| "omni_test_secret".into())),
+        }).unwrap_or_else(|error| panic!("{uri}: {error}"));
+        let names = |info: &S3TableInfo| info.columns.iter().map(|column| column.name.as_str()).collect::<Vec<_>>().join(",");
+
+        let csv = info(S3Format::Csv, "s3://omni-test/csv/orders.csv");
+        assert_eq!((names(&csv).as_str(), csv.file_count, csv.row_count), ("id,amount", Some(1), None), "{:?}", csv.notes);
+        assert!(csv.total_bytes.is_some_and(|bytes| bytes > 0) && csv.partition_columns.is_empty());
+
+        let parquet = info(S3Format::Parquet, "s3://omni-test/parquet/orders.parquet");
+        assert_eq!((names(&parquet).as_str(), parquet.file_count, parquet.row_count), ("id,amount", Some(1), Some(3)), "{:?}", parquet.notes);
+
+        let delta = info(S3Format::Delta, "s3://omni-test/delta/orders/");
+        assert_eq!(delta.location, "s3://omni-test/delta/orders");
+        assert_eq!((names(&delta).as_str(), delta.version.as_deref(), delta.row_count), ("id,amount", Some("0"), Some(3)), "{:?}", delta.notes);
+        assert!(delta.file_count.is_some_and(|files| files >= 1) && delta.last_modified.is_some());
+
+        // A metadata file stands for the whole table.
+        let iceberg = info(S3Format::Iceberg, "s3://omni-test/iceberg/orders/metadata/current.metadata.json");
+        assert_eq!(iceberg.location, "s3://omni-test/iceberg/orders");
+        assert_eq!((names(&iceberg).as_str(), iceberg.snapshot_count, iceberg.row_count), ("id,amount", Some(1), Some(3)), "{:?}", iceberg.notes);
+        assert!(iceberg.version.is_some() && iceberg.format_version.is_some() && iceberg.partition_columns.is_empty());
     }
 }

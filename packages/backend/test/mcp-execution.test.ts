@@ -350,3 +350,40 @@ test("auto-approved MCP execution follows the connection's saved approval mode",
 
   await assert.rejects(rpc("mcp.ui.execute", { id: "x", listenerId: "execution-ui", connectionId: "approval-full", autoApproved: "yes" }), /autoApproved must be boolean/);
 });
+
+test("S3 SQL runs in the desktop engine only after the backend grants it, and the result is bounded", async () => {
+  await rpc("connection.add", { config: { id: "lake", label: "Lake", dialect: "s3", endpoint: "s3://lake", user: "", options: { mcpAccess: "read" } } });
+  const initial = executions;
+
+  // The backend never runs S3 SQL itself.
+  const viaBackend = await requestExecution("SELECT 1");
+  await assert.rejects(rpc("mcp.ui.execute", { id: viaBackend.request.id, listenerId: "execution-ui", connectionId: "lake" }), /desktop engine/);
+  await rpc("mcp.ui.respond", { id: viaBackend.request.id, listenerId: "execution-ui", ok: false, error: { code: "rejected", message: "refused" } });
+  await viaBackend.result;
+
+  // Read-only access refuses a write before the desktop sees the SQL.
+  const write = await requestExecution("DELETE FROM \"lake\".orders");
+  await assert.rejects(rpc("mcp.ui.authorizeLocal", { id: write.request.id, listenerId: "execution-ui", connectionId: "lake" }), /read-only/);
+  await rpc("mcp.ui.respond", { id: write.request.id, listenerId: "execution-ui", ok: false, error: { code: "rejected", message: "refused" } });
+  await write.result;
+
+  const { request, result } = await requestExecution("SELECT id FROM \"lake\".orders", 2);
+  // Only S3 connections run locally.
+  await assert.rejects(rpc("mcp.ui.authorizeLocal", { id: request.id, listenerId: "execution-ui", connectionId: "memory" }), /Only S3/);
+  await rpc("mcp.ui.respond", { id: request.id, listenerId: "execution-ui", ok: false, error: { code: "rejected", message: "refused" } });
+  assert.equal((await result).isError, true);
+  assert.equal(executions, initial);
+});
+
+test("a granted S3 execution returns the desktop rows within the requested limit", async () => {
+  const { request, result } = await requestExecution("SELECT id FROM \"lake\".orders", 2);
+  const grant = await rpc<{ sql: string; limit: number }>("mcp.ui.authorizeLocal", { id: request.id, listenerId: "execution-ui", connectionId: "lake" });
+  assert.deepEqual(grant, { sql: "SELECT id FROM \"lake\".orders", limit: 2 });
+  const local = { columns: [{ name: "id", dataType: "INTEGER", nullable: false }], rows: [[1], [2], [3]], rowsMoreAvailable: false, elapsedMs: 4 };
+  await assert.rejects(rpc("mcp.ui.completeLocal", { id: request.id, listenerId: "execution-ui", connectionId: "lake", result: { ...local, rows: "1,2,3" } }), /invalid/);
+  const bounded = await rpc<McpToolResultByName["executeSql"]>("mcp.ui.completeLocal", { id: request.id, listenerId: "execution-ui", connectionId: "lake", result: local });
+  assert.deepEqual(bounded.rows, [[1], [2]]);
+  assert.equal(bounded.truncated, true);
+  await rpc("mcp.ui.respond", { id: request.id, listenerId: "execution-ui", ok: true, result: bounded });
+  assert.deepEqual((await result).structuredContent, bounded);
+});
