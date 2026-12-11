@@ -7,6 +7,10 @@
 //!   it. Filters that translate safely to the source dialect go with the fetch.
 //! - phase 2 (bind join): for an equi-join against the linked table, the join
 //!   keys are computed from the other side of the join and sent as IN lists.
+//!   With several linked tables, they are fetched one at a time so the keys of
+//!   one come from the rows already fetched for the others.
+//! - semi-join: when the other side is a linked table of the same source
+//!   connection, the join is sent to the source as `key IN (SELECT ...)`.
 //!
 //! Every predicate sent to the source keeps a superset of the rows DuckDB
 //! keeps; DuckDB still evaluates the whole query over the fetched rows. When
@@ -37,7 +41,8 @@ pub(super) type LinkedCache = Mutex<HashMap<String, LinkedCacheEntry>>;
 pub struct LinkedFetch {
     pub relation_name: String,
     pub rows: usize,
-    /// `keys` (bind join), `limited` (first rows), `filtered` (pushed filters) or `full`.
+    /// `keys` (bind join), `join` (semi-join in the source), `limited` (first
+    /// rows), `filtered` (pushed filters) or `full`.
     pub strategy: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub keys: Option<usize>,
@@ -569,10 +574,21 @@ fn equalities(condition: &JsonValue) -> Vec<&JsonValue> {
     }
 }
 
-/// The DuckDB query listing the distinct join keys that can reach the linked
-/// table, with the linked table's key column, or None when the query shape is
-/// not one this can prove (then phase 1 alone applies).
-fn bind_join_key_query(reader: &Connection, sql: &str, relation_name: &str, linked: &[String], columns: &[DatasetColumn]) -> Option<(String, String)> {
+/// How the linked table joins the rest of the query, when the shape is one
+/// this can prove (otherwise phase 1 alone applies).
+#[derive(Debug)]
+struct JoinPartner {
+    /// The linked table's join column.
+    linked_column: String,
+    /// DuckDB query of the distinct keys that can reach the linked table, when
+    /// every linked table it reads holds its rows already.
+    key_sql: Option<String>,
+    /// The other side when it is another linked table read directly: its
+    /// relation name and join column.
+    partner: Option<(String, String)>,
+}
+
+fn join_partner(reader: &Connection, sql: &str, relation_name: &str, linked: &[String], pending: &[String], columns: &[DatasetColumn]) -> Option<JoinPartner> {
     let serialized: String = reader.query_row("SELECT json_serialize_sql(?::VARCHAR)::VARCHAR", [sql], |row| row.get(0)).ok()?;
     let tree: JsonValue = serde_json::from_str(&serialized).ok()?;
     if tree.get("error").and_then(JsonValue::as_bool) != Some(false) { return None; }
@@ -591,7 +607,8 @@ fn bind_join_key_query(reader: &Connection, sql: &str, relation_name: &str, link
     if walk.nested_cte { return None; }
     let relation = relation_name.to_ascii_lowercase();
     // Keys computed while another linked table is still empty would be wrong.
-    if walk.refs.iter().any(|item| matches!(&item.target, RefTarget::Linked(name) if *name != relation)) { return None; }
+    let keys_blocked = walk.refs.iter().any(|item| matches!(&item.target, RefTarget::Linked(name)
+        if *name != relation && pending.iter().any(|other| other.eq_ignore_ascii_case(name))));
     let direct = walk.refs.iter().filter(|item| item.target == RefTarget::Linked(relation.clone())).collect::<Vec<_>>();
     let [direct] = direct.as_slice() else { return None };
 
@@ -621,9 +638,10 @@ fn bind_join_key_query(reader: &Connection, sql: &str, relation_name: &str, link
         _ => false,
     };
     if !allowed { return None; }
-    let other = join.get(if position == "right" { "left" } else { "right" })?;
+    let other_position = if position == "right" { "left" } else { "right" };
+    let other = join.get(other_position)?;
     let qualifier = if side.alias.is_empty() { side.name.clone() } else { side.alias.clone() };
-    let (other_column, linked_column) = equalities(join.get("condition")?).into_iter().find_map(|equality| {
+    let (other_column, linked_column, other_qualified) = equalities(join.get("condition")?).into_iter().find_map(|equality| {
         let left = qualified_column(equality.get("left")?)?;
         let right = qualified_column(equality.get("right")?)?;
         let (mine, theirs_value) = if left.0.eq_ignore_ascii_case(&qualifier) && !right.0.eq_ignore_ascii_case(&qualifier) {
@@ -634,8 +652,24 @@ fn bind_join_key_query(reader: &Connection, sql: &str, relation_name: &str, link
             return None;
         };
         let column = column_named(columns, &mine.1)?;
-        Some((theirs_value.clone(), column.name.clone()))
+        Some((theirs_value.clone(), column.name.clone(), qualified_column(theirs_value)))
     })?;
+
+    let other_pointer = format!("{parent_pointer}/{other_position}");
+    let partner = walk.refs.iter().find(|item| item.pointer == other_pointer).and_then(|item| match &item.target {
+        RefTarget::Linked(name) if *name != relation => {
+            let (other_qualifier, other_name) = other_qualified.as_ref()?;
+            let item_qualifier = if item.alias.is_empty() { &item.name } else { &item.alias };
+            other_qualifier.eq_ignore_ascii_case(item_qualifier).then(|| (name.clone(), other_name.clone()))
+        }
+        _ => None,
+    });
+    let key_sql = if keys_blocked { None } else { key_query(reader, root, other, other_column) };
+    if key_sql.is_none() && partner.is_none() { return None; }
+    Some(JoinPartner { linked_column, key_sql, partner })
+}
+
+fn key_query(reader: &Connection, root: &JsonValue, other: &JsonValue, other_column: JsonValue) -> Option<String> {
 
     let template: String = reader.query_row(
         "SELECT json_serialize_sql('SELECT DISTINCT omni_key_placeholder FROM omni_from_placeholder')::VARCHAR", [], |row| row.get(0)).ok()?;
@@ -646,8 +680,7 @@ fn bind_join_key_query(reader: &Connection, sql: &str, relation_name: &str, link
     node.as_object_mut()?.insert("select_list".into(), JsonValue::Array(vec![key]));
     node.as_object_mut()?.insert("from_table".into(), other.clone());
     node.as_object_mut()?.insert("cte_map".into(), root.get("cte_map")?.clone());
-    let key_sql: String = reader.query_row("SELECT json_deserialize_sql(?::JSON)", [template.to_string()], |row| row.get(0)).ok()?;
-    Some((linked_column, key_sql))
+    reader.query_row("SELECT json_deserialize_sql(?::JSON)", [template.to_string()], |row| row.get(0)).ok()
 }
 
 const NUMERIC_KEY_TYPES: [&str; 12] = [
@@ -693,9 +726,47 @@ struct FetchPlan {
     /// Rows the query can use at most; the source is read no further.
     row_limit: Option<usize>,
     keys: Option<(DatasetColumn, Vec<String>)>,
+    /// Join column and the source subquery of the other linked table's keys.
+    semi: Option<(DatasetColumn, String)>,
 }
 
+/// The other linked tables of the query and which of them still hold no rows.
+#[derive(Clone, Copy, Default)]
+struct Linking<'a> {
+    datasets: &'a [DatasetRef],
+    pending: &'a [String],
+}
+
+#[cfg(test)]
 fn plan_fetch(reader: &Connection, sql: &str, dataset: &DatasetRef, dialect: &str, linked: &[String], bind_join: bool) -> Result<FetchPlan, String> {
+    plan_fetch_in(reader, sql, dataset, dialect, linked, Linking::default(), bind_join)
+}
+
+fn scan_predicates(scans: &[ScanUse], columns: &[DatasetColumn], dialect: &str) -> Vec<String> {
+    match scans {
+        [scan] => scan.filters.iter().filter_map(|filter| translate(&parse_filter(filter)?, columns, dialect)).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// `SELECT key FROM (partner source) WHERE <its pushed filters>`, when the
+/// partner reads the same source connection and its key compares the same way.
+fn semi_join_subquery(reader: &Connection, sql: &str, dataset: &DatasetRef, column: &DatasetColumn, dialect: &str, linking: Linking<'_>, partner: &(String, String)) -> Result<Option<String>, String> {
+    let Some(other) = linking.datasets.iter().find(|other| other.relation_name.eq_ignore_ascii_case(&partner.0)) else { return Ok(None) };
+    let same_source = other.linked && other.source_connection_id.is_some() && other.source_connection_id == dataset.source_connection_id
+        && other.source_dialect == dataset.source_dialect;
+    let (Some(other_sql), Some(other_column)) = (other.source_sql.as_deref(), column_named(&other.columns, &partner.1)) else { return Ok(None) };
+    let kind = source_kind(column);
+    if !same_source || kind == Kind::Other || source_kind(other_column) != kind { return Ok(None); }
+    let (_, scans) = plan_scans(reader, sql, &other.relation_name)?;
+    let predicates = scan_predicates(&scans, &other.columns, dialect);
+    let other_sql = other_sql.trim().trim_end_matches(';').trim_end();
+    let mut subquery = format!("SELECT {} FROM ({other_sql}) omni_semi", quote_source(dialect, &other_column.original_name));
+    if !predicates.is_empty() { subquery.push_str(&format!(" WHERE {}", predicates.join(" AND "))); }
+    Ok(Some(subquery))
+}
+
+fn plan_fetch_in(reader: &Connection, sql: &str, dataset: &DatasetRef, dialect: &str, linked: &[String], linking: Linking<'_>, bind_join: bool) -> Result<FetchPlan, String> {
     let (query_plan, scans) = plan_scans(reader, sql, &dataset.relation_name)?;
     let duplicates = dataset.columns.iter().enumerate()
         .any(|(index, column)| dataset.columns[..index].iter().any(|other| other.original_name.eq_ignore_ascii_case(&column.original_name)));
@@ -716,23 +787,24 @@ fn plan_fetch(reader: &Connection, sql: &str, dataset: &DatasetRef, dialect: &st
             }
         }
     }
-    let predicates = match scans.as_slice() {
-        [scan] => scan.filters.iter().filter_map(|filter| translate(&parse_filter(filter)?, &dataset.columns, dialect)).collect(),
-        _ => Vec::new(),
-    };
-    let keys = if bind_join {
-        match bind_join_key_query(reader, sql, &dataset.relation_name, linked, &dataset.columns) {
-            Some((column_name, key_sql)) => {
-                let column = column_named(&dataset.columns, &column_name).cloned()
-                    .ok_or_else(|| "linked join column is unavailable".to_string())?;
-                needed.push(column.name.clone());
-                bind_keys(reader, &key_sql, &column)?.map(|keys| (column, keys))
-            }
-            None => None,
+    let predicates = scan_predicates(&scans, &dataset.columns, dialect);
+    let mut keys = None;
+    let mut semi = None;
+    if let Some(join) = bind_join.then(|| join_partner(reader, sql, &dataset.relation_name, linked, linking.pending, &dataset.columns)).flatten() {
+        let column = column_named(&dataset.columns, &join.linked_column).cloned()
+            .ok_or_else(|| "linked join column is unavailable".to_string())?;
+        if let Some(key_sql) = &join.key_sql {
+            keys = bind_keys(reader, key_sql, &column)?.map(|keys| (column.clone(), keys));
         }
-    } else {
-        None
-    };
+        // Without usable keys (too many, or the partner holds no rows yet), the
+        // source joins its own tables.
+        if keys.is_none() {
+            if let Some(partner) = &join.partner {
+                semi = semi_join_subquery(reader, sql, dataset, &column, dialect, linking, partner)?.map(|subquery| (column.clone(), subquery));
+            }
+        }
+        if keys.is_some() || semi.is_some() { needed.push(column.name.clone()); }
+    }
     let mut columns = if fetch_all {
         dataset.columns.clone()
     } else {
@@ -744,11 +816,11 @@ fn plan_fetch(reader: &Connection, sql: &str, dataset: &DatasetRef, dialect: &st
     }
     // Only when every filter reaches the source can its first rows stand for the answer.
     let row_limit = match scans.as_slice() {
-        [scan] if keys.is_none() && predicates.len() == scan.filters.len() && plan_is_limited_scan(&query_plan, &dataset.relation_name) =>
+        [scan] if keys.is_none() && semi.is_none() && predicates.len() == scan.filters.len() && plan_is_limited_scan(&query_plan, &dataset.relation_name) =>
             constant_row_limit(reader, sql),
         _ => None,
     };
-    Ok(FetchPlan { columns, predicates, row_limit, keys })
+    Ok(FetchPlan { columns, predicates, row_limit, keys, semi })
 }
 
 fn source_queries(dialect: &str, source_sql: &str, plan: &FetchPlan) -> Vec<String> {
@@ -757,7 +829,8 @@ fn source_queries(dialect: &str, source_sql: &str, plan: &FetchPlan) -> Vec<Stri
     let top = match (plan.row_limit, dialect) { (Some(limit), "sqlserver") => format!("TOP ({limit}) "), _ => String::new() };
     let base = format!("SELECT {top}{projection} FROM ({source_sql}) omni_src");
     let with_where = |extra: Option<String>| {
-        let conditions = plan.predicates.iter().cloned().chain(extra).collect::<Vec<_>>();
+        let semi = plan.semi.as_ref().map(|(column, subquery)| format!("{} IN ({subquery})", quote_source(dialect, &column.original_name)));
+        let conditions = plan.predicates.iter().cloned().chain(semi).chain(extra).collect::<Vec<_>>();
         let query = if conditions.is_empty() { base.clone() } else { format!("{base} WHERE {}", conditions.join(" AND ")) };
         // Dialects without a known row-limit clause are cut off while streaming instead.
         match (plan.row_limit, dialect) {
@@ -806,15 +879,30 @@ impl DataEngine {
         let backend = backend.ok_or("linked tables need the local backend")?;
         let names = datasets.iter().map(|dataset| dataset.relation_name.clone()).collect::<Vec<_>>();
         // The parse tree needs DuckDB's JSON extension; without it only phase 1 runs.
-        let bind_join = datasets.len() == 1 && reader.execute_batch("INSTALL json; LOAD json;").is_ok();
+        let bind_join = reader.execute_batch("INSTALL json; LOAD json;").is_ok();
         let mut fetches = Vec::new();
-        for dataset in datasets {
+        let mut pending = datasets.iter().collect::<Vec<_>>();
+        while !pending.is_empty() {
+            // One table at a time: a join with a table fetched already takes its
+            // keys; otherwise the most filtered one goes first, to feed the rest.
+            let pending_names = pending.iter().map(|dataset| dataset.relation_name.clone()).collect::<Vec<_>>();
+            let linking = Linking { datasets, pending: &pending_names };
+            let rank = |plan: &FetchPlan| (u8::from(plan.keys.is_some()), u8::from(plan.semi.is_some()), plan.predicates.len());
+            let mut chosen: Option<(usize, FetchPlan)> = None;
+            for (index, dataset) in pending.iter().enumerate() {
+                let dialect = dataset.source_dialect.as_deref().unwrap_or("generic");
+                let plan = plan_fetch_in(reader, sql, dataset, dialect, &names, linking, bind_join)?;
+                let has_keys = plan.keys.is_some();
+                if chosen.as_ref().is_none_or(|(_, best)| rank(&plan) > rank(best)) { chosen = Some((index, plan)); }
+                if has_keys || pending.len() == 1 { break; }
+            }
+            let (index, plan) = chosen.ok_or("linked table plan is unavailable")?;
+            let dataset = pending.remove(index);
             let connection_id = dataset.source_connection_id.as_deref().ok_or("linked table has no source connection")?;
             let source_sql = dataset.source_sql.as_deref().ok_or("linked table has no source query")?;
             let dialect = dataset.source_dialect.as_deref().unwrap_or("generic");
-            let plan = plan_fetch(reader, sql, dataset, dialect, &names, bind_join)?;
             let queries = source_queries(dialect, source_sql, &plan);
-            let strategy = if plan.keys.is_some() { "keys" } else if plan.row_limit.is_some() { "limited" } else if plan.predicates.is_empty() { "full" } else { "filtered" };
+            let strategy = if plan.keys.is_some() { "keys" } else if plan.semi.is_some() { "join" } else if plan.row_limit.is_some() { "limited" } else if plan.predicates.is_empty() { "full" } else { "filtered" };
             let target = format!("local.{}", quote_identifier(&dataset.relation_name));
             let key = cache_key(connection_id, &queries, &plan.columns, plan.row_limit);
             let now = now_ms()?;
@@ -1007,14 +1095,14 @@ mod tests {
     fn splits_bind_join_keys_into_oracle_sized_in_lists() {
         let key = column("SK_DOCUMENTO", "VARCHAR", "number");
         let keys = (0..25_001).map(|value| value.to_string()).collect::<Vec<_>>();
-        let plan = FetchPlan { columns: vec![key.clone()], predicates: vec!["\"NM\" = 'z'".into()], row_limit: None, keys: Some((key, keys)) };
+        let plan = FetchPlan { columns: vec![key.clone()], predicates: vec!["\"NM\" = 'z'".into()], row_limit: None, keys: Some((key, keys)), semi: None };
         let queries = source_queries("oracle", "SELECT * FROM \"DW\".\"DIM\";", &plan);
         assert_eq!(queries.len(), 3);
         assert!(queries[0].starts_with("SELECT \"SK_DOCUMENTO\" FROM (SELECT * FROM \"DW\".\"DIM\") omni_src WHERE \"NM\" = 'z' AND (\"SK_DOCUMENTO\" IN (0, 1,"));
         assert_eq!(queries[0].matches(" IN (").count(), IN_LISTS_PER_QUERY);
         // 5,001 keys left: five full lists and one with a single key.
         assert_eq!(queries[2].matches(" IN (").count(), 6);
-        let empty = FetchPlan { columns: vec![column("NM", "VARCHAR", "varchar2")], predicates: Vec::new(), row_limit: None, keys: Some((column("NM", "VARCHAR", "varchar2"), Vec::new())) };
+        let empty = FetchPlan { columns: vec![column("NM", "VARCHAR", "varchar2")], predicates: Vec::new(), row_limit: None, keys: Some((column("NM", "VARCHAR", "varchar2"), Vec::new())), semi: None };
         assert!(source_queries("oracle", "SELECT 1", &empty).is_empty());
     }
 
@@ -1062,7 +1150,8 @@ mod tests {
         std::thread::spawn(move || {
             let source = Connection::open_in_memory().unwrap();
             source.execute_batch("CREATE SCHEMA DW; CREATE TABLE DW.DIM_DOCUMENTO AS
-                SELECT range AS SK_DOCUMENTO, 'doc ' || range AS NM, 'x' AS OBS FROM range(1, 1001)").unwrap();
+                SELECT range AS SK_DOCUMENTO, 'doc ' || range AS NM, 'x' AS OBS FROM range(1, 1001);
+                CREATE TABLE DW.DOC_ITEM AS SELECT range % 1000 + 1 AS SK_DOCUMENTO, 'item ' || range AS VL FROM range(3000)").unwrap();
             let types = |name: &str| if name == "SK_DOCUMENTO" { "number" } else { "varchar2" };
             for socket in listener.incoming() {
                 let mut socket = socket.unwrap();
@@ -1190,5 +1279,71 @@ mod tests {
         // Two references to the linked table could need different rows.
         let twice = "SELECT * FROM fact f JOIN dim_documento a ON a.SK_DOCUMENTO = f.SK_DOCUMENTO JOIN dim_documento b ON b.SK_DOCUMENTO = f.GRUPO";
         assert!(plan_fetch(&reader, twice, &dim_dataset(), "oracle", &["dim_documento".into()], true).unwrap().keys.is_none());
+    }
+
+    fn item_dataset(connection: &str) -> DatasetRef {
+        DatasetRef {
+            id: "i".into(), relation_name: "doc_item".into(), name: "item".into(),
+            columns: vec![column("SK_DOCUMENTO", "VARCHAR", "number"), column("VL", "VARCHAR", "varchar2")],
+            source_connection_id: Some(connection.into()), source_sql: Some("SELECT * FROM \"DW\".\"DOC_ITEM\"".into()),
+            ..dim_dataset()
+        }
+    }
+
+    #[test]
+    fn a_join_of_two_linked_tables_of_one_source_runs_in_the_source() {
+        let reader = reader_with("SK_DOCUMENTO BIGINT, NM VARCHAR, OBS VARCHAR");
+        if reader.execute_batch("INSTALL json; LOAD json;").is_err() { return; }
+        reader.execute_batch("CREATE TABLE local.doc_item (SK_DOCUMENTO VARCHAR, VL VARCHAR); CREATE VIEW main.doc_item AS SELECT * FROM local.doc_item;").unwrap();
+        let names = ["dim_documento".to_string(), "doc_item".to_string()];
+        let sql = "SELECT d.NM, i.VL FROM dim_documento d JOIN doc_item i ON i.SK_DOCUMENTO = d.SK_DOCUMENTO WHERE d.NM = 'z'";
+        let plan_item = |datasets: &[DatasetRef], pending: &[String]| {
+            plan_fetch_in(&reader, sql, &datasets[1], "oracle", &names, Linking { datasets, pending }, true).unwrap()
+        };
+
+        // Both still empty: the item rows are joined to the filtered documents in the source.
+        let same = [dim_dataset(), item_dataset("oracle")];
+        let plan = plan_item(&same, &names);
+        assert!(plan.keys.is_none());
+        assert_eq!(source_queries("oracle", "SELECT * FROM \"DW\".\"DOC_ITEM\"", &plan), [
+            "SELECT \"SK_DOCUMENTO\", \"VL\" FROM (SELECT * FROM \"DW\".\"DOC_ITEM\") omni_src WHERE \"SK_DOCUMENTO\" IN \
+             (SELECT \"SK_DOCUMENTO\" FROM (SELECT * FROM \"DW\".\"DIM_DOCUMENTO\") omni_semi WHERE \"NM\" = 'z')"
+        ]);
+        // Another connection cannot join in the source.
+        assert!(plan_item(&[dim_dataset(), item_dataset("postgres")], &names).semi.is_none());
+
+        // Once the documents are fetched, their keys go instead.
+        reader.execute_batch("INSERT INTO local.dim_documento VALUES (7, 'z', 'x'), (9, 'z', 'x')").unwrap();
+        let (_, mut keys) = plan_item(&same, &names[1..]).keys.expect("keys from the fetched documents");
+        keys.sort();
+        assert_eq!(keys, ["7", "9"]);
+    }
+
+    #[test]
+    fn s3_catalog_query_over_two_linked_tables_fetches_only_joined_rows() {
+        let (port, received) = serve_source();
+        let engine = DataEngine::open_in_memory().unwrap();
+        for (name, table) in [("dim_documento", "DIM_DOCUMENTO"), ("doc_item", "DOC_ITEM")] {
+            engine.link_source(SourceLinkRequest {
+                operation_id: format!("link-{name}"), name: name.into(), connection_id: "oracle".into(),
+                sql: format!("SELECT * FROM \"DW\".\"{table}\""), dialect: "oracle".into(),
+            }, "token", port).unwrap();
+        }
+        let requests = received.lock().unwrap().len();
+        let result = engine.query_s3_catalog(S3CatalogQueryRequest {
+            operation_id: "two-linked".into(), workspace_id: "s3".into(), sources: vec![],
+            region: String::new(), endpoint: None, access_key_id: None, secret_access_key: None,
+            sql: "SELECT d.NM, i.VL FROM dim_documento d JOIN doc_item i ON i.SK_DOCUMENTO = d.SK_DOCUMENTO \
+                  WHERE d.NM = 'doc 7' ORDER BY i.VL".into(),
+            limit: 100, refresh_linked: false,
+        }, Some(("token", port))).unwrap();
+        assert_eq!(result.rows, ["item 1006", "item 2006", "item 6"].map(|item| vec![JsonValue::from("doc 7"), JsonValue::from(item)]).to_vec());
+        let rows = result.linked_fetches.iter().map(|fetch| (fetch.relation_name.as_str(), fetch.rows)).collect::<Vec<_>>();
+        assert!(rows.contains(&("dim_documento", 1)) && rows.contains(&("doc_item", 3)), "{rows:?}");
+        if Connection::open_in_memory().unwrap().execute_batch("INSTALL json; LOAD json;").is_ok() {
+            let sent = received.lock().unwrap()[requests..].join("\n");
+            // The filtered documents go first, joined to the items in the source; the items then take their keys.
+            assert!(sent.contains("omni_semi") && sent.contains("\"SK_DOCUMENTO\" IN (7)"), "{sent}");
+        }
     }
 }

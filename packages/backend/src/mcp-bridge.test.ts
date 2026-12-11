@@ -227,7 +227,8 @@ test("MCP result schemas retain valid nested data and reject unsafe payloads", (
         relations: [{
           name: "orders",
           kind: "table",
-          columns: [{ name: "id", dataType: "integer" }],
+          description: "Customer orders",
+          columns: [{ name: "id", dataType: "integer", description: "Order number" }, { name: "total", dataType: "numeric" }],
         }],
       }],
     }),
@@ -238,7 +239,8 @@ test("MCP result schemas retain valid nested data and reject unsafe payloads", (
         relations: [{
           name: "orders",
           kind: "table",
-          columns: [{ name: "id", dataType: "integer" }],
+          description: "Customer orders",
+          columns: [{ name: "id", dataType: "integer", description: "Order number" }, { name: "total", dataType: "numeric" }],
         }],
       }],
     },
@@ -284,6 +286,16 @@ test("MCP result schemas retain valid nested data and reject unsafe payloads", (
     }),
     hasCode("invalid"),
   );
+  // Comments are bounded and must be text.
+  for (const description of ["x".repeat(4096), 42, ""]) {
+    assert.throws(
+      () => validateMcpToolResult("getSchemaSummary", {
+        connectionId: "connection-1",
+        schemas: [{ name: "public", relations: [{ name: "orders", kind: "table", columns: [{ name: "id", dataType: "integer", description }] }] }],
+      }),
+      hasCode("invalid"),
+    );
+  }
   assert.throws(
     () => validateMcpToolResult("getLatestSqlExecutionError", {
       error: { message: "syntax error", position: { start: 4, end: 3 } },

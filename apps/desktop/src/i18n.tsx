@@ -778,6 +778,9 @@ const english = {
   exportDumpDone: "Dump saved: {tables} tables, {rows} rows in {file}",
   exportDumpTruncated: "Row limit reached in: {tables}",
   linkedStrategyLimited: "first rows only",
+  linkedStrategyJoin: "joined in the source",
+  columnComments: "Show column comments in the status bar",
+  columnCommentsHint: "While the cursor is on a column, its comment from the database catalog appears in the middle of the status bar.",
 } as const;
 
 export type TranslationKey = keyof typeof english;
@@ -1114,6 +1117,9 @@ const portugueseBrazil = [
   "Dump salvo: {tables} tabelas, {rows} linhas em {file}",
   "Limite de linhas atingido em: {tables}",
   "só as primeiras linhas",
+  "join feito na origem",
+  "Mostrar comentários de colunas na barra de status",
+  "Com o cursor sobre uma coluna, o comentário dela no catálogo do banco aparece no meio da barra de status.",
 ] as const satisfies readonly string[];
 
 const portugueseBrazilDictionary = Object.fromEntries(

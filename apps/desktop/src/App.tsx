@@ -11,6 +11,7 @@ import type { Density } from "./lib/density";
 import { LONG_QUERY_NOTIFY_MS, loadDesktopNotificationsEnabled, notifyDesktop, saveDesktopNotificationsEnabled } from "./lib/desktop-notify";
 import { loadUpdateChannel, saveUpdateChannel, type UpdateChannel } from "./lib/update-channel";
 import { loadLinkedTablesEnabled, saveLinkedTablesEnabled } from "./lib/experimental";
+import { columnCommentAt, loadColumnCommentsEnabled, saveColumnCommentsEnabled } from "./lib/column-comment";
 import { useSession, makeTab } from "./hooks/useSession";
 import { useTabState } from "./hooks/useTabState";
 import { DumpDialog, type DumpTarget } from "./components/DumpDialog";
@@ -46,7 +47,7 @@ import { backend, type ConnectionEntry, type ConnectionGroup, type RelationColum
 import { splitStatements } from "./lib/sql-statements";
 import { buildCtePreview, type CtePreview } from "./lib/cte-preview";
 import { extractVariablesUnion, substituteVariables } from "./lib/sql-variables";
-import { MCP_MAX_ERROR_MESSAGE_BYTES, MCP_MAX_SQL_BYTES, connectionMcpAccess, connectionMcpApproval, type DialectId, type FunctionDef, type McpToolResultByName, type McpToolArgsByName, type QueryResult, type RowEditability, type SqlExecutionError } from "@omni-sql/ts-types";
+import { MCP_MAX_ERROR_MESSAGE_BYTES, MCP_MAX_SQL_BYTES, connectionMcpAccess, connectionMcpApproval, type DialectId, type FunctionDef, type McpSchemaSummaryRelation, type McpToolResultByName, type McpToolArgsByName, type QueryResult, type RowEditability, type SqlExecutionError } from "@omni-sql/ts-types";
 import { analyzeExecutionRisk, analyzeReadOnlySql, type ExecutionRiskAnalysis, type Suggestion } from "@omni-sql/autocomplete-engine";
 import { basenameNoExt, exportConnectionsFile, pickAnalysisExportPath, pickAnalysisImportPath, openSqlFile, saveSqlFile } from "./lib/file-io";
 import { useLanguage, type TranslationKey } from "./i18n";
@@ -64,6 +65,8 @@ import { s3ReferencedRelations, s3Suggestions } from "./lib/s3-autocomplete";
 import type { McpStatusResult } from "@omni-sql/ts-types";
 
 const HISTORY_KEY = "omni-sql:history";
+/** Longest catalog comment sent to MCP clients per table or column. */
+const MCP_COMMENT_CHARS = 500;
 const CHECK_FOR_UPDATES_EVENT = "check-for-updates";
 const SHOW_PROCESSES_EVENT = "show-background-processes";
 const NATIVE_MENU_EVENT = "native-menu-action";
@@ -288,6 +291,7 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
   const [crossSourceLimit, setCrossSourceLimit] = useState(10000);
   const [crossSourceAllRows, setCrossSourceAllRows] = useState(false);
   const [linkedTablesEnabled, setLinkedTablesEnabled] = useState(loadLinkedTablesEnabled);
+  const [columnCommentsEnabled, setColumnCommentsEnabled] = useState(loadColumnCommentsEnabled);
   const [crossSourceLink, setCrossSourceLink] = useState(true);
   const [analysisSelection, setAnalysisSelection] = useState<"full" | "first_n" | "reservoir">("full");
   const [analysisLoadOrigin, setAnalysisLoadOrigin] = useState<"displayed" | "source">("source");
@@ -903,6 +907,12 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
     }
   }, [activeConnectionId, crossSourceAllRows, crossSourceBusy, crossSourceConnection, crossSourceConnectionId, crossSourceLimit, crossSourceLink, crossSourceSql, linkedTablesEnabled, loadSidebarData, t]);
 
+  const activeRelations = activeConnectionId ? sidebarCache[activeConnectionId]?.relations : undefined;
+  const columnComment = useMemo(
+    () => (columnCommentsEnabled ? columnCommentAt(activeTab.sql, cursorPosition, activeRelations) : null),
+    [activeRelations, activeTab.sql, columnCommentsEnabled, cursorPosition],
+  );
+
   const refreshLinkedData = useCallback(async () => {
     try {
       await clearLinkedCache();
@@ -1293,6 +1303,7 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
                 .replace("{rows}", fetch.rows.toLocaleString(language))
                 .replace("{how}", [
                   fetch.strategy === "keys" ? t("linkedStrategyKeys").replace("{keys}", (fetch.keys ?? 0).toLocaleString(language))
+                    : fetch.strategy === "join" ? t("linkedStrategyJoin")
                     : fetch.strategy === "filtered" ? t("linkedStrategyFiltered")
                       : fetch.strategy === "limited" ? t("linkedStrategyLimited") : t("linkedStrategyFull"),
                   `${fetch.fetchedColumns}/${fetch.totalColumns}`,
@@ -1731,7 +1742,12 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
         connectionId,
         includeColumns: true,
       });
-    const schemas = new Map<string, { name: string; relations: { name: string; kind: "table" | "view"; columns: { name: string; dataType: string }[] }[] }>();
+    const schemas = new Map<string, { name: string; relations: McpSchemaSummaryRelation[] }>();
+    // Catalog comments help clients pick columns; long ones are cut to keep the summary bounded.
+    const comment = (text: string | undefined) => {
+      const trimmed = text?.trim();
+      return trimmed ? { description: trimmed.length > MCP_COMMENT_CHARS ? `${trimmed.slice(0, MCP_COMMENT_CHARS - 1)}…` : trimmed } : {};
+    };
     const filtered = response.relations.filter((relation) => (!args.schema || relation.schema === args.schema) && (!args.table || relation.name === args.table));
     const offset = args.offset ?? 0;
     const limit = args.limit ?? 50;
@@ -1740,7 +1756,8 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
       schema.relations.push({
         name: relation.name,
         kind: relation.kind,
-        columns: (relation.columns ?? []).map((column) => ({ name: column.name, dataType: column.dataType })),
+        ...comment(relation.description),
+        columns: (relation.columns ?? []).map((column) => ({ name: column.name, dataType: column.dataType, ...comment(column.description) })),
       });
       schemas.set(relation.schema, schema);
     }
@@ -2152,7 +2169,7 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
       </section>
 
       <div style={{ gridColumn: "1 / -1", gridRow: 6 }}>
-        <StatusBar compactConnection connection={activeConnection} database={activeDatabase} result={result} cursorPosition={cursorPosition} busyMsg={busyMsg} health={connectionHealth} update={updateInfo} updateStatus={updateCheckStatus} onInstallUpdate={supportsInAppUpdate() && !portableInstall ? installUpdate : undefined} mcpState={mcpState} mcpStatus={mcpStatus} mcpError={mcpError} mcpOpen={mcpDialogOpen} onMcpOpenChange={setMcpDialogOpen} memoryLimitMb={usesAnalysisEngine ? memoryLimitMb : null} onMemoryLimitClick={() => setMemoryLimitOpen(true)} />
+        <StatusBar compactConnection connection={activeConnection} database={activeDatabase} result={result} cursorPosition={cursorPosition} busyMsg={busyMsg} health={connectionHealth} update={updateInfo} updateStatus={updateCheckStatus} onInstallUpdate={supportsInAppUpdate() && !portableInstall ? installUpdate : undefined} mcpState={mcpState} mcpStatus={mcpStatus} mcpError={mcpError} mcpOpen={mcpDialogOpen} onMcpOpenChange={setMcpDialogOpen} memoryLimitMb={usesAnalysisEngine ? memoryLimitMb : null} onMemoryLimitClick={() => setMemoryLimitOpen(true)} columnComment={columnComment} />
       </div>
       <DumpDialog target={dumpTarget} onClose={() => setDumpTarget(null)} />
       <S3TableInfoDialog state={s3TableInfo} onClose={() => { s3InfoRequestRef.current += 1; setS3TableInfo(null); }} />
@@ -2314,6 +2331,8 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
         onDesktopNotificationsChange={(enabled) => { setDesktopNotifications(enabled); saveDesktopNotificationsEnabled(enabled); }}
         linkedTables={linkedTablesEnabled}
         onLinkedTablesChange={(enabled) => { setLinkedTablesEnabled(enabled); saveLinkedTablesEnabled(enabled); }}
+        columnComments={columnCommentsEnabled}
+        onColumnCommentsChange={(enabled) => { setColumnCommentsEnabled(enabled); saveColumnCommentsEnabled(enabled); }}
         {...(supportsInAppUpdate() && !portableInstall ? {
           betaUpdates: updateChannel === "beta",
           onBetaUpdatesChange: (enabled: boolean) => { const channel = enabled ? "beta" : "stable"; setUpdateChannel(channel); saveUpdateChannel(channel); },

@@ -772,4 +772,7 @@ export const simplifiedChinese = {
   exportDumpDone: "转储已保存：{tables} 张表，{rows} 行，位于 {file}",
   exportDumpTruncated: "已达到行数上限：{tables}",
   linkedStrategyLimited: "仅前几行",
+  linkedStrategyJoin: "在源端连接",
+  columnComments: "在状态栏显示列注释",
+  columnCommentsHint: "光标位于某列时，状态栏中间会显示该列在数据库目录中的注释。",
 } satisfies Record<TranslationKey, string>;

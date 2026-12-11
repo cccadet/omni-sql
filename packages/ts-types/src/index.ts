@@ -380,11 +380,15 @@ export type McpToolRequest<K extends McpToolName = McpToolName> = {
 export interface McpSchemaSummaryColumn {
   readonly name: string;
   readonly dataType: string;
+  /** Catalog comment, when the database has one. */
+  readonly description?: string;
 }
 
 export interface McpSchemaSummaryRelation {
   readonly name: string;
   readonly kind: "table" | "view";
+  /** Catalog comment, when the database has one. */
+  readonly description?: string;
   readonly columns: readonly McpSchemaSummaryColumn[];
 }
 

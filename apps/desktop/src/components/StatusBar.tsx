@@ -63,9 +63,11 @@ export interface StatusBarProps {
   /** DuckDB memory limit shown while the active connection runs on the analytical engine. */
   memoryLimitMb?: number | null;
   onMemoryLimitClick?: () => void;
+  /** Catalog comment of the column under the editor cursor. */
+  columnComment?: { label: string; comment: string } | null;
 }
 
-export function StatusBar({ compactConnection = false, connection, result, cursorPosition, busyMsg, database, health = "unknown", update, updateStatus, onInstallUpdate, mcpState = "inactive", mcpStatus, mcpError, mcpOpen: controlledMcpOpen, onMcpOpenChange, memoryLimitMb, onMemoryLimitClick }: StatusBarProps) {
+export function StatusBar({ compactConnection = false, connection, result, cursorPosition, busyMsg, database, health = "unknown", update, updateStatus, onInstallUpdate, mcpState = "inactive", mcpStatus, mcpError, mcpOpen: controlledMcpOpen, onMcpOpenChange, memoryLimitMb, onMemoryLimitClick, columnComment }: StatusBarProps) {
   const { t } = useLanguage();
   const [uncontrolledMcpOpen, setUncontrolledMcpOpen] = useState(false);
   const mcpOpen = controlledMcpOpen ?? uncontrolledMcpOpen;
@@ -125,7 +127,11 @@ export function StatusBar({ compactConnection = false, connection, result, curso
           {busyMsg}
         </Text>
       )}
-      <div style={{ flex: 1 }} />
+      {columnComment
+        ? <span className="omni-status-comment" title={`${columnComment.label}: ${columnComment.comment}`}>
+          <strong>{columnComment.label}</strong> {columnComment.comment}
+        </span>
+        : <div style={{ flex: 1 }} />}
       {updateStatus?.state === "checking" && (
         <Text size={200} role="status" aria-live="polite">{t("checkingForUpdates")}</Text>
       )}

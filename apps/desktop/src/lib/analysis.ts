@@ -39,7 +39,7 @@ export interface DatasetRef {
 export interface LinkedFetch {
   readonly relationName: string;
   readonly rows: number;
-  readonly strategy: "keys" | "limited" | "filtered" | "full";
+  readonly strategy: "keys" | "join" | "limited" | "filtered" | "full";
   readonly keys?: number;
   readonly fetchedColumns: number;
   readonly totalColumns: number;
