@@ -1314,9 +1314,11 @@ export const handlers: BackendRpcRouter = {
   async "export.dump"(params: DumpParams, signal?: AbortSignal): Promise<DumpResult> {
     validateDumpParams(params);
     await connectionsRestored;
+    // S3 and other non-relational connections have no SQL session to read from.
+    const saved = connectionDialectFor(params.connectionId);
+    if (saved === "mongodb" || saved === "s3" || saved === "duckdb") throw new RpcValidationError("SQL dumps are available for relational connections");
     const s = requireSession(params.connectionId);
     const dialect = s.config.dialect;
-    if (dialect === "mongodb" || dialect === "s3" || dialect === "duckdb") throw new RpcValidationError("SQL dumps are available for relational connections");
     const adapter = s.adapter;
     const stream = adapter.streamQuery?.bind(adapter);
     if (!stream) throw new RpcValidationError("this connection cannot stream table rows");

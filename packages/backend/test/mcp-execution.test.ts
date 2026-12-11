@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -33,6 +33,7 @@ class TestAdapter extends InMemoryAdapter {
     executions++;
     if (sql === "WAIT") return new Promise((_resolve, reject) => { cancelSlow = () => reject(new Error("query cancelled")); });
     if (/^\s*DELETE\b/i.test(sql)) return { columns: [], rows: [], rowsAffected: 2, rowsMoreAvailable: false, elapsedMs: 0 };
+    if (/^SELECT \* FROM "?public"?\."?users"?$/.test(sql)) return super.runQuery("SELECT * FROM users", limit);
     return super.runQuery(sql, limit);
   }
   async runReadOnlyQuery(sql: string, limit: number): Promise<QueryResult> {
@@ -40,6 +41,7 @@ class TestAdapter extends InMemoryAdapter {
     return this.runQuery(sql, limit);
   }
   async cancelRunning(): Promise<void> { cancelSlow?.(); cancelSlow = undefined; }
+  async getTableDefinition(schema: string, table: string): Promise<string> { return `CREATE TABLE "${schema}"."${table}" (id INTEGER, name TEXT, email TEXT);`; }
 }
 registerAdapter("jdbc-generic", (config) => new TestAdapter(config));
 
@@ -386,4 +388,17 @@ test("a granted S3 execution returns the desktop rows within the requested limit
   assert.equal(bounded.truncated, true);
   await rpc("mcp.ui.respond", { id: request.id, listenerId: "execution-ui", ok: true, result: bounded });
   assert.deepEqual((await result).structuredContent, bounded);
+});
+
+test("SQL dump writes the structure and rows of a relational connection, but not of S3", async () => {
+  const path = join(directory, "users.sql");
+  const result = await rpc<{ path: string; tables: number; rows: number; truncatedTables: string[] }>("export.dump", {
+    connectionId: "memory", schema: "public", tables: ["users"], includeStructure: true, includeData: true, rowLimit: 1, path,
+  });
+  assert.deepEqual(result, { path, tables: 1, rows: 1, truncatedTables: ["users"] });
+  const dump = await readFile(path, "utf8");
+  assert.match(dump, /CREATE TABLE "public"\."users"/);
+  assert.match(dump, /INSERT INTO "public"\."users" \("id", "name", "email"\) VALUES\s+\(1, 'Ada', 'ada@local'\);/);
+  assert.doesNotMatch(dump, /Linus/);
+  await assert.rejects(rpc("export.dump", { connectionId: "lake", schema: "lake", tables: ["orders"], includeStructure: true, includeData: false, path }), /relational/);
 });
