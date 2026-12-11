@@ -1295,7 +1295,7 @@ fn sql_file_dialog<R: tauri::Runtime>(app: &tauri::AppHandle<R>, hint: Option<&s
     dialog
 }
 
-fn grant_sql_path(granted: &GrantedSqlPaths, path: &Path) -> Result<(), String> {
+fn grant_sql_path(granted: &GrantedSqlPaths, path: &std::path::Path) -> Result<(), String> {
     granted.0.lock().map_err(|_| "file grant lock is poisoned".to_string())?.insert(path.to_path_buf());
     Ok(())
 }
