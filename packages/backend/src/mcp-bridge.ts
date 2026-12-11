@@ -40,6 +40,8 @@ export const MCP_MAX_UI_WAIT_MS = SHARED_MCP_MAX_UI_WAIT_MS;
 export const MCP_MAX_BRIDGE_RESULT_BYTES = SHARED_MCP_MAX_BRIDGE_RESULT_BYTES;
 export const MCP_MAX_ARGUMENT_BYTES = SHARED_MCP_MAX_ARGUMENT_BYTES;
 export const MCP_MAX_STRING_BYTES = SHARED_MCP_MAX_STRING_BYTES;
+/** Catalog comments in schema summaries; the desktop cuts them to 500 characters. */
+const MCP_MAX_DESCRIPTION_BYTES = 2048;
 export const MCP_MAX_ERROR_MESSAGE_BYTES = SHARED_MCP_MAX_ERROR_MESSAGE_BYTES;
 export const MCP_MAX_LISTENER_ID_BYTES = SHARED_MCP_MAX_LISTENER_ID_BYTES;
 export const MCP_MAX_CONNECTION_ID_BYTES = SHARED_MCP_MAX_CONNECTION_ID_BYTES;
@@ -196,6 +198,10 @@ function resultString(value: unknown, label: string, maxBytes = MCP_MAX_STRING_B
   return value;
 }
 
+function optionalDescription(value: unknown, label: string): { description?: string } {
+  return value === undefined ? {} : { description: resultString(value, label, MCP_MAX_DESCRIPTION_BYTES) };
+}
+
 function resultArray(value: unknown, label: string): readonly unknown[] {
   if (!Array.isArray(value)) throw new McpBridgeError("invalid", `${label} must be an array`);
   return value;
@@ -280,7 +286,7 @@ function validateSchemaSummaryResult(value: unknown): McpToolResultByName["getSc
       .map((relationValue, relationIndex) => {
         const relation = resultObject(
           relationValue,
-          ["name", "kind", "columns"],
+          ["name", "kind", "description", "columns"],
           ["name", "kind", "columns"],
           `getSchemaSummary.schemas[${schemaIndex}].relations[${relationIndex}]`,
         );
@@ -294,18 +300,20 @@ function validateSchemaSummaryResult(value: unknown): McpToolResultByName["getSc
         ).map((columnValue, columnIndex) => {
           const column = resultObject(
             columnValue,
-            ["name", "dataType"],
+            ["name", "dataType", "description"],
             ["name", "dataType"],
             `getSchemaSummary.schemas[${schemaIndex}].relations[${relationIndex}].columns[${columnIndex}]`,
           );
           return {
             name: resultString(column.name, "schema column name"),
             dataType: resultString(column.dataType, "schema column dataType"),
+            ...optionalDescription(column.description, "schema column description"),
           };
         });
         return {
           name: resultString(relation.name, "schema relation name"),
           kind,
+          ...optionalDescription(relation.description, "schema relation description"),
           columns,
         };
       });
@@ -686,6 +694,15 @@ export class McpBridge {
     }
     pending.executing = true;
     return { args: pending.request.args, signal: pending.controller.signal };
+  }
+
+  /** Arguments of an approved execution the given listener is still running. */
+  executingArgs(id: string, listenerId: string): McpToolArgsByName["executeSql"] {
+    const pending = this.pending.get(id);
+    if (!pending || pending.request.tool !== "executeSql" || !pending.executing || pending.deliveredTo !== listenerId) {
+      throw new McpBridgeError("stale", "SQL execution request is stale or not approved");
+    }
+    return pending.request.args;
   }
 
   release(listenerId: string): { released: boolean } {

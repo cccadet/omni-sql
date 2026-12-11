@@ -143,7 +143,8 @@ const schemaSummaryOutputSchema = z.object({
     relations: z.array(z.object({
       name: z.string(),
       kind: z.enum(["table", "view"]),
-      columns: z.array(z.object({ name: z.string(), dataType: z.string() }).loose()),
+      description: z.string().optional().describe("Catalog comment of the table or view."),
+      columns: z.array(z.object({ name: z.string(), dataType: z.string(), description: z.string().optional().describe("Catalog comment of the column.") }).loose()),
     }).loose()),
   }).loose()),
   nextOffset: z.number().int().min(0).optional().describe("Pass as offset to read the next page; absent on the last page."),
@@ -307,7 +308,7 @@ export function createMcpServer(client: McpToolBackend, options: CreateMcpServer
     "getSchemaSummary",
     {
       title: "Read schema summary",
-      description: "Read schema summary for a connection (the active one unless connectionId is given). Use schema/table filters and offset/limit to page large databases.",
+      description: "Read schema summary for a connection (the active one unless connectionId is given): tables and views with column names, types and catalog comments when the database has them. Use schema/table filters and offset/limit to page large databases.",
       inputSchema: schemaSummaryInputSchema,
       outputSchema: schemaSummaryOutputSchema,
       annotations: READ_ONLY,

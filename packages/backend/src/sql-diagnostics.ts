@@ -52,7 +52,8 @@ const POLYGLOT_SOURCE_DIALECTS: readonly DialectId[] = ["postgres", "mysql", "or
 
 function isSyntaxErrorMessage(message: string): boolean {
   const normalized = message.toLowerCase();
-  return /ora-00933|sql command not properly ended|syntax error|you have an error in your sql syntax|incorrect syntax(?: near| at)?|unclosed quotation mark/.test(normalized);
+  // Oracle 23ai reports misplaced keywords as ORA-03048..ORA-03050 ("is not syntactically valid").
+  return /ora-00933|ora-00923|ora-0304[89]|ora-03050|sql command not properly ended|not syntactically valid|syntax error|you have an error in your sql syntax|incorrect syntax(?: near| at)?|unclosed quotation mark/.test(normalized);
 }
 
 /**
@@ -76,10 +77,14 @@ export function diagnosePolyglotSyntaxError(
     .map((source) => ({ source, sql: transpileWithPolyglot(sql, source, target) }))
     .filter((candidate): candidate is { source: DialectId; sql: string } => Boolean(candidate.sql?.trim()))
     .filter((candidate) => candidate.sql.trim() !== sql.trim());
-  const outputs = new Set(successful.map((candidate) => candidate.sql.trim()));
+  // Sources may differ only in the NULLS FIRST/LAST they add to keep their own
+  // null ordering (MySQL and SQL Server sort nulls first); that is not ambiguity.
+  const withoutNullOrdering = (text: string) => text.trim().replace(/\s+NULLS\s+(?:FIRST|LAST)\b/giu, "");
+  const outputs = new Set(successful.map((candidate) => withoutNullOrdering(candidate.sql)));
   if (successful.length === 0 || outputs.size !== 1) return [];
 
-  const candidate = successful[0]!;
+  // Prefer the conversion that adds no null-ordering clause the user did not write.
+  const candidate = successful.find((item) => item.sql.trim() === withoutNullOrdering(item.sql)) ?? successful[0]!;
   return [{
     message: `A sintaxe foi rejeitada pelo banco; possível conversão ${candidate.source} → ${target}.`,
     severity: "info",

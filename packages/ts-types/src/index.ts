@@ -380,11 +380,15 @@ export type McpToolRequest<K extends McpToolName = McpToolName> = {
 export interface McpSchemaSummaryColumn {
   readonly name: string;
   readonly dataType: string;
+  /** Catalog comment, when the database has one. */
+  readonly description?: string;
 }
 
 export interface McpSchemaSummaryRelation {
   readonly name: string;
   readonly kind: "table" | "view";
+  /** Catalog comment, when the database has one. */
+  readonly description?: string;
   readonly columns: readonly McpSchemaSummaryColumn[];
 }
 
@@ -558,6 +562,20 @@ export interface McpExecuteApproval {
   readonly connectionId: string;
   /** Set when the connection's approval mode ran the SQL without asking; the backend re-checks the mode. */
   readonly autoApproved?: boolean;
+}
+
+/** Backend grant for SQL the desktop runs in its own engine (S3 connections). */
+export interface McpLocalExecutionGrant {
+  readonly sql: string;
+  readonly limit: number;
+}
+
+/** Desktop-run result of a granted execution; the backend bounds it for MCP. */
+export interface McpLocalExecutionResult {
+  readonly id: string;
+  readonly listenerId: string;
+  readonly connectionId: string;
+  readonly result: QueryResult;
 }
 
 export interface McpHistoryResult {

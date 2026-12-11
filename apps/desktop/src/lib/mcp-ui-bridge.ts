@@ -7,7 +7,9 @@ import type {
   McpConnectionEnvironment,
   McpConnectionSummary,
   McpErrorCode,
+  McpLocalExecutionGrant,
   McpStatusResult,
+  QueryResult,
   McpToolResultByName,
   McpToolArgsByName,
 } from "@omni-sql/ts-types";
@@ -126,7 +128,10 @@ export interface McpUiBridgeHandlers {
   explainSql: (connectionId: string, sql: string) => Promise<McpToolResultByName["explainSql"]>;
   proposeEdit: (args: { sql: string; rationale: string; tabId: string; originalSql: string; expiresAt?: number }) => Promise<"approved" | "rejected" | "stale">;
   /** `connectionId` is preselected; `suggested` means the MCP client chose it rather than defaulting to the active one. */
-  approveExecution: (args: { sql: string; limit: number; connectionId: string; suggested: boolean; expiresAt: number }) => Promise<McpExecutionOutcome>;  onStatus: (status: McpStatusResult | null, error?: string) => void;
+  approveExecution: (args: { sql: string; limit: number; connectionId: string; suggested: boolean; expiresAt: number }) => Promise<McpExecutionOutcome>;
+  /** Runs backend-granted SQL for connections served by the desktop engine (S3). */
+  executeLocal?: (connectionId: string, sql: string, limit: number) => Promise<QueryResult>;
+  onStatus: (status: McpStatusResult | null, error?: string) => void;
 }
 
 export function makeListenerId(): string {
@@ -287,6 +292,17 @@ export class McpUiBridge {
         this.assertExecutable(current, chosen, request.args.sql);
         if (autoApproved && !mcpAutoApproves(chosen, request.args.sql)) throw new McpUiError("stale", "Connection approval mode changed before execution");
         if (request.expiresAt <= Date.now() + PROPOSAL_SAFETY_WINDOW_MS) throw new McpUiError("timeout", "SQL execution request expired");
+        if (chosen.dialect === "s3") {
+          if (!this.handlers.executeLocal) throw new McpUiError("unavailable", "S3 SQL execution is unavailable");
+          const approval = { id: request.id, listenerId: this.listenerId, connectionId: chosen.id, ...(autoApproved ? { autoApproved: true } : {}) };
+          // The backend re-checks permission before granting the SQL, then bounds the result.
+          const grant = await backend.call<McpLocalExecutionGrant>("mcp.ui.authorizeLocal", approval);
+          const result = await this.handlers.executeLocal(chosen.id, grant.sql, grant.limit);
+          return backend.call<McpToolResultByName["executeSql"]>("mcp.ui.completeLocal", {
+            id: request.id, listenerId: this.listenerId, connectionId: chosen.id,
+            result: { columns: result.columns, rows: result.rows, rowsMoreAvailable: result.rowsMoreAvailable, elapsedMs: result.elapsedMs },
+          });
+        }
         return backend.call<McpToolResultByName["executeSql"]>("mcp.ui.execute", {
           id: request.id,
           listenerId: this.listenerId,

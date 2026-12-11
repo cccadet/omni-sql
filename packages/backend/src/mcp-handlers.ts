@@ -3,6 +3,8 @@ import type {
   McpHttpStatus,
   McpHttpStartParams,
   McpExecuteApproval,
+  McpLocalExecutionGrant,
+  McpLocalExecutionResult,
   McpToolResultByName,
   QueryResult,
   McpHttpRequest,
@@ -40,7 +42,8 @@ import type {
 
 import type { Server } from "node:http";
 import { startMcpHttpServer, closeStreamableHttpServer, getHttpActiveRequestCount } from "@omni-sql/mcp-server";
-import { handlers, mcpAccessFor, mcpApprovalFor, runReadOnlyQuery } from "./handlers.ts";
+import { analyzeExecutionRisk, analyzeReadOnlySql } from "@omni-sql/autocomplete-engine";
+import { connectionDialectFor, handlers, mcpAccessFor, mcpApprovalFor, runReadOnlyQuery } from "./handlers.ts";
 
 const MCP_APPROVAL_REQUIRED_MESSAGE = "This connection requires desktop approval for MCP SQL execution";
 
@@ -70,6 +73,29 @@ export function boundMcpQueryResult(connectionId: string, result: QueryResult, l
     bytes += rowBytes;
   }
   return { ...output, rows };
+}
+
+/** Validates an execution approval and the connection's MCP permission and approval mode. */
+function authorizeExecution(value: McpExecuteApproval) {
+  const params = requireRecord(value, "execution approval");
+  requireExactKeys(params, ["id", "listenerId", "connectionId", "autoApproved"], "execution approval");
+  const id = requireText(params.id, "id", MCP_MAX_REQUEST_ID_BYTES);
+  const listenerId = requireText(params.listenerId, "listenerId", MCP_MAX_LISTENER_ID_BYTES);
+  const connectionId = requireText(params.connectionId, "connectionId", 256);
+  if (params.autoApproved !== undefined && typeof params.autoApproved !== "boolean") {
+    throw new McpBridgeError("invalid", "autoApproved must be boolean");
+  }
+  const autoApproved = params.autoApproved === true;
+  const { args, signal } = mcpBridge.approveExecution(id, listenerId);
+  // Desktop approval never widens the connection's MCP permission.
+  const access = mcpAccessFor(connectionId);
+  if (access === "off") throw new McpBridgeError("rejected", MCP_ACCESS_DISABLED_MESSAGE);
+  // Without a person in the loop, the saved approval mode must allow it:
+  // `autoRead` runs only in a read-only transaction, and `auto` never
+  // accepts destructive-SQL risk on the user's behalf.
+  const approval = autoApproved ? mcpApprovalFor(connectionId) : null;
+  if (approval === "ask") throw new McpBridgeError("rejected", MCP_APPROVAL_REQUIRED_MESSAGE);
+  return { connectionId, args, signal, access, approval, autoApproved };
 }
 
 export const mcpBridge = new McpBridge({ connectionAccess: mcpAccessFor });
@@ -220,30 +246,45 @@ export const mcpHandlers: McpUiRouter = {
     return mcpBridge.release(requireText(params.listenerId, "listenerId", MCP_MAX_LISTENER_ID_BYTES));
   },
   async "mcp.ui.execute"(value: McpExecuteApproval) {
-    const params = requireRecord(value, "execution approval");
-    requireExactKeys(params, ["id", "listenerId", "connectionId", "autoApproved"], "execution approval");
-    const id = requireText(params.id, "id", MCP_MAX_REQUEST_ID_BYTES);
-    const listenerId = requireText(params.listenerId, "listenerId", MCP_MAX_LISTENER_ID_BYTES);
-    const connectionId = requireText(params.connectionId, "connectionId", 256);
-    if (params.autoApproved !== undefined && typeof params.autoApproved !== "boolean") {
-      throw new McpBridgeError("invalid", "autoApproved must be boolean");
-    }
-    const autoApproved = params.autoApproved === true;
-    const { args, signal } = mcpBridge.approveExecution(id, listenerId);
+    const { connectionId, args, signal, access, approval, autoApproved } = authorizeExecution(value);
+    if (connectionDialectFor(connectionId) === "s3") throw new McpBridgeError("invalid", "S3 SQL runs in the desktop engine");
     const limit = args.limit ?? MCP_DEFAULT_QUERY_LIMIT;
-    // Desktop approval never widens the connection's MCP permission.
-    const access = mcpAccessFor(connectionId);
-    if (access === "off") throw new McpBridgeError("rejected", MCP_ACCESS_DISABLED_MESSAGE);
-    // Without a person in the loop, the saved approval mode must allow it:
-    // `autoRead` runs only in a read-only transaction, and `auto` never
-    // accepts destructive-SQL risk on the user's behalf.
-    const approval = autoApproved ? mcpApprovalFor(connectionId) : null;
-    if (approval === "ask") throw new McpBridgeError("rejected", MCP_APPROVAL_REQUIRED_MESSAGE);
     const result = access === "read" || approval === "autoRead"
       ? await runReadOnlyQuery(connectionId, args.sql, limit, signal)
       : await handlers["query.run"]({ connectionId, sql: args.sql, limit, executionRiskAccepted: !autoApproved }, signal);
     return boundMcpQueryResult(connectionId, result, limit);
   },
+  /**
+   * Same checks as `mcp.ui.execute` for an S3 connection, whose SQL runs in the
+   * desktop's DuckDB engine: the desktop gets the SQL only after this grant.
+   */
+  async "mcp.ui.authorizeLocal"(value: McpExecuteApproval): Promise<McpLocalExecutionGrant> {
+    const { connectionId, args, access, approval, autoApproved } = authorizeExecution(value);
+    if (connectionDialectFor(connectionId) !== "s3") throw new McpBridgeError("invalid", "Only S3 connections run SQL in the desktop engine");
+    if (access === "read" || approval === "autoRead") {
+      const analysis = analyzeReadOnlySql(args.sql, "s3");
+      if (!analysis.readOnly) throw new McpBridgeError("rejected", `This connection allows read-only MCP access. ${analysis.reason}`);
+    }
+    if (autoApproved && analyzeExecutionRisk(args.sql, "s3").level !== "none") throw new McpBridgeError("rejected", MCP_APPROVAL_REQUIRED_MESSAGE);
+    return { sql: args.sql, limit: args.limit ?? MCP_DEFAULT_QUERY_LIMIT };
+  },
+
+  async "mcp.ui.completeLocal"(value: McpLocalExecutionResult): Promise<McpToolResultByName["executeSql"]> {
+    const params = requireRecord(value, "local execution result");
+    requireExactKeys(params, ["id", "listenerId", "connectionId", "result"], "local execution result");
+    const id = requireText(params.id, "id", MCP_MAX_REQUEST_ID_BYTES);
+    const listenerId = requireText(params.listenerId, "listenerId", MCP_MAX_LISTENER_ID_BYTES);
+    const connectionId = requireText(params.connectionId, "connectionId", 256);
+    const args = mcpBridge.executingArgs(id, listenerId);
+    if (mcpAccessFor(connectionId) === "off") throw new McpBridgeError("rejected", MCP_ACCESS_DISABLED_MESSAGE);
+    const result = requireRecord(params.result, "result");
+    if (!Array.isArray(result.columns) || !Array.isArray(result.rows) || !result.rows.every(Array.isArray) ||
+      typeof result.rowsMoreAvailable !== "boolean" || typeof result.elapsedMs !== "number" || !(result.elapsedMs >= 0)) {
+      throw new McpBridgeError("invalid", "local execution result is invalid");
+    }
+    return boundMcpQueryResult(connectionId, result as unknown as QueryResult, args.limit ?? MCP_DEFAULT_QUERY_LIMIT);
+  },
+
   async "mcp.ui.next"(params?: McpUiNextParams, context?: McpUiRequestContext): Promise<McpUiNextResult> {
     return mcpBridge.next(validateNextParams(params), context?.signal);
   },

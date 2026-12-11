@@ -1270,43 +1270,67 @@ fn mcp_server_entry_path<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<PathBu
     Ok(path)
 }
 
-fn selected_file_path<R: tauri::Runtime>(
-    app: &tauri::AppHandle<R>,
-    suggested_path: &str,
-    save: bool,
-) -> Result<PathBuf, String> {
-    // The webview path is only a hint. The capability used for I/O is always
-    // the path returned by the native picker, so invoke callers cannot turn
-    // these commands into arbitrary filesystem primitives.
-    let hint = PathBuf::from(suggested_path);
-    let mut dialog = app.dialog().file().add_filter("SQL files", &["sql"]);
-    if let Some(parent) = hint.parent().filter(|path| path.exists()) {
-        dialog = dialog.set_directory(parent);
-    }
-    if let Some(name) = hint.file_name().and_then(|name| name.to_str()) {
-        dialog = dialog.set_file_name(name);
-    }
+/// SQL files the user picked in a native dialog this session. Only these can
+/// be written again without a dialog, so the webview cannot turn the file
+/// commands into arbitrary filesystem writes.
+#[derive(Default)]
+struct GrantedSqlPaths(Mutex<std::collections::HashSet<PathBuf>>);
 
-    let selected = if save {
-        dialog.blocking_save_file()
-    } else {
-        dialog.blocking_pick_file()
-    }
-    .ok_or_else(|| "file selection cancelled".to_string())?;
-
-    selected
-        .try_into()
-        .map_err(|err| format!("selected file is unavailable: {err}"))
-}
-
-#[tauri::command]
-fn write_text_file<R: tauri::Runtime>(
-    app: tauri::AppHandle<R>,
+#[derive(Serialize)]
+struct OpenedSqlFile {
     path: String,
     contents: String,
-) -> Result<(), String> {
-    let selected_path = selected_file_path(&app, &path, true)?;
-    std::fs::write(selected_path, contents).map_err(|e| e.to_string())
+}
+
+fn sql_file_dialog<R: tauri::Runtime>(app: &tauri::AppHandle<R>, hint: Option<&str>) -> tauri_plugin_dialog::FileDialogBuilder<R> {
+    let mut dialog = app.dialog().file().add_filter("SQL files", &["sql"]);
+    if let Some(hint) = hint.map(PathBuf::from) {
+        if let Some(parent) = hint.parent().filter(|path| !path.as_os_str().is_empty() && path.exists()) {
+            dialog = dialog.set_directory(parent);
+        }
+        if let Some(name) = hint.file_name().and_then(|name| name.to_str()) {
+            dialog = dialog.set_file_name(name);
+        }
+    }
+    dialog
+}
+
+fn grant_sql_path(granted: &GrantedSqlPaths, path: &std::path::Path) -> Result<(), String> {
+    granted.0.lock().map_err(|_| "file grant lock is poisoned".to_string())?.insert(path.to_path_buf());
+    Ok(())
+}
+
+/// Picks and reads a SQL file in one native dialog; `None` when cancelled.
+#[tauri::command]
+fn open_sql_file<R: tauri::Runtime>(app: tauri::AppHandle<R>, granted: tauri::State<'_, GrantedSqlPaths>) -> Result<Option<OpenedSqlFile>, String> {
+    let Some(selected) = sql_file_dialog(&app, None).blocking_pick_file() else { return Ok(None) };
+    let path: PathBuf = selected.try_into().map_err(|err| format!("selected file is unavailable: {err}"))?;
+    let contents = fs::read_to_string(&path).map_err(|e| e.to_string())?;
+    grant_sql_path(&granted, &path)?;
+    Ok(Some(OpenedSqlFile { path: path.to_string_lossy().into_owned(), contents }))
+}
+
+/// Saves SQL to `path` when the user already picked it this session, otherwise
+/// asks once with `path` as the suggestion. Returns the path written, `None` when cancelled.
+#[tauri::command]
+fn save_sql_file<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    granted: tauri::State<'_, GrantedSqlPaths>,
+    path: String,
+    contents: String,
+    save_as: bool,
+) -> Result<Option<String>, String> {
+    let hinted = PathBuf::from(&path);
+    let known = !save_as && granted.0.lock().map_err(|_| "file grant lock is poisoned".to_string())?.contains(&hinted);
+    let target = if known {
+        hinted
+    } else {
+        let Some(selected) = sql_file_dialog(&app, Some(&path)).blocking_save_file() else { return Ok(None) };
+        selected.try_into().map_err(|err| format!("selected file is unavailable: {err}"))?
+    };
+    fs::write(&target, contents).map_err(|e| e.to_string())?;
+    grant_sql_path(&granted, &target)?;
+    Ok(Some(target.to_string_lossy().into_owned()))
 }
 
 /// Writes `contents` to a path chosen in the native save dialog; `None` when cancelled.
@@ -1377,12 +1401,6 @@ fn reveal_csv_file<R: tauri::Runtime>(app: tauri::AppHandle<R>, path: String) ->
     app.opener()
         .reveal_item_in_dir(path)
         .map_err(|error| error.to_string())
-}
-
-#[tauri::command]
-fn read_text_file<R: tauri::Runtime>(app: tauri::AppHandle<R>, path: String) -> Result<String, String> {
-    let selected_path = selected_file_path(&app, &path, false)?;
-    std::fs::read_to_string(selected_path).map_err(|e| e.to_string())
 }
 
 #[cfg(debug_assertions)]
@@ -1800,6 +1818,15 @@ async fn analysis_query_s3(
 }
 
 #[tauri::command]
+async fn analysis_s3_table_info(
+    app: AppHandle,
+    request: data_engine::S3TableInfoRequest,
+) -> Result<data_engine::S3TableInfo, String> {
+    tauri::async_runtime::spawn_blocking(move || app.state::<data_engine::DataEngine>().s3_table_info(request))
+        .await.map_err(|error| format!("S3 table info task failed: {error}"))?
+}
+
+#[tauri::command]
 async fn analysis_list_s3(request: data_engine::S3ListRequest) -> Result<data_engine::S3Listing, String> {
     tauri::async_runtime::spawn_blocking(move || data_engine::list_s3_objects(request))
         .await.map_err(|error| format!("S3 listing task failed: {error}"))?
@@ -1892,12 +1919,12 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            write_text_file,
+            save_sql_file,
             write_csv_file,
             write_connections_file,
             open_csv_file,
             reveal_csv_file,
-            read_text_file,
+            open_sql_file,
             get_sidecar_status,
             get_sidecar_diagnostics,
             get_managed_processes,
@@ -1930,6 +1957,7 @@ pub fn run() {
             analysis_memory_limit,
             analysis_set_memory_limit,
             analysis_query_s3,
+            analysis_s3_table_info,
             analysis_list_s3,
             analysis_list_ducklake,
             analysis_query_s3_catalog,
@@ -1941,6 +1969,7 @@ pub fn run() {
             token: Mutex::new(None),
             ready: Condvar::new(),
         })
+        .manage(GrantedSqlPaths::default())
         .manage(McpDescriptorPath(Mutex::new(None)))
         .manage(BackendChild(Mutex::new(None)))
         .manage(SidecarChild(Mutex::new(None)))

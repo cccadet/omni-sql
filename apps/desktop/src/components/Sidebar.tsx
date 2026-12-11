@@ -66,6 +66,12 @@ export interface SidebarProps {
   onInsert?: (text: string) => void;
   onAddConnection?: () => void;
   onDeleteLocalDataset?: (relationName: string) => void;
+  onRenameLocalDataset?: (relationName: string) => void;
+  /** Opens the dump export for a table (or a whole schema when table is undefined). */
+  onExportDump?: (schema: string, table: string | undefined, schemaTables: string[]) => void;
+  onShowS3TableInfo?: (schema: string, table: string) => void;
+  /** Inserts a local dataset reference, qualified for the active connection. */
+  onInsertLocalDataset?: (relationName: string) => void;
   onImportDatabaseTable?: () => void;
   /** Drops cached rows of linked tables; shown when any table is linked. */
   onRefreshLinkedData?: () => void;
@@ -200,6 +206,10 @@ export function Sidebar({
   onInsert,
   onAddConnection,
   onDeleteLocalDataset,
+  onRenameLocalDataset,
+  onInsertLocalDataset,
+  onExportDump,
+  onShowS3TableInfo,
   onImportDatabaseTable,
   onRefreshLinkedData,
   onEditConnection,
@@ -471,6 +481,7 @@ export function Sidebar({
   const qualified = (schema: string, name: string) => connection?.dialect === "s3" || connection?.dialect === "duckdb" || (connection?.dialect === "mongodb" && mongoSqlMode)
     ? `"${schema.replaceAll('"', '""')}"."${name.replaceAll('"', '""')}"`
     : `${schema}.${name}`;
+  const schemaTableNames = (schema: string) => relations.filter((relation) => relation.schema === schema && relation.kind === "table").map((relation) => relation.name);
   const insertQualified = (schema: string, name: string) => onInsert?.(qualified(schema, name));
   const openTable = (schema: string, name: string) => onOpenInNewTab?.(name, connection?.dialect === "mongodb" && !mongoSqlMode
     ? JSON.stringify({ database: schema, collection: name, operation: "find", filter: {} }, null, 2)
@@ -497,13 +508,16 @@ export function Sidebar({
             openMenu(e, connection?.dialect === "s3" || connection?.dialect === "mongodb" ? [
               { label: tr("openSelectTab"), action: () => openTable(g.name, t.name) },
               { label: tr("insertInEditor"), action: () => insertQualified(g.name, t.name) },
+              ...(connection?.dialect === "s3" && g.name !== "local" ? [{ label: tr("s3TableInfo"), action: () => onShowS3TableInfo?.(g.name, t.name) }] : []),
             ] : connection?.dialect === "duckdb" ? [
               { label: tr("insertInEditor"), action: () => insertQualified(g.name, t.name) },
+              { label: tr("analysisRenameDataset"), action: () => onRenameLocalDataset?.(t.name) },
               { label: tr("analysisDeleteDataset"), action: () => onDeleteLocalDataset?.(t.name) },
             ] : [
               { label: tr("insertInEditor"), action: () => insertQualified(g.name, t.name) },
               { label: tr("viewStructure"), action: () => setStructureTable({ schema: g.name, table: t.name }) },
               { label: tr("generateDdl"), action: () => void openDefinition("table", g.name, t.name) },
+              { label: tr("exportDump"), action: () => onExportDump?.(g.name, t.name, schemaTableNames(g.name)) },
             ])
           }
         >
@@ -757,6 +771,7 @@ export function Sidebar({
           forceExpanded={isSearching || undefined}
           onContextMenu={connection?.dialect === "s3" || connection?.dialect === "mongodb" ? undefined : (event) => openMenu(event, [
             { label: tr("createTable"), action: () => setCreateTableSchema(g.name) },
+            ...(connection?.dialect === "duckdb" ? [] : [{ label: tr("exportDump"), action: () => onExportDump?.(g.name, undefined, schemaTableNames(g.name)) }]),
           ])}
         >
           {() => renderCapped(`${g.name}\u0000tables`, g.tables, (t) => renderTableItem(g, t))}
@@ -930,6 +945,7 @@ export function Sidebar({
               forceExpanded={isSearching || undefined}
               onContextMenu={connection?.dialect === "s3" || connection?.dialect === "mongodb" ? undefined : (event) => openMenu(event, [
                 { label: tr("createTable"), action: () => setCreateTableSchema(g.name) },
+                ...(connection?.dialect === "duckdb" ? [] : [{ label: tr("exportDump"), action: () => onExportDump?.(g.name, undefined, schemaTableNames(g.name)) }]),
               ])}
             >
               {() => renderSchemaContent(g)}
@@ -964,7 +980,12 @@ export function Sidebar({
           {localDatasetsLoading && <Spinner size="tiny" label={tr("loading")} />}
           {localDatasetsError && <div className="omni-local-datasets-message" role="status">{tr("localDatasetsUnavailable")}</div>}
           {!localDatasetsLoading && !localDatasetsError && localDatasets.length === 0 && <div className="omni-local-datasets-message">{tr("localDatasetsEmpty")}</div>}
-          {!localDatasetsLoading && localDatasets.map((dataset) => <Button key={`${dataset.workspaceId}:${dataset.id}`} appearance="transparent" className="omni-local-dataset" icon={<TableRegular fontSize={14} />} title={`${dataset.name} · ${dataset.rowCount.toLocaleString()} ${tr("rows")}`} onClick={() => onOpenLocalDataset?.(dataset)}>
+          {!localDatasetsLoading && localDatasets.map((dataset) => <Button key={`${dataset.workspaceId}:${dataset.id}`} appearance="transparent" className="omni-local-dataset" icon={<TableRegular fontSize={14} />} title={`${dataset.name} · ${dataset.rowCount.toLocaleString()} ${tr("rows")}`} onClick={() => onOpenLocalDataset?.(dataset)}
+            onContextMenu={(e) => openMenu(e, [
+              { label: tr("insertInEditor"), action: () => onInsertLocalDataset?.(dataset.relationName) },
+              { label: tr("analysisRenameDataset"), action: () => onRenameLocalDataset?.(dataset.relationName) },
+              { label: tr("analysisDeleteDataset"), action: () => onDeleteLocalDataset?.(dataset.relationName) },
+            ])}>
             <span>{dataset.name}</span>
           </Button>)}
           {onRefreshLocalDatasets && <Button appearance="transparent" size="small" onClick={onRefreshLocalDatasets} disabled={localDatasetsLoading}>{tr("refresh")}</Button>}

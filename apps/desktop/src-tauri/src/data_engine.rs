@@ -1,6 +1,8 @@
 use duckdb::{appender_params_from_iter, types::Value, Connection, InterruptHandle};
 
 mod linked;
+mod s3_info;
+pub use s3_info::{S3TableInfo, S3TableInfoRequest};
 pub use linked::LinkedFetch;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;

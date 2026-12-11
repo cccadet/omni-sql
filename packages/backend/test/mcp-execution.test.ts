@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -33,6 +33,7 @@ class TestAdapter extends InMemoryAdapter {
     executions++;
     if (sql === "WAIT") return new Promise((_resolve, reject) => { cancelSlow = () => reject(new Error("query cancelled")); });
     if (/^\s*DELETE\b/i.test(sql)) return { columns: [], rows: [], rowsAffected: 2, rowsMoreAvailable: false, elapsedMs: 0 };
+    if (/^SELECT \* FROM "?public"?\."?users"?$/.test(sql)) return super.runQuery("SELECT * FROM users", limit);
     return super.runQuery(sql, limit);
   }
   async runReadOnlyQuery(sql: string, limit: number): Promise<QueryResult> {
@@ -40,6 +41,7 @@ class TestAdapter extends InMemoryAdapter {
     return this.runQuery(sql, limit);
   }
   async cancelRunning(): Promise<void> { cancelSlow?.(); cancelSlow = undefined; }
+  async getTableDefinition(schema: string, table: string): Promise<string> { return `CREATE TABLE "${schema}"."${table}" (id INTEGER, name TEXT, email TEXT);`; }
 }
 registerAdapter("jdbc-generic", (config) => new TestAdapter(config));
 
@@ -349,4 +351,54 @@ test("auto-approved MCP execution follows the connection's saved approval mode",
   assert.equal(executions, runs + 1, "destructive SQL is never accepted without a person");
 
   await assert.rejects(rpc("mcp.ui.execute", { id: "x", listenerId: "execution-ui", connectionId: "approval-full", autoApproved: "yes" }), /autoApproved must be boolean/);
+});
+
+test("S3 SQL runs in the desktop engine only after the backend grants it, and the result is bounded", async () => {
+  await rpc("connection.add", { config: { id: "lake", label: "Lake", dialect: "s3", endpoint: "s3://lake", user: "", options: { mcpAccess: "read" } } });
+  const initial = executions;
+
+  // The backend never runs S3 SQL itself.
+  const viaBackend = await requestExecution("SELECT 1");
+  await assert.rejects(rpc("mcp.ui.execute", { id: viaBackend.request.id, listenerId: "execution-ui", connectionId: "lake" }), /desktop engine/);
+  await rpc("mcp.ui.respond", { id: viaBackend.request.id, listenerId: "execution-ui", ok: false, error: { code: "rejected", message: "refused" } });
+  await viaBackend.result;
+
+  // Read-only access refuses a write before the desktop sees the SQL.
+  const write = await requestExecution("DELETE FROM \"lake\".orders");
+  await assert.rejects(rpc("mcp.ui.authorizeLocal", { id: write.request.id, listenerId: "execution-ui", connectionId: "lake" }), /read-only/);
+  await rpc("mcp.ui.respond", { id: write.request.id, listenerId: "execution-ui", ok: false, error: { code: "rejected", message: "refused" } });
+  await write.result;
+
+  const { request, result } = await requestExecution("SELECT id FROM \"lake\".orders", 2);
+  // Only S3 connections run locally.
+  await assert.rejects(rpc("mcp.ui.authorizeLocal", { id: request.id, listenerId: "execution-ui", connectionId: "memory" }), /Only S3/);
+  await rpc("mcp.ui.respond", { id: request.id, listenerId: "execution-ui", ok: false, error: { code: "rejected", message: "refused" } });
+  assert.equal((await result).isError, true);
+  assert.equal(executions, initial);
+});
+
+test("a granted S3 execution returns the desktop rows within the requested limit", async () => {
+  const { request, result } = await requestExecution("SELECT id FROM \"lake\".orders", 2);
+  const grant = await rpc<{ sql: string; limit: number }>("mcp.ui.authorizeLocal", { id: request.id, listenerId: "execution-ui", connectionId: "lake" });
+  assert.deepEqual(grant, { sql: "SELECT id FROM \"lake\".orders", limit: 2 });
+  const local = { columns: [{ name: "id", dataType: "INTEGER", nullable: false }], rows: [[1], [2], [3]], rowsMoreAvailable: false, elapsedMs: 4 };
+  await assert.rejects(rpc("mcp.ui.completeLocal", { id: request.id, listenerId: "execution-ui", connectionId: "lake", result: { ...local, rows: "1,2,3" } }), /invalid/);
+  const bounded = await rpc<McpToolResultByName["executeSql"]>("mcp.ui.completeLocal", { id: request.id, listenerId: "execution-ui", connectionId: "lake", result: local });
+  assert.deepEqual(bounded.rows, [[1], [2]]);
+  assert.equal(bounded.truncated, true);
+  await rpc("mcp.ui.respond", { id: request.id, listenerId: "execution-ui", ok: true, result: bounded });
+  assert.deepEqual((await result).structuredContent, bounded);
+});
+
+test("SQL dump writes the structure and rows of a relational connection, but not of S3", async () => {
+  const path = join(directory, "users.sql");
+  const result = await rpc<{ path: string; tables: number; rows: number; truncatedTables: string[] }>("export.dump", {
+    connectionId: "memory", schema: "public", tables: ["users"], includeStructure: true, includeData: true, rowLimit: 1, path,
+  });
+  assert.deepEqual(result, { path, tables: 1, rows: 1, truncatedTables: ["users"] });
+  const dump = await readFile(path, "utf8");
+  assert.match(dump, /CREATE TABLE "public"\."users"/);
+  assert.match(dump, /INSERT INTO "public"\."users" \("id", "name", "email"\) VALUES\s+\(1, 'Ada', 'ada@local'\);/);
+  assert.doesNotMatch(dump, /Linus/);
+  await assert.rejects(rpc("export.dump", { connectionId: "lake", schema: "lake", tables: ["orders"], includeStructure: true, includeData: false, path }), /relational/);
 });

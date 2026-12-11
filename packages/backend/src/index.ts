@@ -222,6 +222,8 @@ async function dispatch(method: string, params: unknown, context?: { readonly si
       return handlers["connection.status"](params as never);
     case "query.run":
       return handlers["query.run"](params as never, context?.signal);
+    case "export.dump":
+      return handlers["export.dump"](params as never, context?.signal);
     case "query.cancel":
       return handlers["query.cancel"](params as never);
     case "query.mongoConvert":
@@ -267,6 +269,8 @@ async function dispatch(method: string, params: unknown, context?: { readonly si
     case "mcp.ui.respond":
       return mcpHandlers["mcp.ui.respond"](params as never);
     case "mcp.ui.execute": return mcpHandlers["mcp.ui.execute"](params as never);
+    case "mcp.ui.authorizeLocal": return mcpHandlers["mcp.ui.authorizeLocal"](params as never);
+    case "mcp.ui.completeLocal": return mcpHandlers["mcp.ui.completeLocal"](params as never);
     case "mcp.ui.release": return mcpHandlers["mcp.ui.release"](params as never);
     case "mcp.http.start": return mcpHandlers["mcp.http.start"](params as never);
     case "mcp.http.stop": return mcpHandlers["mcp.http.stop"]();

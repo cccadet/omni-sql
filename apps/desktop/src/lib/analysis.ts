@@ -39,7 +39,7 @@ export interface DatasetRef {
 export interface LinkedFetch {
   readonly relationName: string;
   readonly rows: number;
-  readonly strategy: "keys" | "filtered" | "full";
+  readonly strategy: "keys" | "join" | "limited" | "filtered" | "full";
   readonly keys?: number;
   readonly fetchedColumns: number;
   readonly totalColumns: number;
@@ -195,10 +195,11 @@ export async function importQuerySource(input: {
 }
 
 export async function runAnalysis(workspaceId: string, sql: string, limit = 1_000, operationId = `query-${crypto.randomUUID()}`): Promise<QueryResult> {
+  const started = performance.now();
   const result = await invoke<Omit<QueryResult, "elapsedMs">>("analysis_query", {
     request: { operationId, workspaceId, sql, limit },
   });
-  return { ...result, elapsedMs: 0 };
+  return { ...result, elapsedMs: performance.now() - started };
 }
 
 export async function startStableAnalysis(workspaceId: string, sql: string, operationId = `query-start-${crypto.randomUUID()}`): Promise<AnalysisResultHandle> {
@@ -327,10 +328,40 @@ export async function runAnalysisS3(input: {
   limit?: number;
   operationId?: string;
 }): Promise<QueryResult> {
+  const started = performance.now();
   const result = await invoke<Omit<QueryResult, "elapsedMs">>("analysis_query_s3", {
     request: { ...input, limit: input.limit ?? 1_000, operationId: input.operationId ?? `s3-query-${crypto.randomUUID()}` },
   });
-  return { ...result, elapsedMs: 0 };
+  return { ...result, elapsedMs: performance.now() - started };
+}
+
+export interface S3TableInfo {
+  readonly location: string;
+  readonly columns: readonly { name: string; dataType: string }[];
+  readonly partitionColumns: readonly string[];
+  readonly fileCount?: number;
+  readonly totalBytes?: number;
+  readonly rowCount?: number;
+  readonly version?: string;
+  readonly snapshotCount?: number;
+  readonly lastModified?: string;
+  readonly formatVersion?: string;
+  /** Metrics the table could not provide, with the reason. */
+  readonly notes: readonly string[];
+}
+
+export async function getS3TableInfo(input: {
+  uri: string;
+  format: "csv" | "parquet" | "delta" | "iceberg" | "ducklake";
+  tableSchema?: string;
+  tableName?: string;
+  catalog?: DuckLakeCatalog;
+  region: string;
+  endpoint?: string;
+  accessKeyId?: string;
+  secretAccessKey?: string;
+}): Promise<S3TableInfo> {
+  return invoke<S3TableInfo>("analysis_s3_table_info", { request: { ...input, operationId: `s3-info-${crypto.randomUUID()}` } });
 }
 
 /** Objects relevant to table discovery; `truncated` means a listing bound was reached and some tables may be missing. */
@@ -357,10 +388,11 @@ export async function runS3CatalogQuery(input: {
   /** Ignore cached rows of linked tables. */
   refreshLinked?: boolean;
 }): Promise<QueryResult & { linkedFetches?: readonly LinkedFetch[] }> {
+  const started = performance.now();
   const result = await invoke<Omit<QueryResult, "elapsedMs"> & { linkedFetches?: readonly LinkedFetch[] }>("analysis_query_s3_catalog", {
     request: { ...input, operationId: input.operationId ?? `s3-catalog-${crypto.randomUUID()}` },
   });
-  return { ...result, elapsedMs: 0 };
+  return { ...result, elapsedMs: performance.now() - started };
 }
 
 export async function importS3CatalogQuery(input: Parameters<typeof runS3CatalogQuery>[0] & {

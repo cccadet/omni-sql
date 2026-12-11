@@ -11,6 +11,7 @@ import { MysqlAdapter } from "@omni-sql/adapters-mysql";
 import { MssqlAdapter } from "@omni-sql/adapters-mssql";
 import { JdbcAdapter } from "@omni-sql/adapters-jdbc";
 import { mongoSqlToNative } from "./mongo-sql.ts";
+import { validateDumpParams, writeDump, type DumpParams, type DumpResult } from "./dump.ts";
 import { mongoSqlSourcePlan } from "./mongo-sql-source.ts";
 import { MongoAdapter } from "./mongo-adapter.ts";
 import { OdbcAdapter } from "@omni-sql/adapters-odbc";
@@ -373,6 +374,11 @@ function requireSession(id: string): Session {
  */
 export function mcpAccessFor(connectionId: string): McpAccess {
   return connectionMcpAccess(sessions.get(connectionId)?.config ?? cache.getConnection(connectionId));
+}
+
+/** Dialect of a saved connection, or null when it is unknown. */
+export function connectionDialectFor(connectionId: string): string | null {
+  return (sessions.get(connectionId)?.config ?? cache.getConnection(connectionId))?.dialect ?? null;
 }
 
 /** Effective MCP approval mode of a saved connection; unknown connections always ask. */
@@ -1303,6 +1309,25 @@ export const handlers: BackendRpcRouter = {
     await s.adapter.connect();
     const indexes = await s.adapter.listIndexes(schema, table);
     return { indexes };
+  },
+
+  async "export.dump"(params: DumpParams, signal?: AbortSignal): Promise<DumpResult> {
+    validateDumpParams(params);
+    await connectionsRestored;
+    // S3 and other non-relational connections have no SQL session to read from.
+    const saved = connectionDialectFor(params.connectionId);
+    if (saved === "mongodb" || saved === "s3" || saved === "duckdb") throw new RpcValidationError("SQL dumps are available for relational connections");
+    const s = requireSession(params.connectionId);
+    const dialect = s.config.dialect;
+    const adapter = s.adapter;
+    const stream = adapter.streamQuery?.bind(adapter);
+    if (!stream) throw new RpcValidationError("this connection cannot stream table rows");
+    const abort = signal ?? new AbortController().signal;
+    return withCancellableSession(s, signal, () => writeDump({
+      dialect,
+      tableDefinition: async (schema, table) => (await handlers["metadata.getDefinition"]({ connectionId: params.connectionId, kind: "table", schema, name: table })).sql,
+      rows: (sql, rowSignal) => stream(sql, { batchSize: 1_000, signal: rowSignal }),
+    }, params, abort));
   },
 
   async "metadata.getDefinition"({

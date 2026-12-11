@@ -2,7 +2,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { backend } from "./backend";
 import type { SqlExecutionError } from "@omni-sql/ts-types";
-import { McpUiBridge, McpUiError, makeListenerId, type McpExecutionOutcome, type McpUiConnection, type McpUiState } from "./mcp-ui-bridge";
+import { McpUiBridge, McpUiError, makeListenerId, type McpExecutionOutcome, type McpUiBridgeHandlers, type McpUiConnection, type McpUiState } from "./mcp-ui-bridge";
 
 type ApproveExecution = (args: { sql: string; limit: number; connectionId: string; suggested: boolean; expiresAt: number }) => Promise<McpExecutionOutcome>;
 
@@ -13,7 +13,7 @@ function withConnections(state: Omit<McpUiState, "connections"> & { connections?
   return { ...state, connections: state.connections ?? (state.activeConnection ? [state.activeConnection] : []) };
 }
 
-function setup(state: McpUiState, approveExecution: ApproveExecution = vi.fn(approveAsSuggested)) {
+function setup(state: McpUiState, approveExecution: ApproveExecution = vi.fn(approveAsSuggested), extra: Partial<McpUiBridgeHandlers> = {}) {
   return new McpUiBridge({
     readState: () => state,
     getSchemaSummary: vi.fn(async (connectionId) => ({ connectionId, schemas: [] })),
@@ -25,6 +25,7 @@ function setup(state: McpUiState, approveExecution: ApproveExecution = vi.fn(app
     proposeEdit: vi.fn(async () => "approved" as const),
     approveExecution,
     onStatus: vi.fn(),
+    ...extra,
   }, "test-listener");
 }
 
@@ -185,6 +186,22 @@ describe("MCP connection choice", () => {
 
       await bridge.handleRequest(request("default", "executeSql", { sql: "SELECT 2" }));
       expect(approval).toHaveBeenLastCalledWith(expect.objectContaining({ connectionId: "prod", suggested: false }));
+    } finally { rpc.mockRestore(); }
+  });
+
+  it("runs S3 SQL in the desktop engine with the SQL and limit the backend grants", async () => {
+    const lake: McpUiConnection = { id: "lake", label: "Lake", dialect: "s3", mcpAccess: "read" };
+    const state = withConnections({ activeTab: null, activeConnection: lake, connections: [lake], editor: null });
+    const executeLocal = vi.fn(async () => ({ columns: [{ name: "id", dataType: "INTEGER", nullable: false }], rows: [[1]], rowsMoreAvailable: false, elapsedMs: 3 }));
+    const bridge = setup(state, undefined, { executeLocal });
+    const rpc = vi.spyOn(backend, "call").mockImplementation(async (method) =>
+      method === "mcp.ui.authorizeLocal" ? { sql: "SELECT id FROM lake.orders", limit: 5 } : { rows: [[1]], truncated: false });
+    try {
+      await expect(bridge.handleRequest(request("s3", "executeSql", { sql: "SELECT id FROM lake.orders" }))).resolves.toEqual({ rows: [[1]], truncated: false });
+      expect(rpc).toHaveBeenCalledWith("mcp.ui.authorizeLocal", { id: "s3", listenerId: "test-listener", connectionId: "lake" });
+      expect(executeLocal).toHaveBeenCalledWith("lake", "SELECT id FROM lake.orders", 5);
+      expect(rpc).toHaveBeenLastCalledWith("mcp.ui.completeLocal", expect.objectContaining({ connectionId: "lake", result: expect.objectContaining({ rows: [[1]], elapsedMs: 3 }) }));
+      expect(rpc).not.toHaveBeenCalledWith("mcp.ui.execute", expect.anything());
     } finally { rpc.mockRestore(); }
   });
 

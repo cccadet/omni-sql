@@ -534,6 +534,8 @@ select option {
 .omni-status-memory { display: flex; align-items: center; gap: 4px; padding: 1px 6px; border: 0; border-radius: 4px; background: transparent; color: inherit; font: inherit; cursor: pointer; }
 .omni-status-memory:hover:not(:disabled) { background: var(--colorNeutralBackground1Hover); }
 .omni-status-memory:focus-visible { outline: 1px solid var(--colorStrokeFocus2); }
+.omni-status-bar > .omni-status-comment { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: center; }
+.omni-status-comment strong { color: var(--colorNeutralForeground1); font-weight: 600; }
 .omni-status-mcp { border: 0; border-left: 1px solid var(--colorNeutralStroke2); border-radius: 0; padding: 2px 5px 2px 10px; }
 
 /* Logo */
