@@ -79,7 +79,7 @@ describe("Sidebar", () => {
   it("offers connection setup and names the object search in the empty state", () => {
     const onAddConnection = vi.fn();
     renderSidebar({ connections: [], connection: null, connectionId: null, relations: [], functions: [], onAddConnection });
-    expect(screen.getByText("Connect a database or choose Demo in the connection form to explore without a server.")).toBeTruthy();
+    expect(screen.getByText("Connect a database to start exploring.")).toBeTruthy();
     fireEvent.click(screen.getAllByRole("button", { name: "New connection" }).at(-1)!);
     expect(onAddConnection).toHaveBeenCalledOnce();
     expect(screen.getByRole("textbox", { name: "Search tables, columns…" })).toBeTruthy();

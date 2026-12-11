@@ -136,7 +136,7 @@ test("runs bounded analysis and clears its workspace", async () => {
   vi.mocked(invoke)
     .mockResolvedValueOnce({ columns: [], rows: [], rowsMoreAvailable: false })
     .mockResolvedValueOnce(2);
-  await expect(runAnalysis("tab-1", "SELECT 1", 50)).resolves.toMatchObject({ elapsedMs: 0 });
+  await expect(runAnalysis("tab-1", "SELECT 1", 50)).resolves.toMatchObject({ elapsedMs: expect.any(Number) });
   await expect(clearAnalysis("tab-1")).resolves.toBe(2);
   expect(invoke).toHaveBeenNthCalledWith(1, "analysis_query", {
     request: { operationId: expect.any(String), workspaceId: "tab-1", sql: "SELECT 1", limit: 50 },
@@ -237,7 +237,8 @@ test("S3 preview preserves query options and applies a bounded default limit", a
   const source = { workspaceId: "tab-1", uri: "s3://orders/data.parquet", format: "parquet" as const, region: "us-east-1", sql: "SELECT * FROM source", endpoint: "http://127.0.0.1:5000" };
   const result = { columns: [], rows: [[1]], rowsMoreAvailable: true };
   vi.mocked(invoke).mockResolvedValue(result);
-  await expect(runAnalysisS3(source)).resolves.toEqual({ ...result, elapsedMs: 0 });
+  // The engine does not time queries; the wrapper measures the round trip.
+  await expect(runAnalysisS3(source)).resolves.toEqual({ ...result, elapsedMs: expect.any(Number) });
   await runAnalysisS3({ ...source, limit: 25, operationId: "preview-1" });
   expect(invoke).toHaveBeenNthCalledWith(1, "analysis_query_s3", { request: { ...source, limit: 1000, operationId: expect.any(String) } });
   expect(invoke).toHaveBeenNthCalledWith(2, "analysis_query_s3", { request: { ...source, limit: 25, operationId: "preview-1" } });
@@ -264,7 +265,7 @@ test("catalog preview retains multiple sources and propagates native query error
   };
   const result = { columns: [], rows: [[1]], rowsMoreAvailable: false };
   vi.mocked(invoke).mockResolvedValueOnce(result).mockRejectedValueOnce(new Error("catalog unavailable"));
-  await expect(runS3CatalogQuery(input)).resolves.toEqual({ ...result, elapsedMs: 0 });
+  await expect(runS3CatalogQuery(input)).resolves.toEqual({ ...result, elapsedMs: expect.any(Number) });
   await expect(runS3CatalogQuery({ ...input, operationId: "catalog-1" })).rejects.toThrow("catalog unavailable");
   expect(invoke).toHaveBeenNthCalledWith(1, "analysis_query_s3_catalog", { request: { ...input, operationId: expect.any(String) } });
   expect(invoke).toHaveBeenNthCalledWith(2, "analysis_query_s3_catalog", { request: { ...input, operationId: "catalog-1" } });

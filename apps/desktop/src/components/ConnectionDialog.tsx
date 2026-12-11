@@ -22,7 +22,7 @@ import { useEnvironments } from "../lib/environments";
 import { useLanguage } from "../i18n";
 import { EnvironmentDot, EnvironmentsDialog, environmentName } from "./Environments";
 
-type Mode = "postgres" | "oracle" | "mysql" | "mariadb" | "sqlserver" | "sqlite" | "jdbc-generic" | "odbc" | "s3" | "mongodb" | "demo";
+type Mode = "postgres" | "oracle" | "mysql" | "mariadb" | "sqlserver" | "sqlite" | "jdbc-generic" | "odbc" | "s3" | "mongodb";
 
 const MCP_ACCESS_OPTIONS = [
   { value: "off", label: "mcpAccessOff" },
@@ -47,7 +47,6 @@ const DB_TYPES: readonly { mode: Mode; abbr: string; label?: string; color: stri
   { mode: "s3", abbr: "S3", label: "S3", color: "#B8620B" },
   { mode: "jdbc-generic", abbr: "JD", color: "#5A5A8A" },
   { mode: "odbc", abbr: "OD", label: "ODBC", color: "#5A7A6A" },
-  { mode: "demo", abbr: "De", label: "Demo (in-memory)", color: "#6B6B6B" },
 ];
 
 const DEFAULT_PORTS: Record<Mode, string> = {
@@ -61,7 +60,6 @@ const DEFAULT_PORTS: Record<Mode, string> = {
   odbc: "",
   mongodb: "",
   s3: "",
-  demo: "5432",
 };
 
 const DEFAULT_DATABASES: Record<Mode, string> = {
@@ -75,7 +73,6 @@ const DEFAULT_DATABASES: Record<Mode, string> = {
   odbc: "",
   mongodb: "",
   s3: "",
-  demo: "postgres",
 };
 
 const DEFAULT_USERS: Record<Mode, string> = {
@@ -89,12 +86,11 @@ const DEFAULT_USERS: Record<Mode, string> = {
   odbc: "",
   mongodb: "",
   s3: "",
-  demo: "postgres",
 };
 
 const ALL_MODES: Mode[] = ["postgres", "oracle", "mysql", "mariadb", "sqlserver"];
 
-function isKnownDialect(d: string): d is Exclude<Mode, "demo" | "jdbc-generic" | "odbc"> {
+function isKnownDialect(d: string): d is Exclude<Mode, "jdbc-generic" | "odbc"> {
   return new Set<Mode>(["postgres", "oracle", "mysql", "mariadb", "sqlserver"]).has(d as Mode);
 }
 
@@ -173,7 +169,7 @@ export function ConnectionDialog({ open, editing, duplicating = false, onClose, 
     const isJdbc = editingDialect === "jdbc-generic";
     const isOdbc = editingDialect === "odbc";
     const isS3 = editingDialect === "s3";
-    const nextMode = editingDialect === "mongodb" || editingDialect === "sqlite" ? editingDialect : isKnown ? editingDialect : isJdbc ? "jdbc-generic" : isOdbc ? "odbc" : isS3 ? "s3" : "demo";
+    const nextMode = editingDialect === "mongodb" || editingDialect === "sqlite" ? editingDialect : isKnown ? editingDialect : isJdbc ? "jdbc-generic" : isOdbc ? "odbc" : isS3 ? "s3" : "postgres";
     setMode(nextMode);
     setMongoUri(editingDialect === "mongodb" ? editing!.endpoint : "mongodb://localhost:27017/test");
     setSqlitePath(editingDialect === "sqlite" ? editing!.endpoint : "");
@@ -289,16 +285,6 @@ export function ConnectionDialog({ open, editing, duplicating = false, onClose, 
   const buildConfig = useCallback((): ConnectionConfig => {
     // The default (read-only) is not persisted.
     const shared = { ...(selectedEnvironment ? { environment: selectedEnvironment } : {}), ...(mcpAccess !== DEFAULT_MCP_ACCESS ? { mcpAccess } : {}), ...(mcpAccess !== "off" && mcpApproval !== DEFAULT_MCP_APPROVAL ? { mcpApproval } : {}) };
-    if (mode === "demo") {
-      return {
-        id: id || "demo",
-        label: label || "Demo (in-memory)",
-        dialect: "postgres",
-        endpoint: "memory://local",
-        user: user || "anon",
-        ...(Object.keys(shared).length > 0 ? { options: shared } : {}),
-      };
-    }
     const options = buildOptions();
     return {
       id: id || generateId(),
@@ -312,7 +298,6 @@ export function ConnectionDialog({ open, editing, duplicating = false, onClose, 
   }, [mode, id, label, selectedEnvironment, mcpAccess, mcpApproval, defaultLabel, buildEndpoint, user, s3AccessKey, buildOptions, selectedSchemas]);
 
   const onTest = async () => {
-    if (mode === "demo") return;
     setBusy(true);
     setError(null);
     setTestResult(null);
@@ -342,7 +327,6 @@ export function ConnectionDialog({ open, editing, duplicating = false, onClose, 
   };
 
   const loadSchemas = async () => {
-    if (mode === "demo") return;
     setBusy(true);
     setError(null);
     try {
@@ -377,7 +361,7 @@ export function ConnectionDialog({ open, editing, duplicating = false, onClose, 
     const isDefaultUser = user === "" || ALL_MODES.some((m) => user === DEFAULT_USERS[m]);
     if (next !== mode) setDirty(true);
     setMode(next);
-    if (next === "demo" || next === "jdbc-generic" || next === "odbc" || next === "s3" || next === "sqlite") return;
+    if (next === "jdbc-generic" || next === "odbc" || next === "s3" || next === "sqlite") return;
     if (isDefaultPort) setPort(DEFAULT_PORTS[next]);
     if (isDefaultDatabase) setDatabase(DEFAULT_DATABASES[next]);
     if (isDefaultUser) setUser(DEFAULT_USERS[next]);
@@ -490,7 +474,7 @@ export function ConnectionDialog({ open, editing, duplicating = false, onClose, 
               </div>
             </div>
 
-            {mode !== "s3" && <div className="omni-connection-environment">
+            <div className="omni-connection-environment">
               <span id="omni-connection-mcp-label" className="omni-connection-environment-label">{t("connectionMcpAccess")}</span>
               <div role="radiogroup" aria-labelledby="omni-connection-mcp-label" className="omni-segmented" style={{ justifySelf: "start" }}>
                 {MCP_ACCESS_OPTIONS.map(({ value, label: key }) => (
@@ -505,9 +489,9 @@ export function ConnectionDialog({ open, editing, duplicating = false, onClose, 
                 ))}
               </div>
               <Text size={200}>{t("mcpAccessHint")}</Text>
-            </div>}
+            </div>
 
-            {mode !== "s3" && mcpAccess !== "off" && <div className="omni-connection-environment">
+            {mcpAccess !== "off" && <div className="omni-connection-environment">
               <span id="omni-connection-mcp-approval-label" className="omni-connection-environment-label">{t("connectionMcpApproval")}</span>
               <div role="radiogroup" aria-labelledby="omni-connection-mcp-approval-label" className="omni-segmented" style={{ justifySelf: "start" }}>
                 {MCP_APPROVAL_OPTIONS.map(({ value, label: key }) => (
@@ -636,7 +620,7 @@ export function ConnectionDialog({ open, editing, duplicating = false, onClose, 
               </>
             )}
 
-            {mode !== "demo" && mode !== "jdbc-generic" && mode !== "odbc" && mode !== "mongodb" && mode !== "s3" && mode !== "sqlite" && (
+            {mode !== "jdbc-generic" && mode !== "odbc" && mode !== "mongodb" && mode !== "s3" && mode !== "sqlite" && (
               <>
                 <div className="omni-connection-host-row">
                   <Field label="Host" style={{ flex: 1 }}>
@@ -652,7 +636,7 @@ export function ConnectionDialog({ open, editing, duplicating = false, onClose, 
               </>
             )}
 
-            {mode !== "demo" && mode !== "s3" && mode !== "sqlite" && (
+            {mode !== "s3" && mode !== "sqlite" && (
               <>
                 <Field label={t("user")}>
                   <Input value={user} onChange={(_, data) => setUser(data.value)} placeholder={DEFAULT_USERS[mode]} disabled={busy} required={mode !== "mongodb"} style={{ marginTop: 4 }} />
@@ -664,7 +648,7 @@ export function ConnectionDialog({ open, editing, duplicating = false, onClose, 
               </>
             )}
 
-            {mode !== "demo" && mode !== "s3" && (
+            {mode !== "s3" && (
               <>
                 {mode === "sqlserver" ? (
                   <>
@@ -729,16 +713,14 @@ export function ConnectionDialog({ open, editing, duplicating = false, onClose, 
             )}
           </div>
           <DialogActions className="omni-dialog-actions omni-connection-actions">
-            {mode !== "demo" && (
-              <Button type="button" onClick={onTest} disabled={busy || !canConnect()}>
-                {busy ? t("loading") : t("testConnection")}
-              </Button>
-            )}
+            <Button type="button" onClick={onTest} disabled={busy || !canConnect()}>
+              {busy ? t("loading") : t("testConnection")}
+            </Button>
             <span className="omni-dialog-actions-spacer" />
             <Button type="button" appearance="subtle" onClick={onClose} disabled={busy}>
               {t("cancel")}
             </Button>
-            <Button type="submit" appearance="primary" disabled={busy || (mode !== "demo" && !canConnect())}>
+            <Button type="submit" appearance="primary" disabled={busy || !canConnect()}>
               {busy ? t("loading") : t("saveConnection")}
             </Button>
           </DialogActions>

@@ -1,7 +1,6 @@
 import { save, open as openDialog } from "@tauri-apps/plugin-dialog";
 import { invoke } from "@tauri-apps/api/core";
 
-const FILTERS = [{ name: "SQL", extensions: ["sql"] }];
 const JAR_FILTERS = [{ name: "JAR", extensions: ["jar"] }];
 
 export function basenameNoExt(path: string): string {
@@ -9,12 +8,12 @@ export function basenameNoExt(path: string): string {
   return file.replace(/\.sql$/i, "");
 }
 
-export async function pickSavePath(defaultName: string): Promise<string | null> {
-  return (await save({ filters: FILTERS, defaultPath: `${defaultName}.sql` })) ?? null;
-}
-
-export async function writeSqlFile(path: string, contents: string): Promise<void> {
-  await invoke("write_text_file", { path, contents });
+/**
+ * Saves SQL through one native dialog, or straight to `path` when the user
+ * already picked that file this session. Returns the path written, null when cancelled.
+ */
+export async function saveSqlFile(path: string, contents: string, saveAs = false): Promise<string | null> {
+  return invoke<string | null>("save_sql_file", { path, contents, saveAs });
 }
 
 export async function exportCsvFile(contents: string): Promise<string | null> {
@@ -34,13 +33,9 @@ export async function revealExportedFile(path: string): Promise<void> {
   await invoke("reveal_csv_file", { path });
 }
 
-export async function pickOpenPath(): Promise<string | null> {
-  const result = await openDialog({ filters: FILTERS, multiple: false });
-  return typeof result === "string" ? result : null;
-}
-
-export async function readSqlFile(path: string): Promise<string> {
-  return invoke<string>("read_text_file", { path });
+/** Picks and reads a SQL file through one native dialog; null when cancelled. */
+export async function openSqlFile(): Promise<{ path: string; contents: string } | null> {
+  return invoke<{ path: string; contents: string } | null>("open_sql_file");
 }
 
 export async function pickJarPath(): Promise<string | null> {
@@ -65,6 +60,10 @@ export async function pickAnalysisExportPath(defaultName: string, format: "csv" 
     filters: [{ name: labels[format], extensions: [format] }],
     defaultPath: `${defaultName}.${format}`,
   })) ?? null;
+}
+
+export async function pickSqlDumpPath(defaultName: string): Promise<string | null> {
+  return (await save({ filters: [{ name: "SQL", extensions: ["sql"] }], defaultPath: `${defaultName}.sql` })) ?? null;
 }
 
 export async function pickAnalysisImportPath(): Promise<string | null> {

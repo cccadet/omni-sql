@@ -115,7 +115,7 @@ test("offers the first connection when none exist", () => {
   const props = renderSwitcher({ connections: [], groups: [], activeConnectionId: null, usage: {} });
   fireEvent.click(screen.getByRole("button", { name: "Switch connection: No connection selected" }));
   const panel = screen.getByRole("dialog", { name: "Switch connection" });
-  expect(within(panel).getByText("Connect a database or choose Demo in the connection form to explore without a server.")).toBeTruthy();
+  expect(within(panel).getByText("Connect a database to start exploring.")).toBeTruthy();
   fireEvent.click(within(panel).getByRole("button", { name: "New connection" }));
   expect(props.onAdd).toHaveBeenCalledOnce();
 });

@@ -37,7 +37,7 @@ pub(super) type LinkedCache = Mutex<HashMap<String, LinkedCacheEntry>>;
 pub struct LinkedFetch {
     pub relation_name: String,
     pub rows: usize,
-    /// `keys` (bind join), `filtered` (pushed filters) or `full`.
+    /// `keys` (bind join), `limited` (first rows), `filtered` (pushed filters) or `full`.
     pub strategy: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub keys: Option<usize>,
@@ -184,10 +184,11 @@ fn collect_scans(node: &JsonValue, relation_name: &str, out: &mut Vec<ScanUse>) 
     }
 }
 
-fn plan_scans(reader: &Connection, sql: &str, relation_name: &str) -> Result<Vec<ScanUse>, String> {
+fn plan_scans(reader: &Connection, sql: &str, relation_name: &str) -> Result<(JsonValue, Vec<ScanUse>), String> {
     // Statistics of an empty table would let DuckDB fold filters (x = 1 OR x IS NULL
     // becomes x = 1) or drop the scan entirely, which describes the wrong rows.
-    reader.execute_batch("SET disabled_optimizers = 'statistics_propagation'")
+    // Late materialization turns LIMIT into a rowid self-join that hides a plain limited scan.
+    reader.execute_batch("SET disabled_optimizers = 'statistics_propagation,late_materialization'")
         .map_err(|error| format!("failed to plan linked table: {error}"))?;
     let explained = (|| {
         let mut statement = reader.prepare(&format!("EXPLAIN (FORMAT JSON) {sql}"))
@@ -204,7 +205,61 @@ fn plan_scans(reader: &Connection, sql: &str, relation_name: &str) -> Result<Vec
         .map_err(|error| format!("invalid query plan: {error}"))?;
     let mut scans = Vec::new();
     collect_scans(&plan, relation_name, &mut scans);
-    Ok(scans)
+    Ok((plan, scans))
+}
+
+/// True when the plan is only LIMIT and PROJECTION operators over a scan of
+/// the linked table: the first rows of the source are then the whole answer.
+fn plan_is_limited_scan(plan: &JsonValue, relation_name: &str) -> bool {
+    let mut node = plan;
+    let mut limited = false;
+    loop {
+        if let Some(items) = node.as_array() {
+            let [only] = items.as_slice() else { return false };
+            node = only;
+            continue;
+        }
+        let Some(object) = node.as_object() else { return false };
+        let name = object.get("name").and_then(JsonValue::as_str).unwrap_or_default().trim().to_ascii_uppercase();
+        let children = object.get("children").and_then(JsonValue::as_array).map(Vec::as_slice).unwrap_or_default();
+        match name.as_str() {
+            "LIMIT" | "STREAMING_LIMIT" => limited = true,
+            "PROJECTION" => {}
+            _ => {
+                let scans_linked = object.get("extra_info").and_then(|extra| extra.get("Table")).and_then(JsonValue::as_str)
+                    .is_some_and(|table| scans_linked_table(table, relation_name));
+                return limited && scans_linked && children.is_empty();
+            }
+        }
+        let [child] = children else { return false };
+        node = child;
+    }
+}
+
+/// LIMIT (plus OFFSET) of a plain SELECT, when both are constants.
+fn constant_row_limit(reader: &Connection, sql: &str) -> Option<usize> {
+    let serialized: String = reader.query_row("SELECT json_serialize_sql(?::VARCHAR)::VARCHAR", [sql], |row| row.get(0)).ok()?;
+    let tree: JsonValue = serde_json::from_str(&serialized).ok()?;
+    if tree.get("error").and_then(JsonValue::as_bool) != Some(false) { return None; }
+    let [statement] = tree.get("statements")?.as_array()?.as_slice() else { return None };
+    let root = statement.get("node")?;
+    if root.get("type").and_then(JsonValue::as_str) != Some("SELECT_NODE") { return None; }
+    let [modifier] = root.get("modifiers")?.as_array()?.as_slice() else { return None };
+    if modifier.get("type").and_then(JsonValue::as_str) != Some("LIMIT_MODIFIER") { return None; }
+    let constant = |value: Option<&JsonValue>| -> Option<Option<u64>> {
+        match value {
+            None | Some(JsonValue::Null) => Some(None),
+            Some(expression) => {
+                if expression.get("class").and_then(JsonValue::as_str) != Some("CONSTANT") { return None; }
+                let value = expression.get("value")?;
+                if value.get("is_null").and_then(JsonValue::as_bool) == Some(true) { return None; }
+                value.get("value").and_then(|number| number.as_u64().or_else(|| number.as_str()?.parse().ok())).map(Some)
+            }
+        }
+    };
+    let limit = constant(modifier.get("limit"))??;
+    let offset = constant(modifier.get("offset"))?.unwrap_or(0);
+    usize::try_from(limit.checked_add(offset)?).ok()
 }
 
 // ---------------------------------------------------------------------------
@@ -635,11 +690,13 @@ fn bind_keys(reader: &Connection, key_sql: &str, column: &DatasetColumn) -> Resu
 struct FetchPlan {
     columns: Vec<DatasetColumn>,
     predicates: Vec<String>,
+    /// Rows the query can use at most; the source is read no further.
+    row_limit: Option<usize>,
     keys: Option<(DatasetColumn, Vec<String>)>,
 }
 
 fn plan_fetch(reader: &Connection, sql: &str, dataset: &DatasetRef, dialect: &str, linked: &[String], bind_join: bool) -> Result<FetchPlan, String> {
-    let scans = plan_scans(reader, sql, &dataset.relation_name)?;
+    let (query_plan, scans) = plan_scans(reader, sql, &dataset.relation_name)?;
     let duplicates = dataset.columns.iter().enumerate()
         .any(|(index, column)| dataset.columns[..index].iter().any(|other| other.original_name.eq_ignore_ascii_case(&column.original_name)));
     let mut needed = Vec::<String>::new();
@@ -685,16 +742,29 @@ fn plan_fetch(reader: &Connection, sql: &str, dataset: &DatasetRef, dialect: &st
         // COUNT(*)-like uses still need one column to count rows.
         columns.push(dataset.columns.first().cloned().ok_or("linked table has no columns")?);
     }
-    Ok(FetchPlan { columns, predicates, keys })
+    // Only when every filter reaches the source can its first rows stand for the answer.
+    let row_limit = match scans.as_slice() {
+        [scan] if keys.is_none() && predicates.len() == scan.filters.len() && plan_is_limited_scan(&query_plan, &dataset.relation_name) =>
+            constant_row_limit(reader, sql),
+        _ => None,
+    };
+    Ok(FetchPlan { columns, predicates, row_limit, keys })
 }
 
 fn source_queries(dialect: &str, source_sql: &str, plan: &FetchPlan) -> Vec<String> {
     let source_sql = source_sql.trim().trim_end_matches(';').trim_end();
     let projection = plan.columns.iter().map(|column| quote_source(dialect, &column.original_name)).collect::<Vec<_>>().join(", ");
-    let base = format!("SELECT {projection} FROM ({source_sql}) omni_src");
+    let top = match (plan.row_limit, dialect) { (Some(limit), "sqlserver") => format!("TOP ({limit}) "), _ => String::new() };
+    let base = format!("SELECT {top}{projection} FROM ({source_sql}) omni_src");
     let with_where = |extra: Option<String>| {
         let conditions = plan.predicates.iter().cloned().chain(extra).collect::<Vec<_>>();
-        if conditions.is_empty() { base.clone() } else { format!("{base} WHERE {}", conditions.join(" AND ")) }
+        let query = if conditions.is_empty() { base.clone() } else { format!("{base} WHERE {}", conditions.join(" AND ")) };
+        // Dialects without a known row-limit clause are cut off while streaming instead.
+        match (plan.row_limit, dialect) {
+            (Some(limit), "oracle") => format!("{query} FETCH FIRST {limit} ROWS ONLY"),
+            (Some(limit), "postgres" | "mysql" | "mariadb" | "sqlite" | "duckdb") => format!("{query} LIMIT {limit}"),
+            _ => query,
+        }
     };
     match &plan.keys {
         None => vec![with_where(None)],
@@ -708,9 +778,10 @@ fn source_queries(dialect: &str, source_sql: &str, plan: &FetchPlan) -> Vec<Stri
     }
 }
 
-fn cache_key(connection_id: &str, queries: &[String], columns: &[DatasetColumn]) -> String {
+fn cache_key(connection_id: &str, queries: &[String], columns: &[DatasetColumn], row_limit: Option<usize>) -> String {
     let mut hasher = Sha256::new();
     hasher.update(connection_id.as_bytes());
+    if let Some(limit) = row_limit { hasher.update([2]); hasher.update(limit.to_le_bytes()); }
     for query in queries { hasher.update([0]); hasher.update(query.as_bytes()); }
     for column in columns { hasher.update([1]); hasher.update(column.name.as_bytes()); hasher.update(column.data_type.as_bytes()); }
     hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
@@ -743,9 +814,9 @@ impl DataEngine {
             let dialect = dataset.source_dialect.as_deref().unwrap_or("generic");
             let plan = plan_fetch(reader, sql, dataset, dialect, &names, bind_join)?;
             let queries = source_queries(dialect, source_sql, &plan);
-            let strategy = if plan.keys.is_some() { "keys" } else if plan.predicates.is_empty() { "full" } else { "filtered" };
+            let strategy = if plan.keys.is_some() { "keys" } else if plan.row_limit.is_some() { "limited" } else if plan.predicates.is_empty() { "full" } else { "filtered" };
             let target = format!("local.{}", quote_identifier(&dataset.relation_name));
-            let key = cache_key(connection_id, &queries, &plan.columns);
+            let key = cache_key(connection_id, &queries, &plan.columns, plan.row_limit);
             let now = now_ms()?;
             let cached = if refresh { None } else {
                 let cache = self.linked_cache.lock().map_err(|_| "linked cache lock is poisoned")?;
@@ -767,7 +838,7 @@ impl DataEngine {
                     quote_identifier(&staging),
                     plan.columns.iter().map(|column| format!("{} {}", quote_identifier(&column.name), column.data_type)).collect::<Vec<_>>().join(", ")
                 )).map_err(|error| format!("failed to stage linked rows: {error}"))?;
-                let rows = self.stream_linked(reader, &staging, &plan.columns, connection_id, &queries, operation_id, backend)?;
+                let rows = self.stream_linked(reader, &staging, &plan.columns, connection_id, &queries, operation_id, backend, plan.row_limit)?;
                 reader.execute_batch(&format!(
                     "INSERT INTO {target} ({column_list}) SELECT {column_list} FROM {}", quote_identifier(&staging)
                 )).map_err(|error| format!("failed to stage linked rows: {error}"))?;
@@ -824,6 +895,7 @@ impl DataEngine {
         queries: &[String],
         operation_id: &str,
         backend: &Backend<'_>,
+        row_limit: Option<usize>,
     ) -> Result<usize, String> {
         *self.source_cancellation.lock().map_err(|_| "source cancellation lock is poisoned")? = Some(SourceCancellation {
             operation_id: operation_id.to_string(), connection_id: connection_id.to_string(),
@@ -839,7 +911,7 @@ impl DataEngine {
             .map_err(|error| format!("failed to open linked staging: {error}"))?;
         let mut rows = 0_usize;
         let mut bytes = 0_usize;
-        for query in queries {
+        'queries: for query in queries {
             let response = client.post(format!("http://127.0.0.1:{}/analysis/stream", backend.port))
                 .bearer_auth(backend.token)
                 .json(&serde_json::json!({ "connectionId": connection_id, "sql": query, "batchSize": LINKED_BATCH_SIZE }))
@@ -861,6 +933,8 @@ impl DataEngine {
                             return Err("linked table returned unexpected columns".to_string());
                         }
                         for row in batch {
+                            // Dropping the response closes the stream, which stops the source query.
+                            if row_limit.is_some_and(|limit| rows >= limit) { break 'queries; }
                             rows += 1;
                             validate_stream_row(&row, columns.len(), rows)?;
                             bytes = bytes.saturating_add(measure_row(&row)?);
@@ -933,14 +1007,14 @@ mod tests {
     fn splits_bind_join_keys_into_oracle_sized_in_lists() {
         let key = column("SK_DOCUMENTO", "VARCHAR", "number");
         let keys = (0..25_001).map(|value| value.to_string()).collect::<Vec<_>>();
-        let plan = FetchPlan { columns: vec![key.clone()], predicates: vec!["\"NM\" = 'z'".into()], keys: Some((key, keys)) };
+        let plan = FetchPlan { columns: vec![key.clone()], predicates: vec!["\"NM\" = 'z'".into()], row_limit: None, keys: Some((key, keys)) };
         let queries = source_queries("oracle", "SELECT * FROM \"DW\".\"DIM\";", &plan);
         assert_eq!(queries.len(), 3);
         assert!(queries[0].starts_with("SELECT \"SK_DOCUMENTO\" FROM (SELECT * FROM \"DW\".\"DIM\") omni_src WHERE \"NM\" = 'z' AND (\"SK_DOCUMENTO\" IN (0, 1,"));
         assert_eq!(queries[0].matches(" IN (").count(), IN_LISTS_PER_QUERY);
         // 5,001 keys left: five full lists and one with a single key.
         assert_eq!(queries[2].matches(" IN (").count(), 6);
-        let empty = FetchPlan { columns: vec![column("NM", "VARCHAR", "varchar2")], predicates: Vec::new(), keys: Some((column("NM", "VARCHAR", "varchar2"), Vec::new())) };
+        let empty = FetchPlan { columns: vec![column("NM", "VARCHAR", "varchar2")], predicates: Vec::new(), row_limit: None, keys: Some((column("NM", "VARCHAR", "varchar2"), Vec::new())) };
         assert!(source_queries("oracle", "SELECT 1", &empty).is_empty());
     }
 
@@ -1072,6 +1146,29 @@ mod tests {
             operation_id: "local-linked".into(), workspace_id: "local-duckdb".into(), sql: "SELECT * FROM dim_documento".into(), limit: 10,
         }).unwrap_err();
         assert!(error.contains("linked table"), "{error}");
+    }
+
+    #[test]
+    fn a_plain_limit_reaches_the_source_and_anything_else_reads_all_rows() {
+        let reader = reader_with("SK_DOCUMENTO BIGINT, NM VARCHAR, OBS VARCHAR");
+        if reader.execute_batch("INSTALL json; LOAD json;").is_err() { return; }
+        let limit = |sql: &str| plan_fetch(&reader, sql, &dim_dataset(), "oracle", &["dim_documento".into()], false).unwrap();
+        let plan = limit("SELECT NM FROM dim_documento FETCH FIRST 5 ROWS ONLY");
+        assert_eq!(plan.row_limit, Some(5));
+        assert_eq!(source_queries("oracle", "SELECT * FROM DW.DIM", &plan), ["SELECT \"NM\" FROM (SELECT * FROM DW.DIM) omni_src FETCH FIRST 5 ROWS ONLY"]);
+        assert_eq!(source_queries("sqlserver", "SELECT * FROM DIM", &plan), ["SELECT TOP (5) [NM] FROM (SELECT * FROM DIM) omni_src"]);
+        let filtered = limit("SELECT * FROM dim_documento WHERE NM = 'a' LIMIT 3 OFFSET 2");
+        assert_eq!((filtered.row_limit, filtered.predicates.len()), (Some(5), 1));
+        for sql in [
+            "SELECT * FROM dim_documento ORDER BY NM LIMIT 3",
+            "SELECT count(*) FROM dim_documento LIMIT 3",
+            "SELECT * FROM dim_documento WHERE lower(NM) = 'a' LIMIT 3",
+            "SELECT * FROM dim_documento d JOIN fact f ON f.SK_DOCUMENTO = d.SK_DOCUMENTO LIMIT 3",
+            "SELECT DISTINCT NM FROM dim_documento LIMIT 3",
+            "SELECT * FROM dim_documento",
+        ] {
+            assert_eq!(limit(sql).row_limit, None, "{sql}");
+        }
     }
 
     #[test]

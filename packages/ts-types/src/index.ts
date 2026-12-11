@@ -560,6 +560,20 @@ export interface McpExecuteApproval {
   readonly autoApproved?: boolean;
 }
 
+/** Backend grant for SQL the desktop runs in its own engine (S3 connections). */
+export interface McpLocalExecutionGrant {
+  readonly sql: string;
+  readonly limit: number;
+}
+
+/** Desktop-run result of a granted execution; the backend bounds it for MCP. */
+export interface McpLocalExecutionResult {
+  readonly id: string;
+  readonly listenerId: string;
+  readonly connectionId: string;
+  readonly result: QueryResult;
+}
+
 export interface McpHistoryResult {
   readonly entries: readonly McpHistoryEntry[];
 }

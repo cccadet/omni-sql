@@ -2,7 +2,7 @@
 import { expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
-import { basenameNoExt, exportConnectionsFile, exportCsvFile, openExportedFile, pickJarPath, pickOpenPath, pickSavePath, readSqlFile, revealExportedFile, writeSqlFile } from "./file-io";
+import { basenameNoExt, exportConnectionsFile, exportCsvFile, openExportedFile, openSqlFile, pickJarPath, revealExportedFile, saveSqlFile } from "./file-io";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(), save: vi.fn() }));
@@ -13,27 +13,18 @@ it("handles SQL filenames across Windows and POSIX paths", () => {
   expect(basenameNoExt("untitled")).toBe("untitled");
 });
 
-it("uses SQL dialog filters and maps cancelled selections to null", async () => {
-  vi.mocked(save).mockResolvedValueOnce("/tmp/query.sql").mockResolvedValueOnce(null);
-  vi.mocked(open).mockResolvedValueOnce("/tmp/query.sql").mockResolvedValueOnce(["/tmp/ignored.sql"]);
-
-  await expect(pickSavePath("query")).resolves.toBe("/tmp/query.sql");
-  await expect(pickSavePath("query")).resolves.toBeNull();
-  await expect(pickOpenPath()).resolves.toBe("/tmp/query.sql");
-  await expect(pickOpenPath()).resolves.toBeNull();
-  expect(save).toHaveBeenCalledWith({ filters: [{ name: "SQL", extensions: ["sql"] }], defaultPath: "query.sql" });
-  expect(open).toHaveBeenCalledWith({ filters: [{ name: "SQL", extensions: ["sql"] }], multiple: false });
-});
-
-it("uses native invoke for SQL reads and writes and JAR selection", async () => {
-  vi.mocked(invoke).mockResolvedValueOnce(undefined).mockResolvedValueOnce("SELECT 1");
+it("leaves the SQL file dialog to one native command, never a webview dialog", async () => {
+  vi.mocked(invoke).mockResolvedValueOnce("/tmp/query.sql").mockResolvedValueOnce({ path: "/tmp/query.sql", contents: "SELECT 1" }).mockResolvedValueOnce(null);
   vi.mocked(open).mockResolvedValueOnce("/tmp/sidecar.jar");
 
-  await writeSqlFile("/tmp/query.sql", "SELECT 1");
-  await expect(readSqlFile("/tmp/query.sql")).resolves.toBe("SELECT 1");
+  await expect(saveSqlFile("query.sql", "SELECT 1")).resolves.toBe("/tmp/query.sql");
+  await expect(openSqlFile()).resolves.toEqual({ path: "/tmp/query.sql", contents: "SELECT 1" });
+  await expect(openSqlFile()).resolves.toBeNull();
+  expect(invoke).toHaveBeenNthCalledWith(1, "save_sql_file", { path: "query.sql", contents: "SELECT 1", saveAs: false });
+  expect(invoke).toHaveBeenNthCalledWith(2, "open_sql_file");
+  expect(save).not.toHaveBeenCalled();
+  expect(open).not.toHaveBeenCalled();
   await expect(pickJarPath()).resolves.toBe("/tmp/sidecar.jar");
-  expect(invoke).toHaveBeenNthCalledWith(1, "write_text_file", { path: "/tmp/query.sql", contents: "SELECT 1" });
-  expect(invoke).toHaveBeenNthCalledWith(2, "read_text_file", { path: "/tmp/query.sql" });
   expect(open).toHaveBeenCalledWith({ filters: [{ name: "JAR", extensions: ["jar"] }], multiple: false });
 });
 

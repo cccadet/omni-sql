@@ -14,6 +14,8 @@ import type {
   McpHttpStatus,
   McpHttpStartParams,
   McpExecuteApproval,
+  McpLocalExecutionGrant,
+  McpLocalExecutionResult,
   McpToolResultByName,
   McpHistoryResult,
   McpUiNextParams,
@@ -22,6 +24,7 @@ import type {
   McpUiRespondResult,
 } from "@omni-sql/ts-types";
 import type { Suggestion } from "@omni-sql/autocomplete-engine";
+import type { DumpParams, DumpResult } from "./dump.ts";
 
 // ─────────────────────────── JSON-RPC envelope
 
@@ -289,6 +292,8 @@ export interface McpUiRouter {
   "mcp.http.start": (p: McpHttpStartParams) => Promise<McpHttpStatus>;
   "mcp.http.stop": () => Promise<McpHttpStatus>;
   "mcp.ui.execute": (p: McpExecuteApproval) => Promise<McpToolResultByName["executeSql"]>;
+  "mcp.ui.authorizeLocal": (p: McpExecuteApproval) => Promise<McpLocalExecutionGrant>;
+  "mcp.ui.completeLocal": (p: McpLocalExecutionResult) => Promise<McpToolResultByName["executeSql"]>;
   "mcp.ui.release": (p: { listenerId: string }) => Promise<{ released: boolean }>;
 }
 
@@ -314,6 +319,7 @@ export interface RpcRouter {
   "connection.status": (p: ConnectionStatusParams) => Promise<TestConnectionResult>;
   "connection.listSchemas": (p: ListSchemasParams) => Promise<ListSchemasResult>;
   "query.run": (p: RunQueryParams, signal?: AbortSignal) => Promise<RunQueryResult>;
+  "export.dump": (p: DumpParams, signal?: AbortSignal) => Promise<DumpResult>;
   "query.cancel": (p: CancelQueryParams) => Promise<CancelQueryResult>;
   "query.mongoConvert": (p: { connectionId: string; sql: string }) => Promise<{ query: string }>;
   "query.mongoSqlPlan": (p: { connectionId: string; sql: string }) => Promise<{ query: string | null }>;
@@ -343,6 +349,8 @@ export interface RpcRouter {
   "mcp.http.start": (p: McpHttpStartParams) => Promise<McpHttpStatus>;
   "mcp.http.stop": () => Promise<McpHttpStatus>;
   "mcp.ui.execute": (p: McpExecuteApproval) => Promise<McpToolResultByName["executeSql"]>;
+  "mcp.ui.authorizeLocal": (p: McpExecuteApproval) => Promise<McpLocalExecutionGrant>;
+  "mcp.ui.completeLocal": (p: McpLocalExecutionResult) => Promise<McpToolResultByName["executeSql"]>;
   "mcp.ui.release": (p: { listenerId: string }) => Promise<{ released: boolean }>;
 }
 

@@ -12,6 +12,9 @@ import { LONG_QUERY_NOTIFY_MS, loadDesktopNotificationsEnabled, notifyDesktop, s
 import { loadUpdateChannel, saveUpdateChannel, type UpdateChannel } from "./lib/update-channel";
 import { loadLinkedTablesEnabled, saveLinkedTablesEnabled } from "./lib/experimental";
 import { useSession, makeTab } from "./hooks/useSession";
+import { useTabState } from "./hooks/useTabState";
+import { DumpDialog, type DumpTarget } from "./components/DumpDialog";
+import { S3TableInfoDialog, type S3TableInfoState } from "./components/S3TableInfoDialog";
 import { useConnections } from "./hooks/useConnections";
 import { Toolbar } from "./components/Toolbar";
 import { TabBar } from "./components/TabBar";
@@ -44,15 +47,15 @@ import { splitStatements } from "./lib/sql-statements";
 import { buildCtePreview, type CtePreview } from "./lib/cte-preview";
 import { extractVariablesUnion, substituteVariables } from "./lib/sql-variables";
 import { MCP_MAX_ERROR_MESSAGE_BYTES, MCP_MAX_SQL_BYTES, connectionMcpAccess, connectionMcpApproval, type DialectId, type FunctionDef, type McpToolResultByName, type McpToolArgsByName, type QueryResult, type RowEditability, type SqlExecutionError } from "@omni-sql/ts-types";
-import { analyzeExecutionRisk, type ExecutionRiskAnalysis, type Suggestion } from "@omni-sql/autocomplete-engine";
-import { basenameNoExt, exportConnectionsFile, pickAnalysisExportPath, pickAnalysisImportPath, pickOpenPath, pickSavePath, readSqlFile, writeSqlFile } from "./lib/file-io";
+import { analyzeExecutionRisk, analyzeReadOnlySql, type ExecutionRiskAnalysis, type Suggestion } from "@omni-sql/autocomplete-engine";
+import { basenameNoExt, exportConnectionsFile, pickAnalysisExportPath, pickAnalysisImportPath, openSqlFile, saveSqlFile } from "./lib/file-io";
 import { useLanguage, type TranslationKey } from "./i18n";
 import { useCsvOptions } from "./components/CsvOptionsDialog";
 import { McpUiBridge, type McpExecutionOutcome, type McpUiConnection, type McpUiState } from "./lib/mcp-ui-bridge";
 import { EnvironmentBadge, environmentName, findConnectionEnvironment } from "./components/Environments";
 import { useEnvironments, type EnvironmentDefinition } from "./lib/environments";
 import { localizeSuggestionLabels } from "./lib/localize-suggestions";
-import { cancelAnalysis, clearLinkedCache, dropAnalysisDataset, exportAnalysis, getAnalysisOperationStatus, importAnalysisFile, importQueryResult, importQuerySource, importS3CatalogQuery, linkQuerySource, listAnalysisDatasets, listAnalysisS3, runMongoSql, runAnalysis, runS3CatalogQuery, suggestAnalysisDatasetName, type AnalysisOperationStatus, type DatasetRef, type LinkedFetch } from "./lib/analysis";
+import { cancelAnalysis, clearLinkedCache, dropAnalysisDataset, exportAnalysis, getAnalysisOperationStatus, importAnalysisFile, importQueryResult, importQuerySource, importS3CatalogQuery, linkQuerySource, listAnalysisDatasets, getS3TableInfo, listAnalysisS3, renameAnalysisDataset, runMongoSql, runAnalysis, runS3CatalogQuery, suggestAnalysisDatasetName, type AnalysisOperationStatus, type DatasetRef, type LinkedFetch } from "./lib/analysis";
 import { s3Buckets } from "./lib/s3-buckets";
 import { discoverConfiguredS3Tables, duckLakeCandidatePrefixes, resolveDuckLakeSource, selectReferencedS3Sources, type S3DiscoveryCredentials, type S3TableSource } from "./lib/s3-sources";
 import { mongoCommandSql } from "./lib/mongo-command";
@@ -77,7 +80,6 @@ function supportsInAppUpdate(): boolean {
 
 function connectionDatabase(connection: ConnectionEntry | null): string | null {
   if (!connection) return null;
-  if (connection.endpoint === "memory://local") return "memory";
   try {
     if (connection.endpoint.includes("://")) {
       const url = new URL(connection.endpoint);
@@ -121,6 +123,7 @@ function toMcpUiConnection(connection: ConnectionEntry, environments: readonly E
 }
 
 interface ActiveQuery {
+  tabId: string;
   sequence: number;
   connectionId: string;
   engineOperationId: string | null;
@@ -289,7 +292,7 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
   const [analysisSelection, setAnalysisSelection] = useState<"full" | "first_n" | "reservoir">("full");
   const [analysisLoadOrigin, setAnalysisLoadOrigin] = useState<"displayed" | "source">("source");
   const [analysisSampleRows, setAnalysisSampleRows] = useState(1_000);
-  const [analysisSourceSql, setAnalysisSourceSql] = useState<string | null>(null);
+  const [analysisSourceSql, setAnalysisSourceSql, pruneAnalysisSourceSql] = useTabState<string | null>(activeTabId, null);
   const [editingConfig, setEditingConfig] = useState<ConnectionEntry | null>(null);
   const [duplicatingConnection, setDuplicatingConnection] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(true);
@@ -315,10 +318,11 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
   const [metadataRefreshConfirmOpen, setMetadataRefreshConfirmOpen] = useState(false);
   const [metadataRefreshFailures, setMetadataRefreshFailures] = useState<Record<string, true>>({});
   const [metadataRefreshing, setMetadataRefreshing] = useState<Record<string, true>>({});
-  const [result, setResult] = useState<QueryResult | null>(null);
-  const [running, setRunning] = useState(false);
-  const [editability, setEditability] = useState<RowEditability | null>(null);
-  const [planText, setPlanText] = useState<string | null>(null);
+  // Results and execution state belong to each tab, so tabs can run queries side by side.
+  const [result, setResult, pruneResult] = useTabState<QueryResult | null>(activeTabId, null);
+  const [running, setRunning, pruneRunning] = useTabState(activeTabId, false);
+  const [editability, setEditability, pruneEditability] = useTabState<RowEditability | null>(activeTabId, null);
+  const [planText, setPlanText, prunePlanText] = useTabState<string | null>(activeTabId, null);
   const [pendingRun, setPendingRun] = useState<{
     sqls: string[];
     label: string;
@@ -329,7 +333,7 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
   const [runAfterVariables, setRunAfterVariables] = useState<{ sqls: string[]; label: string; ctePreview?: string } | null>(null);
   const [pendingRiskRun, setPendingRiskRun] = useState<{ sqls: string[]; label: string; analysis: ExecutionRiskAnalysis; ctePreview?: string } | null>(null);
   /** Name of the CTE whose preview is in the results grid; null for normal runs. */
-  const [ctePreviewName, setCtePreviewName] = useState<string | null>(null);
+  const [ctePreviewName, setCtePreviewName, pruneCtePreviewName] = useTabState<string | null>(activeTabId, null);
   const [trustedWarningConnections, setTrustedWarningConnections] = useState(loadTrustedWarningConnections);
   const [diagnostics, setDiagnostics] = useState<SqlDiagnostic[]>([]);
   const [connectionHealth, setConnectionHealth] = useState<ConnectionHealth>("unknown");
@@ -351,7 +355,13 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
   );
   const connectionHealthCheckRef = useRef(0);
   const executionSequenceRef = useRef(0);
-  const activeQueryRef = useRef<ActiveQuery | null>(null);
+  /** Latest execution sequence per tab; late results of older runs are dropped. */
+  const latestSequenceRef = useRef(new Map<string, number>());
+  const activeQueriesRef = useRef(new Map<string, ActiveQuery>());
+  useEffect(() => {
+    const live = new Set(tabs.map((tab) => tab.id));
+    for (const prune of [pruneResult, pruneRunning, pruneEditability, prunePlanText, pruneCtePreviewName, pruneAnalysisSourceSql]) prune(live);
+  }, [tabs, pruneResult, pruneRunning, pruneEditability, prunePlanText, pruneCtePreviewName, pruneAnalysisSourceSql]);
 
   const installUpdate = useCallback(async () => {
     const version = updateInfo?.version ?? "";
@@ -582,6 +592,32 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
     return { buckets, sources };
   }, [s3Prefixes]);
 
+  /** Runs SQL over the S3 tables it references, discovering the catalog on first use. */
+  const runS3Sql = useCallback(async (connection: ConnectionEntry, sql: string, limit: number, workspaceId: string, operationId: string) => {
+    const credentials = await backend.call<S3DiscoveryCredentials>("connection.s3Credentials", { connectionId: connection.id });
+    return runS3CatalogQuery({
+      workspaceId,
+      sources: selectReferencedS3Sources(s3Catalog[connection.id] ?? (await discoverS3Catalog(connection)).sources, sql)
+        .map((source) => resolveDuckLakeSource(source, credentials)),
+      region: String(connection.options?.region ?? ""),
+      endpoint: String(connection.options?.endpoint ?? "") || undefined,
+      accessKeyId: credentials.accessKeyId || undefined,
+      secretAccessKey: credentials.secretAccessKey,
+      sql,
+      limit,
+      operationId,
+    });
+  }, [s3Catalog, discoverS3Catalog]);
+  // MCP handlers are created once; they read the latest S3 state through these refs.
+  const runS3SqlRef = useRef(runS3Sql);
+  runS3SqlRef.current = runS3Sql;
+  const connectionsRef = useRef(connections);
+  connectionsRef.current = connections;
+  const s3CatalogRef = useRef(s3Catalog);
+  s3CatalogRef.current = s3Catalog;
+  const discoverS3CatalogRef = useRef(discoverS3Catalog);
+  discoverS3CatalogRef.current = discoverS3Catalog;
+
   const sendCurrentSqlToAnalysis = useCallback(() => {
     if (!activeConnectionId) return;
     const sql = (editorRef.current?.getSelectionOrCurrent().sql ?? activeTab.sql).trim();
@@ -590,7 +626,7 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
     setAnalysisLoadOrigin("source");
     setAnalysisImportError(null);
     setAnalysisImportOpen(true);
-  }, [activeConnectionId, activeTab.sql]);
+  }, [activeConnectionId, activeTab.sql, setAnalysisSourceSql]);
 
   const importCurrentResultForAnalysis = useCallback(async () => {
     if (!result || analysisImporting) return;
@@ -1010,6 +1046,54 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
     }
   }, [activeTab.id, loadSidebarData, t, updateTab]);
 
+  const onRenameLocalDataset = useCallback(async (relationName: string) => {
+    try {
+      const datasets = [...await listAnalysisDatasets("local-duckdb"), ...await listAnalysisDatasets("federated")];
+      const dataset = datasets.find((item) => item.relationName === relationName);
+      if (!dataset) return;
+      const name = window.prompt(t("analysisRenameDataset"), dataset.name)?.trim();
+      if (!name || name === dataset.name) return;
+      await renameAnalysisDataset(dataset.workspaceId, dataset.id, name);
+      setLocalDatasetsRevision((value) => value + 1);
+      setSidebarCache((previous) => {
+        const next = { ...previous };
+        for (const connection of connections) if (connection.dialect === "duckdb" || connection.dialect === "s3") delete next[connection.id];
+        return next;
+      });
+      if (activeConnectionId) await loadSidebarData(activeConnectionId);
+    } catch (error) {
+      updateTab(activeTab.id, { error: `${t("error")}: ${error instanceof Error ? error.message : String(error)}` });
+    }
+  }, [activeConnectionId, activeTab.id, connections, loadSidebarData, t, updateTab]);
+
+  const [dumpTarget, setDumpTarget] = useState<DumpTarget | null>(null);
+  const [s3TableInfo, setS3TableInfo] = useState<S3TableInfoState | null>(null);
+  const s3InfoRequestRef = useRef(0);
+  const showS3TableInfo = useCallback(async (schema: string, table: string) => {
+    const connection = activeConnection?.dialect === "s3" ? activeConnection : undefined;
+    const source = connection ? s3Catalog[connection.id]?.find((item) => item.schema === schema && item.name === table) : undefined;
+    if (!connection || !source) return;
+    const request = ++s3InfoRequestRef.current;
+    const title = `${schema}.${table}`;
+    setS3TableInfo({ title, format: source.format });
+    try {
+      const credentials = await backend.call<S3DiscoveryCredentials>("connection.s3Credentials", { connectionId: connection.id });
+      const resolved = resolveDuckLakeSource(source, credentials);
+      const info = await getS3TableInfo({ uri: resolved.uri, format: resolved.format, tableSchema: resolved.tableSchema, tableName: resolved.tableName, catalog: resolved.catalog,
+        region: String(connection.options?.region ?? ""), endpoint: String(connection.options?.endpoint ?? "") || undefined,
+        accessKeyId: credentials.accessKeyId || undefined, secretAccessKey: credentials.secretAccessKey });
+      if (request === s3InfoRequestRef.current) setS3TableInfo({ title, format: source.format, info });
+    } catch (error) {
+      if (request === s3InfoRequestRef.current) setS3TableInfo({ title, format: source.format, error: error instanceof Error ? error.message : String(error) });
+    }
+  }, [activeConnection, s3Catalog]);
+
+  const onInsertLocalDataset = useCallback((relationName: string) => {
+    const quoted = `"${relationName.replaceAll('"', '""')}"`;
+    // S3 queries see local datasets under the "local" schema.
+    editorRef.current?.insertAtCursor(activeConnection?.dialect === "s3" ? `"local".${quoted}` : quoted);
+  }, [activeConnection?.dialect]);
+
   const onEditConnection = useCallback((id: string) => {
     const c = connections.find((x) => x.id === id);
     if (!c) return;
@@ -1145,11 +1229,11 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
   }, []);
 
   const finishQuery = useCallback((activeQuery: ActiveQuery) => {
-    if (!activeQuery.finished || (activeQuery.cancelPromise && !activeQuery.cancelSettled) || activeQueryRef.current !== activeQuery) return;
-    activeQueryRef.current = null;
-    setRunning(false);
+    if (!activeQuery.finished || (activeQuery.cancelPromise && !activeQuery.cancelSettled) || activeQueriesRef.current.get(activeQuery.tabId) !== activeQuery) return;
+    activeQueriesRef.current.delete(activeQuery.tabId);
+    setRunning(false, activeQuery.tabId);
     setBusyMsg(null);
-  }, []);
+  }, [setRunning]);
 
   const runSqlSequence = useCallback(
     async (sqls: string[], label: string, executionRiskAccepted = false, ctePreview?: string) => {
@@ -1170,10 +1254,14 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
         return;
       }
       const riskAccepted = executionRiskAccepted || warningTrusted;
-      if (activeQueryRef.current) return;
-      updateTab(activeTab.id, { error: null });
+      const tabId = activeTab.id;
+      if (activeQueriesRef.current.has(tabId)) return;
+      updateTab(tabId, { error: null });
       const executionSequence = ++executionSequenceRef.current;
+      latestSequenceRef.current.set(tabId, executionSequence);
+      const isLatest = () => latestSequenceRef.current.get(tabId) === executionSequence;
       const activeQuery: ActiveQuery = {
+        tabId,
         sequence: executionSequence,
         connectionId: activeConnectionId,
         engineOperationId: null,
@@ -1182,34 +1270,22 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
         cancelSettled: false,
         finished: false,
       };
-      activeQueryRef.current = activeQuery;
-      setRunning(true);
+      activeQueriesRef.current.set(tabId, activeQuery);
+      setRunning(true, tabId);
       setBusyMsg(label);
-      setResult(null);
-      setCtePreviewName(ctePreview ?? null);
-      setAnalysisSourceSql(null);
-      setEditability(null);
-      setPlanText(null);
+      setResult(null, tabId);
+      setCtePreviewName(ctePreview ?? null, tabId);
+      setAnalysisSourceSql(null, tabId);
+      setEditability(null, tabId);
+      setPlanText(null, tabId);
       const startedAt = Date.now();
       let outcome: "ok" | "error" | null = null;
       try {
         let lastResult: QueryResult | null = null;
         for (const sql of sqls) {
           if (activeDialect === "s3" && activeConnection) {
-            const credentials = await backend.call<S3DiscoveryCredentials>("connection.s3Credentials", { connectionId: activeConnectionId });
             activeQuery.engineOperationId = `s3-catalog-${crypto.randomUUID()}`;
-            lastResult = await runS3CatalogQuery({
-              workspaceId: activeTab.id,
-              sources: selectReferencedS3Sources(s3Catalog[activeConnectionId] ?? (await discoverS3Catalog(activeConnection)).sources, sql)
-                .map((source) => resolveDuckLakeSource(source, credentials)),
-              region: String(activeConnection.options?.region ?? ""),
-              endpoint: String(activeConnection.options?.endpoint ?? "") || undefined,
-              accessKeyId: credentials.accessKeyId || undefined,
-              secretAccessKey: credentials.secretAccessKey,
-              sql,
-              limit: activeTab.queryLimit,
-              operationId: activeQuery.engineOperationId,
-            });
+            lastResult = await runS3Sql(activeConnection, sql, activeTab.queryLimit, activeTab.id, activeQuery.engineOperationId);
             const linkedFetches = (lastResult as { linkedFetches?: readonly LinkedFetch[] }).linkedFetches;
             if (linkedFetches?.length) {
               setBusyMsg(linkedFetches.map((fetch) => t("linkedFetchSummary")
@@ -1217,7 +1293,8 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
                 .replace("{rows}", fetch.rows.toLocaleString(language))
                 .replace("{how}", [
                   fetch.strategy === "keys" ? t("linkedStrategyKeys").replace("{keys}", (fetch.keys ?? 0).toLocaleString(language))
-                    : fetch.strategy === "filtered" ? t("linkedStrategyFiltered") : t("linkedStrategyFull"),
+                    : fetch.strategy === "filtered" ? t("linkedStrategyFiltered")
+                      : fetch.strategy === "limited" ? t("linkedStrategyLimited") : t("linkedStrategyFull"),
                   `${fetch.fetchedColumns}/${fetch.totalColumns}`,
                   ...(fetch.cachedAgeMs === undefined ? [] : [t("linkedCached").replace("{minutes}", String(Math.floor(fetch.cachedAgeMs / 60_000)))]),
                 ].join(", "))).join(" · "));
@@ -1244,8 +1321,8 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
         }
         if (!lastResult) return;
         outcome = "ok";
-        setResult(lastResult);
-        setAnalysisSourceSql(sqls.at(-1) ?? null);
+        setResult(lastResult, tabId);
+        setAnalysisSourceSql(sqls.at(-1) ?? null, tabId);
         updateTab(activeTab.id, { error: null, latestSqlExecutionError: null });
         ++connectionHealthCheckRef.current;
         setConnectionHealth("online");
@@ -1255,10 +1332,10 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
         if (activeDialect !== "s3" && activeDialect !== "duckdb" && activeDialect !== "mongodb") void backend
           .call<RowEditability>("query.analyzeEditability", { connectionId: activeConnectionId, sql: joinedSql })
           .then((nextEditability) => {
-            if (executionSequence === executionSequenceRef.current) setEditability(nextEditability);
+            if (isLatest()) setEditability(nextEditability, tabId);
           })
           .catch((e: unknown) => {
-            if (executionSequence !== executionSequenceRef.current) return;
+            if (!isLatest()) return;
             const message = e instanceof Error ? e.message.trim() : "";
             const safeMessage = message.length > 0 && message.length <= 120 && !message.includes("\r") && !message.includes("\n") ? `: ${message}` : "";
             setEditability({
@@ -1268,10 +1345,10 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
               pkColumns: [],
               selectStar: false,
               columns: [],
-            });
+            }, tabId);
           });
       } catch (e) {
-        if (activeQueryRef.current !== activeQuery) return;
+        if (activeQueriesRef.current.get(tabId) !== activeQuery) return;
         if (!activeQuery.cancelPromise) outcome = "error";
         const executionError = sqlExecutionErrorFrom(e);
         updateTab(activeTab.id, {
@@ -1287,7 +1364,7 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
             sql: executedSql,
           })
           .then((response) => {
-            if (executionSequence !== executionSequenceRef.current) return;
+            if (!isLatest()) return;
             const diagnostic = matchingDiagnostic(response.diagnostics, executionError.message);
             const position = diagnostic ? diagnosticPosition(diagnostic) : undefined;
             if (position) updateTab(activeTab.id, { latestSqlExecutionError: { ...executionError, position } });
@@ -1303,11 +1380,11 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
         }
       }
     },
-    [activeConnectionId, activeConnection, activeDialect, activeTab, discoverS3Catalog, finishQuery, language, pushHistory, s3Catalog, trustedWarningConnections, updateTab, t],
+    [activeConnectionId, activeConnection, activeDialect, activeTab, finishQuery, language, pushHistory, runS3Sql, setAnalysisSourceSql, setCtePreviewName, setEditability, setPlanText, setResult, setRunning, trustedWarningConnections, updateTab, t],
   );
 
   const handleCancelRun = useCallback(() => {
-    const activeQuery = activeQueryRef.current;
+    const activeQuery = activeQueriesRef.current.get(activeTab.id);
     if (!activeQuery || activeQuery.finished || activeQuery.cancelPromise) return;
     activeQuery.cancelPromise = (activeQuery.engineOperationId
       ? activeQuery.engineOperationId.startsWith("mongo-query-")
@@ -1323,14 +1400,16 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
         activeQuery.cancelSettled = true;
         finishQuery(activeQuery);
       });
-  }, [finishQuery]);
+  }, [activeTab.id, finishQuery]);
 
   const exportFullLocalCsv = useCallback(async (delimiter: string) => {
-    if (activeDialect !== "duckdb" || !activeConnectionId || !analysisSourceSql || activeQueryRef.current) return;
+    const tabId = activeTab.id;
+    if (activeDialect !== "duckdb" || !activeConnectionId || !analysisSourceSql || activeQueriesRef.current.has(tabId)) return;
     const path = await pickAnalysisExportPath(activeTab.title.replaceAll(/[^a-zA-Z0-9_-]/g, "_"), "csv");
-    if (!path || activeQueryRef.current) return;
+    if (!path || activeQueriesRef.current.has(tabId)) return;
     const operationId = `export-${crypto.randomUUID()}`;
     const activeQuery: ActiveQuery = {
+      tabId,
       sequence: ++executionSequenceRef.current,
       connectionId: activeConnectionId,
       engineOperationId: operationId,
@@ -1339,19 +1418,19 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
       cancelSettled: false,
       finished: false,
     };
-    activeQueryRef.current = activeQuery;
-    setRunning(true);
+    activeQueriesRef.current.set(tabId, activeQuery);
+    setRunning(true, tabId);
     setBusyMsg(t("analysisExportCsv"));
     updateTab(activeTab.id, { error: null });
     try {
       await exportAnalysis({ workspaceId: "local-duckdb", sql: analysisSourceSql, path, format: "csv", delimiter, operationId });
     } catch (cause) {
-      if (activeQueryRef.current === activeQuery) updateTab(activeTab.id, { error: cause instanceof Error ? cause.message : String(cause) });
+      if (activeQueriesRef.current.get(tabId) === activeQuery) updateTab(tabId, { error: cause instanceof Error ? cause.message : String(cause) });
     } finally {
       activeQuery.finished = true;
       finishQuery(activeQuery);
     }
-  }, [activeConnectionId, activeDialect, activeTab.id, activeTab.title, analysisSourceSql, finishQuery, t, updateTab]);
+  }, [activeConnectionId, activeDialect, activeTab.id, activeTab.title, analysisSourceSql, finishQuery, setRunning, t, updateTab]);
 
   const handleConvertMongo = useCallback(async () => {
     if (!activeConnectionId || activeDialect !== "mongodb" || running) return;
@@ -1420,7 +1499,7 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
       return;
     }
     void runSqlSequence([preview.sql], t("ctePreviewRunning").replace("{name}", preview.cteName), false, preview.cteName);
-  }, [activeConnectionId, activeDialect, activeTab.id, runSqlSequence, updateTab, t]);
+  }, [activeConnectionId, activeDialect, activeTab.id, runSqlSequence, setCtePreviewName, updateTab, t]);
 
   const handleRunChoice = useCallback(
     (choice: "current" | "all") => {
@@ -1454,20 +1533,22 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
     if (!activeConnectionId) return;
     const sql = editorRef.current?.getSelectionOrCurrent().sql ?? activeTab.sql;
     if (!sql.trim()) return;
+    const tabId = activeTab.id;
     setBusyMsg(t("explaining"));
-    setPlanText(null);
+    setPlanText(null, tabId);
     const explanation = activeConnection?.dialect === "mongodb" && activeTab.mongoSqlMode
       ? runMongoSql(activeConnectionId, sql, activeTab.queryLimit, `mongo-explain-${crypto.randomUUID()}`, true).then((result) => ({ textual: result.rows.map((row) => row.join("\n")).join("\n") }))
       : backend.call<{ textual: string }>("query.explain", { connectionId: activeConnectionId, sql });
     explanation
-      .then((res) => setPlanText(res.textual))
+      .then((res) => setPlanText(res.textual, tabId))
       .catch((e) => updateTab(activeTab.id, { error: e instanceof Error ? e.message : String(e) }))
       .finally(() => setBusyMsg(null));
-  }, [activeConnectionId, activeConnection, activeTab, updateTab, t]);
+  }, [activeConnectionId, activeConnection, activeTab, setPlanText, updateTab, t]);
 
   const handleCellEdit = useCallback(
     async (rowIndex: number, colIndex: number, value: unknown) => {
       if (!activeConnectionId || !result || !editability?.editable) return;
+      const tabId = activeTab.id;
       const row = result.rows[rowIndex];
       if (!row) return;
       let sourceColumn: string | undefined;
@@ -1498,13 +1579,13 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
             i === rowIndex ? r.map((cell, j) => (j === colIndex ? value : cell)) : r,
           );
           return { ...prev, rows: nextRows };
-        });
+        }, tabId);
       } catch (e) {
         updateTab(activeTab.id, { error: e instanceof Error ? e.message : String(e) });
         throw e;
       }
     },
-    [activeConnectionId, activeTab.id, editability, result, updateTab],
+    [activeConnectionId, activeTab.id, editability, result, setResult, updateTab],
   );
 
   const handleInsertRow = useCallback(async (valuesByColumn: Readonly<Record<number, unknown>>) => {
@@ -1527,30 +1608,23 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
   }, [activeConnectionId, activeTab.id, activeTab.sql, editability, result, runSqlSequence, t, updateTab]);
 
   const onSaveTab = useCallback(async () => {
-    if (!activeTab.filePath) {
-      const path = await pickSavePath(activeTab.title);
-      if (!path) return;
-      try {
-        await writeSqlFile(path, activeTab.sql);
-        updateTab(activeTab.id, { filePath: path, title: basenameNoExt(path), savedSql: activeTab.sql, error: null });
-      } catch (e) {
-        updateTab(activeTab.id, { error: `${t("saveFailed")}: ${e instanceof Error ? e.message : String(e)}` });
-      }
-      return;
-    }
+    const tabId = activeTab.id;
+    const sql = activeTab.sql;
     try {
-      await writeSqlFile(activeTab.filePath, activeTab.sql);
-      updateTab(activeTab.id, { savedSql: activeTab.sql, error: null });
+      // One native dialog at most; a file picked earlier this session is written directly.
+      const path = await saveSqlFile(activeTab.filePath ?? `${activeTab.title}.sql`, sql);
+      if (!path) return;
+      updateTab(tabId, { filePath: path, title: basenameNoExt(path), savedSql: sql, error: null });
     } catch (e) {
       updateTab(activeTab.id, { error: `${t("saveFailed")}: ${e instanceof Error ? e.message : String(e)}` });
     }
   }, [activeTab, updateTab, t]);
 
   const onOpenFile = useCallback(async () => {
-    const path = await pickOpenPath();
-    if (!path) return;
     try {
-      const contents = await readSqlFile(path);
+      const opened = await openSqlFile();
+      if (!opened) return;
+      const { path, contents } = opened;
       const tab = { title: basenameNoExt(path), sql: contents, filePath: path, savedSql: contents, connectionId: activeTab.connectionId };
       addTab(tab.connectionId);
       // Update the newly added tab (last one) with file info
@@ -1648,10 +1722,15 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
 
   // The MCP UI bridge resolves the target connection and rechecks it after each await.
   const getMcpSchemaSummary = useCallback(async (connectionId: string, args: McpToolArgsByName["getSchemaSummary"] = {}): Promise<McpToolResultByName["getSchemaSummary"]> => {
-    const response = await backend.call<{ relations: RelationInfo[] }>("metadata.listRelations", {
-      connectionId,
-      includeColumns: true,
-    });
+    const s3 = connectionsRef.current.find((connection) => connection.id === connectionId && connection.dialect === "s3");
+    // S3 tables come from the bucket listing; their columns are read lazily, so MCP gets names only.
+    const response: { relations: RelationInfo[] } = s3
+      ? { relations: (s3CatalogRef.current[connectionId] ?? (await discoverS3CatalogRef.current(s3)).sources)
+        .map((source) => ({ schema: source.schema, name: source.name, kind: "table" as const })) }
+      : await backend.call<{ relations: RelationInfo[] }>("metadata.listRelations", {
+        connectionId,
+        includeColumns: true,
+      });
     const schemas = new Map<string, { name: string; relations: { name: string; kind: "table" | "view"; columns: { name: string; dataType: string }[] }[] }>();
     const filtered = response.relations.filter((relation) => (!args.schema || relation.schema === args.schema) && (!args.table || relation.name === args.table));
     const offset = args.offset ?? 0;
@@ -1668,11 +1747,18 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
     return { connectionId, schemas: [...schemas.values()], ...(offset + limit < filtered.length ? { nextOffset: offset + limit } : {}) };
   }, []);
 
+  const executeMcpLocal = useCallback(async (connectionId: string, sql: string, limit: number) => {
+    const connection = connectionsRef.current.find((candidate) => candidate.id === connectionId && candidate.dialect === "s3");
+    if (!connection) throw new Error("S3 connection is unavailable");
+    return runS3SqlRef.current(connection, sql, limit, "mcp-s3", `s3-mcp-${crypto.randomUUID()}`);
+  }, []);
+
   const getMcpTableIndexes = useCallback(async (
     connectionId: string,
     schema: string,
     table: string,
   ): Promise<McpToolResultByName["getTableIndexes"]> => {
+    if (connectionsRef.current.some((connection) => connection.id === connectionId && connection.dialect === "s3")) return { connectionId, indexes: [] };
     const response = await backend.call<{ indexes: McpToolResultByName["getTableIndexes"]["indexes"] }>(
       "metadata.listIndexes",
       { connectionId, schema, table },
@@ -1687,6 +1773,14 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
     const state = mcpStateRef.current;
     // MongoDB SQL mode belongs to the active tab, so it only applies to the active connection.
     const mongoSql = state.activeConnection?.id === connectionId && state.activeConnection.dialect === "mongodb" && state.activeTab?.mongoSqlMode;
+    const s3 = connectionsRef.current.find((connection) => connection.id === connectionId && connection.dialect === "s3");
+    if (s3) {
+      // EXPLAIN ANALYZE would run the statement, so only plain read-only SQL is explained.
+      const readOnly = analyzeReadOnlySql(sql, "s3");
+      if (!readOnly.readOnly || /^\s*analy[sz]e\b/iu.test(sql)) throw new Error(readOnly.readOnly ? "EXPLAIN ANALYZE is not available over MCP" : readOnly.reason);
+      const plan = await runS3SqlRef.current(s3, `EXPLAIN ${sql}`, 100, "mcp-s3", `s3-mcp-explain-${crypto.randomUUID()}`);
+      return { connectionId, textual: plan.rows.map((row) => row.map((cell) => String(cell ?? "")).join("\n")).join("\n"), format: "text" };
+    }
     const response = mongoSql
       ? await runMongoSql(connectionId, sql, 100, `mongo-mcp-explain-${crypto.randomUUID()}`, true).then((result) => ({ textual: result.rows.map((row) => row.join("\n")).join("\n"), format: "text" as const }))
       : await backend.call<McpToolResultByName["explainSql"] & { raw: unknown }>("query.explain", { connectionId, sql });
@@ -1791,6 +1885,7 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
       explainSql: explainMcpSql,
       proposeEdit: proposeMcpEdit,
       approveExecution: approveMcpExecution,
+      executeLocal: executeMcpLocal,
       onStatus: (status, error) => {
         setMcpStatus(status);
         setMcpError(error ?? null);
@@ -1805,7 +1900,7 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
       mcpProposalResolverRef.current?.("rejected");
       mcpProposalResolverRef.current = null;
     };
-  }, [approveMcpExecution, explainMcpSql, getMcpSchemaSummary, getMcpTableIndexes, proposeMcpEdit]);
+  }, [approveMcpExecution, executeMcpLocal, explainMcpSql, getMcpSchemaSummary, getMcpTableIndexes, proposeMcpEdit]);
 
   const mcpActive = Boolean(mcpStatus?.uiConnected && (mcpStatus.queueSize > 0 || mcpStatus.inFlight > 0));
   const mcpState: McpVisualState = mcpError ? "error" : !mcpStarted ? "inactive" : mcpActive ? "connected" : "listening";
@@ -1968,6 +2063,10 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
           onInsert={(text) => editorRef.current?.insertAtCursor(text)}
           onAddConnection={onAddConnection}
           onDeleteLocalDataset={(relationName) => void onDeleteLocalDataset(relationName)}
+          onRenameLocalDataset={(relationName) => void onRenameLocalDataset(relationName)}
+          onInsertLocalDataset={onInsertLocalDataset}
+          onExportDump={(schema, table, schemaTables) => { if (activeConnectionId) setDumpTarget({ connectionId: activeConnectionId, schema, table, schemaTables }); }}
+          onShowS3TableInfo={(schema, table) => void showS3TableInfo(schema, table)}
           onRefreshLinkedData={localDatasets.some((dataset) => dataset.linked) ? () => void refreshLinkedData() : undefined}
           onImportDatabaseTable={() => { setCrossSourceConnectionId(""); setCrossSourceSql(""); setCrossSourceSearch(""); setCrossSourceError(null); setCrossSourceOpen(true); }}
           onEditConnection={onEditConnection}
@@ -2055,6 +2154,8 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
       <div style={{ gridColumn: "1 / -1", gridRow: 6 }}>
         <StatusBar compactConnection connection={activeConnection} database={activeDatabase} result={result} cursorPosition={cursorPosition} busyMsg={busyMsg} health={connectionHealth} update={updateInfo} updateStatus={updateCheckStatus} onInstallUpdate={supportsInAppUpdate() && !portableInstall ? installUpdate : undefined} mcpState={mcpState} mcpStatus={mcpStatus} mcpError={mcpError} mcpOpen={mcpDialogOpen} onMcpOpenChange={setMcpDialogOpen} memoryLimitMb={usesAnalysisEngine ? memoryLimitMb : null} onMemoryLimitClick={() => setMemoryLimitOpen(true)} />
       </div>
+      <DumpDialog target={dumpTarget} onClose={() => setDumpTarget(null)} />
+      <S3TableInfoDialog state={s3TableInfo} onClose={() => { s3InfoRequestRef.current += 1; setS3TableInfo(null); }} />
       {memoryLimitOpen && <MemoryLimitDialog memoryLimitMb={memoryLimitMb} onClose={() => setMemoryLimitOpen(false)} onSave={saveMemoryLimit} />}
 
       {dialogOpen && <ConnectionDialog

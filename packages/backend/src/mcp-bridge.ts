@@ -688,6 +688,15 @@ export class McpBridge {
     return { args: pending.request.args, signal: pending.controller.signal };
   }
 
+  /** Arguments of an approved execution the given listener is still running. */
+  executingArgs(id: string, listenerId: string): McpToolArgsByName["executeSql"] {
+    const pending = this.pending.get(id);
+    if (!pending || pending.request.tool !== "executeSql" || !pending.executing || pending.deliveredTo !== listenerId) {
+      throw new McpBridgeError("stale", "SQL execution request is stale or not approved");
+    }
+    return pending.request.args;
+  }
+
   release(listenerId: string): { released: boolean } {
     if (this.listenerId !== listenerId) return { released: false };
     this.close();

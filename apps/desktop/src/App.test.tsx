@@ -12,7 +12,7 @@ import { LanguageProvider } from "./i18n";
 import { backend } from "./lib/backend";
 import { notifyDesktop } from "./lib/desktop-notify";
 import type * as DesktopNotifyModule from "./lib/desktop-notify";
-import { pickAnalysisExportPath, pickAnalysisImportPath, pickOpenPath, pickSavePath, readSqlFile, writeSqlFile } from "./lib/file-io";
+import { openSqlFile, pickAnalysisExportPath, pickAnalysisImportPath, saveSqlFile } from "./lib/file-io";
 import { MCP_MAX_ERROR_MESSAGE_BYTES } from "@omni-sql/ts-types";
 
 const editorMockState = vi.hoisted(() => ({
@@ -35,12 +35,11 @@ vi.mock("./theme", () => ({ useEditorMonacoTheme: () => "test-monaco-theme" }));
 vi.mock("./lib/file-io", () => ({
   basenameNoExt: (path: string) => path.split("/").at(-1)?.replace(/\.sql$/u, "") ?? path,
   exportConnectionsFile: vi.fn(),
-  pickOpenPath: vi.fn(),
+  openSqlFile: vi.fn(),
   pickAnalysisExportPath: vi.fn(),
   pickAnalysisImportPath: vi.fn(),
-  pickSavePath: vi.fn(),
-  readSqlFile: vi.fn(),
-  writeSqlFile: vi.fn(),
+  pickSqlDumpPath: vi.fn(),
+  saveSqlFile: vi.fn(),
 }));
 vi.mock("./components/Editor", async () => {
   const { createElement, forwardRef, useImperativeHandle } = await import("react");
@@ -143,12 +142,10 @@ beforeEach(() => {
   vi.mocked(listen).mockResolvedValue(() => undefined);
   vi.mocked(invoke).mockResolvedValue(undefined);
   call.mockReset();
-  vi.mocked(pickOpenPath).mockResolvedValue(null);
+  vi.mocked(openSqlFile).mockResolvedValue(null);
   vi.mocked(pickAnalysisExportPath).mockResolvedValue(null);
   vi.mocked(pickAnalysisImportPath).mockResolvedValue(null);
-  vi.mocked(pickSavePath).mockResolvedValue(null);
-  vi.mocked(readSqlFile).mockResolvedValue("");
-  vi.mocked(writeSqlFile).mockResolvedValue();
+  vi.mocked(saveSqlFile).mockResolvedValue(null);
   call.mockImplementation(async (method, _params, signal) => {
     switch (method) {
       case "query.mongoSqlPlan":
@@ -664,6 +661,8 @@ describe("App execution flow", () => {
     renderApp();
     fireEvent.click((await screen.findAllByRole("button", { name: "New connection" })).at(-1)!);
     fireEvent.change(screen.getByPlaceholderText("My connection"), { target: { value: "First database" } });
+    fireEvent.change(screen.getByPlaceholderText("127.0.0.1"), { target: { value: "localhost" } });
+    fireEvent.change(screen.getByRole("textbox", { name: "User" }), { target: { value: "postgres" } });
     fireEvent.click(screen.getByRole("button", { name: "Save connection" }));
 
     await waitFor(() => expect(call).toHaveBeenCalledWith("metadata.introspect", { connectionId: "conn-new" }));
@@ -677,18 +676,17 @@ describe("App execution flow", () => {
   });
 
   it("writes Save As and opens selected SQL files in new tabs", async () => {
-    vi.mocked(pickSavePath).mockResolvedValue("/tmp/report.sql");
-    vi.mocked(pickOpenPath).mockResolvedValue("/tmp/import.sql");
-    vi.mocked(readSqlFile).mockResolvedValue("SELECT imported");
+    vi.mocked(saveSqlFile).mockResolvedValue("/tmp/report.sql");
+    vi.mocked(openSqlFile).mockResolvedValue({ path: "/tmp/import.sql", contents: "SELECT imported" });
     renderApp();
 
     fireEvent.click(screen.getByRole("button", { name: "Save Tab" }));
-    await waitFor(() => expect(writeSqlFile).toHaveBeenCalledWith("/tmp/report.sql", "SELECT 1"));
+    await waitFor(() => expect(saveSqlFile).toHaveBeenCalledWith(expect.stringMatching(/\.sql$/u), "SELECT 1"));
     expect(await screen.findByText("report")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "More actions" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "Open saved tab" }));
-    await waitFor(() => expect(readSqlFile).toHaveBeenCalledWith("/tmp/import.sql"));
+    await waitFor(() => expect(openSqlFile).toHaveBeenCalledTimes(1));
     expect(await screen.findByText("import")).toBeTruthy();
   });
 
