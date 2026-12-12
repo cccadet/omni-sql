@@ -1,4 +1,5 @@
 import { mongoCommandSql } from "../lib/mongo-command";
+import { textToInsertAtCursor } from "../lib/insert-text";
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef } from "react";
 import MonacoEditor, { type BeforeMount } from "@monaco-editor/react";
 import type * as monaco from "monaco-editor";
@@ -129,14 +130,9 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(
         const sel = editor.getSelection();
         const model = editor.getModel();
         if (!sel || !model) return;
-        // A statement goes on its own lines instead of gluing onto the text around the cursor.
-        let insert = text;
-        if (asStatement || text.includes("\n")) {
-          const before = model.getValueInRange({ startLineNumber: sel.startLineNumber, startColumn: 1, endLineNumber: sel.startLineNumber, endColumn: sel.startColumn });
-          const after = model.getValueInRange({ startLineNumber: sel.endLineNumber, startColumn: sel.endColumn, endLineNumber: sel.endLineNumber, endColumn: model.getLineMaxColumn(sel.endLineNumber) });
-          if (before.trim() !== "") insert = `\n${insert}`;
-          if (after.trim() !== "") insert = `${insert}\n`;
-        }
+        const before = model.getValueInRange({ startLineNumber: sel.startLineNumber, startColumn: 1, endLineNumber: sel.startLineNumber, endColumn: sel.startColumn });
+        const after = model.getValueInRange({ startLineNumber: sel.endLineNumber, startColumn: sel.endColumn, endLineNumber: sel.endLineNumber, endColumn: model.getLineMaxColumn(sel.endLineNumber) });
+        const insert = textToInsertAtCursor(text, before, after, asStatement);
         editor.executeEdits("sidebar-insert", [{ range: sel, text: insert }]);
         editor.focus();
       },

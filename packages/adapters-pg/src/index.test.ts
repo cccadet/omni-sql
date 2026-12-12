@@ -509,3 +509,13 @@ test("row cap follows trailing literals and quoted identifiers, preserving comme
   await adapter.explain("SELECT 1");
   assert.equal(released, true);
 });
+
+test("new pool clients use the local time zone", async () => {
+  const adapter = new PostgresAdapter(cfg());
+  const pool = (adapter as unknown as { pool: Pool }).pool;
+  const queries: string[] = [];
+  pool.emit("connect", { query: async (sql: string) => { queries.push(sql); return {}; } } as never);
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  assert.deepEqual(queries, [`SET TIME ZONE '${zone}'`]);
+  await adapter.close();
+});
