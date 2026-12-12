@@ -174,7 +174,7 @@ export class MysqlAdapter extends CachedAdapter implements Adapter {
       query.once("fields", (fields: FieldPacket[]) => {
         columns = fields.map((field) => ({
           name: field.name,
-          dataType: field.type?.toString() ?? "unknown",
+          dataType: mysqlFieldTypeName(field),
           nullable: true,
         }));
       });
@@ -242,3 +242,28 @@ function parseEndpoint(
 }
 
 export type { Pool, PoolConnection };
+
+/**
+ * mysql2 reports column types as protocol codes; local analysis maps column
+ * types by name, so a bare code (`"3"`) would import every column as text.
+ */
+export function mysqlFieldTypeName(field: Partial<Pick<FieldPacket, "type" | "columnLength" | "decimals" | "flags" | "characterSet">>): string {
+  const decimals = field.decimals ?? 0;
+  switch (field.type) {
+    case 0: case 246: {
+      const unsigned = (Number(field.flags ?? 0) & 32) !== 0;
+      const length = field.columnLength ?? 0;
+      const precision = Math.min(38, Math.max(1, length - (decimals > 0 ? 1 : 0) - (unsigned ? 0 : 1)));
+      return `decimal(${precision},${Math.min(decimals, precision)})`;
+    }
+    case 1: case 2: case 3: case 8: case 9: case 13: return "bigint";
+    case 4: case 5: return "double";
+    case 10: case 14: return "date";
+    case 7: case 12: return "timestamp";
+    case 11: return "time";
+    case 245: return "json";
+    case 249: case 250: case 251: case 252:
+      return field.characterSet === 63 ? "blob" : "text";
+    default: return "varchar";
+  }
+}

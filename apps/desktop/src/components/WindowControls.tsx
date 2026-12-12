@@ -1,3 +1,4 @@
+import type { MouseEvent as ReactMouseEvent } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { DismissRegular, MaximizeRegular, SubtractRegular } from "@fluentui/react-icons";
 import { useLanguage } from "../i18n";
@@ -20,5 +21,31 @@ export function WindowControls() {
       <button type="button" aria-label={t("maximizeWindow")} title={t("maximizeWindow")} onClick={() => void appWindow.toggleMaximize()}><MaximizeRegular fontSize={14} /></button>
       <button type="button" className="is-close" aria-label={t("closeWindow")} title={t("closeWindow")} onClick={() => void appWindow.close()}><DismissRegular fontSize={16} /></button>
     </div>
+  );
+}
+
+const RESIZE_EDGES = [
+  ["North", "n"], ["South", "s"], ["East", "e"], ["West", "w"],
+  ["NorthEast", "ne"], ["NorthWest", "nw"], ["SouthEast", "se"], ["SouthWest", "sw"],
+] as const;
+
+/**
+ * Without the native frame the window loses its resize borders, so thin edge
+ * strips start the OS resize. A maximized window has no edges to drag.
+ */
+export function WindowResizeHandles() {
+  if (!usesCustomTitleBar()) return null;
+  const appWindow = getCurrentWindow();
+  const start = (direction: (typeof RESIZE_EDGES)[number][0]) => (event: ReactMouseEvent) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    void appWindow.isMaximized().then((maximized) => maximized ? undefined : appWindow.startResizeDragging(direction)).catch(() => undefined);
+  };
+  return (
+    <>
+      {RESIZE_EDGES.map(([direction, edge]) => (
+        <div key={edge} aria-hidden className={`omni-resize-handle is-${edge}`} onMouseDown={start(direction)} />
+      ))}
+    </>
   );
 }

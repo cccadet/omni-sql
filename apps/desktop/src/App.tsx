@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Button, Combobox, Dialog,DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, Dropdown, Input, Menu, MenuDivider, MenuItem, MenuList, MenuPopover, MenuTrigger, MessageBar, MessageBarBody, Option, Radio, RadioGroup, Title1, tokens } from "@fluentui/react-components";
+import { Button, Combobox, Dialog,DialogActions, DialogBody, DialogContent, DialogSurface, DialogTitle, Dropdown, Input, Menu, MenuDivider, MenuItem, MenuList, MenuPopover, MenuTrigger, MessageBar, MessageBarBody, Option, Radio, RadioGroup, Text, Title1, tokens } from "@fluentui/react-components";
 import { AddRegular, AppsListRegular, FolderRegular, ArrowSwapRegular, ArrowSyncRegular, SignOutRegular, BookRegular, DatabaseRegular, DocumentArrowUpRegular, FolderOpenRegular, HistoryRegular, NavigationRegular, PanelLeftRegular, SaveRegular, SettingsRegular, WeatherSunnyRegular, WeatherMoonRegular } from "@fluentui/react-icons";
 import { getVersion } from "@tauri-apps/api/app";
 import { Channel, invoke } from "@tauri-apps/api/core";
@@ -28,7 +28,7 @@ import { ConnectionImportDialog } from "./components/ConnectionImportDialog";
 import { buildConnectionExport } from "./lib/connection-import";
 import { loadConnectionUsage, recordConnectionUse } from "./lib/recent-connections";
 import { sortByName } from "./lib/sort-by-name";
-import { usesCustomTitleBar, WindowControls } from "./components/WindowControls";
+import { usesCustomTitleBar, WindowControls, WindowResizeHandles } from "./components/WindowControls";
 import { Editor, type EditorHandle } from "./components/Editor";
 import { ResultsGrid } from "./components/ResultsGrid";
 import { StatusBar, type ConnectionHealth, type McpVisualState, type UpdateCheckStatus, type UpdateInfo } from "./components/StatusBar";
@@ -319,6 +319,14 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
   const [formatterSettings, setFormatterSettings] = useState<FormatterSettings>(loadFormatterSettings);
   const [cursorPosition, setCursorPosition] = useState<{ line: number; column: number } | null>(null);
   const [busyMsg, setBusyMsg] = useState<string | null>(null);
+  const [pendingConnectionSwitch, setPendingConnectionSwitch] = useState<string | null>(null);
+  const transientStatusTimer = useRef<number | undefined>(undefined);
+  /** Short confirmation in the status bar that clears itself. */
+  const showTransientStatus = useCallback((message: string) => {
+    window.clearTimeout(transientStatusTimer.current);
+    setBusyMsg(message);
+    transientStatusTimer.current = window.setTimeout(() => setBusyMsg((current) => current === message ? null : current), 4_000);
+  }, []);
   const [metadataRefreshConfirmOpen, setMetadataRefreshConfirmOpen] = useState(false);
   const [metadataRefreshFailures, setMetadataRefreshFailures] = useState<Record<string, true>>({});
   const [metadataRefreshing, setMetadataRefreshing] = useState<Record<string, true>>({});
@@ -342,6 +350,10 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
   const [diagnostics, setDiagnostics] = useState<SqlDiagnostic[]>([]);
   const [connectionHealth, setConnectionHealth] = useState<ConnectionHealth>("unknown");
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
+  const [appVersion, setAppVersion] = useState<string | undefined>(undefined);
+  useEffect(() => {
+    void getVersion().then(setAppVersion).catch(() => undefined);
+  }, []);
   const [updateCheckStatus, setUpdateCheckStatus] = useState<UpdateCheckStatus | null>(null);
   // Portable copies cannot be replaced by the installer, so updates open the release page.
   const [portableInstall, setPortableInstall] = useState(false);
@@ -980,7 +992,7 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
       setConnectionHealth("online");
       await loadConnections();
       await loadSidebarData(connectionId);
-      updateTab(tabId, { error: null });
+      updateTab(tabId, { error: null, notice: null });
     } catch (e) {
       setMetadataRefreshFailures((previous) => ({ ...previous, [connectionId]: true }));
       updateTab(tabId, { error: `${t("error")}: ${e instanceof Error ? e.message : String(e)}` });
@@ -1008,13 +1020,37 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
     setMetadataRefreshConfirmOpen(true);
   }, [activeConnectionId, activeConnection, activeDialect, loadSidebarData]);
 
-  const onSelectConnection = useCallback(
-    async (id: string) => {
-      updateTab(activeTab.id, { connectionId: id });
+  const bindConnection = useCallback(
+    async (id: string, target: "this-tab" | "new-tab") => {
+      setPendingConnectionSwitch(null);
+      if (target === "new-tab") {
+        addTab(id);
+      } else {
+        const tabId = activeTab.id;
+        updateTab(tabId, { connectionId: id, error: null, notice: null, latestSqlExecutionError: null });
+        // Results belong to the previous connection; keeping them under the new one misleads.
+        setResult(null, tabId);
+        setEditability(null, tabId);
+        setPlanText(null, tabId);
+      }
       setConnectionUsage((usage) => recordConnectionUse(usage, id));
       await loadSidebarData(id);
     },
-    [activeTab.id, updateTab, loadSidebarData],
+    [activeTab.id, addTab, updateTab, loadSidebarData, setEditability, setPlanText, setResult],
+  );
+
+  const onSelectConnection = useCallback(
+    async (id: string) => {
+      if (id === activeTab.connectionId) return;
+      // A tab with real SQL on another connection asks first: running it on the wrong database is easy.
+      const hasWork = activeTab.connectionId !== null && activeTab.sql.trim() !== "" && activeTab.sql.trim() !== "SELECT 1";
+      if (hasWork) {
+        setPendingConnectionSwitch(id);
+        return;
+      }
+      await bindConnection(id, "this-tab");
+    },
+    [activeTab.connectionId, activeTab.sql, bindConnection],
   );
 
   const onAddConnection = useCallback(() => {
@@ -1165,12 +1201,17 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
       setSidebarCache((previous) => { const next = { ...previous }; delete next[connectionId]; return next; });
       return;
     }
-    if (!activeTab.connectionId) {
-      updateTab(activeTab.id, { connectionId });
+    // A new connection opens where the user can use it: the empty tab, or a new tab
+    // so the current tab keeps its connection. Editing keeps the tab as it is.
+    let tabId = activeTab.id;
+    if (!activeTab.connectionId) updateTab(activeTab.id, { connectionId });
+    else if (activeTab.connectionId !== connectionId && !connections.some((known) => known.id === connectionId)) {
+      tabId = addTab(connectionId);
     }
+    showTransientStatus(t("connectionSaved"));
     await loadConnections();
-    await introspectConnection(connectionId, activeTab.id);
-  }, [activeTab.connectionId, activeTab.id, introspectConnection, loadConnections, updateTab]);
+    await introspectConnection(connectionId, tabId);
+  }, [activeTab.connectionId, activeTab.id, addTab, connections, introspectConnection, loadConnections, showTransientStatus, t, updateTab]);
 
   const handleAutocomplete = useCallback(
     async (cursor: number, sql = "", signal?: AbortSignal): Promise<Suggestion[]> => {
@@ -1228,12 +1269,13 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
     setDiagnostics((current) => current.filter((item) => item !== diagnostic));
   }, [activeTab.id, activeTab.sql, updateTabSql, activeDialect]);
 
-  const pushHistory = useCallback((sql: string, ok: boolean) => {
+  const pushHistory = useCallback((sql: string, ok: boolean, connection?: { id: string; label: string }) => {
     const entry: HistoryEntry = {
       id: makeHistoryId(),
       sql,
       ok,
       executedAt: new Date().toISOString(),
+      ...(connection ? { connectionLabel: connection.label, connectionId: connection.id } : {}),
     };
     setHistory((prev) => [entry, ...prev].slice(0, 50));
   }, []);
@@ -1266,7 +1308,7 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
       const riskAccepted = executionRiskAccepted || warningTrusted;
       const tabId = activeTab.id;
       if (activeQueriesRef.current.has(tabId)) return;
-      updateTab(tabId, { error: null });
+      updateTab(tabId, { error: null, notice: null });
       const executionSequence = ++executionSequenceRef.current;
       latestSequenceRef.current.set(tabId, executionSequence);
       const isLatest = () => latestSequenceRef.current.get(tabId) === executionSequence;
@@ -1334,12 +1376,12 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
         outcome = "ok";
         setResult(lastResult, tabId);
         setAnalysisSourceSql(sqls.at(-1) ?? null, tabId);
-        updateTab(activeTab.id, { error: null, latestSqlExecutionError: null });
+        updateTab(activeTab.id, { error: null, notice: null, latestSqlExecutionError: null });
         ++connectionHealthCheckRef.current;
         setConnectionHealth("online");
         // A preview is generated SQL, not what the user wrote: keep it out of history and row editing.
         if (ctePreview !== undefined) return;
-        pushHistory(sqls.join(";\n"), true);
+        pushHistory(sqls.join(";\n"), true, activeConnection);
         if (activeDialect !== "s3" && activeDialect !== "duckdb" && activeDialect !== "mongodb") void backend
           .call<RowEditability>("query.analyzeEditability", { connectionId: activeConnectionId, sql: joinedSql })
           .then((nextEditability) => {
@@ -1360,7 +1402,12 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
           });
       } catch (e) {
         if (activeQueriesRef.current.get(tabId) !== activeQuery) return;
-        if (!activeQuery.cancelPromise) outcome = "error";
+        if (activeQuery.cancelPromise) {
+          // The user asked for this; the driver's abort text ("signal is aborted…") is not an error.
+          updateTab(activeTab.id, { error: null, notice: t("queryCancelled"), latestSqlExecutionError: null });
+          return;
+        }
+        outcome = "error";
         const executionError = sqlExecutionErrorFrom(e);
         updateTab(activeTab.id, {
           error: e instanceof Error ? e.message : String(e),
@@ -1382,7 +1429,7 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
             if (executedSql === activeTab.sql) setDiagnostics(response.diagnostics);
           })
           .catch(() => undefined);
-        pushHistory(executedSql, false);
+        pushHistory(executedSql, false, activeConnection);
       } finally {
         activeQuery.finished = true;
         finishQuery(activeQuery);
@@ -1432,7 +1479,7 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
     activeQueriesRef.current.set(tabId, activeQuery);
     setRunning(true, tabId);
     setBusyMsg(t("analysisExportCsv"));
-    updateTab(activeTab.id, { error: null });
+    updateTab(activeTab.id, { error: null, notice: null });
     try {
       await exportAnalysis({ workspaceId: "local-duckdb", sql: analysisSourceSql, path, format: "csv", delimiter, operationId });
     } catch (cause) {
@@ -1448,7 +1495,7 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
     const original = editorRef.current?.getAllText() ?? activeTab.sql;
     const revision = getTabRevision(activeTab.id);
     const sql = mongoCommandSql(original) ?? original;
-    updateTab(activeTab.id, { error: null });
+    updateTab(activeTab.id, { error: null, notice: null });
     try {
       const response = await backend.call<{ query: string }>("query.mongoConvert", { connectionId: activeConnectionId, sql });
       const applied = compareAndSwapTabSql(activeTab.id, revision, original, response.query, () =>
@@ -1502,6 +1549,8 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
   const handlePreviewCte = useCallback((statement: string, offset: number) => {
     if (!activeConnectionId) return;
     if (activeDialect === "mongodb") { updateTab(activeTab.id, { error: t("ctePreviewMongo") }); return; }
+    // One query per tab: say so instead of ignoring the click.
+    if (activeQueriesRef.current.has(activeTab.id)) { showTransientStatus(t("queryAlreadyRunning")); return; }
     const preview = buildCtePreview(statement, offset, activeDialect);
     if (!preview.ok) {
       const message = t(CTE_PREVIEW_ERRORS[preview.reason]).replace("{name}", "cteName" in preview ? preview.cteName : "");
@@ -1510,7 +1559,7 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
       return;
     }
     void runSqlSequence([preview.sql], t("ctePreviewRunning").replace("{name}", preview.cteName), false, preview.cteName);
-  }, [activeConnectionId, activeDialect, activeTab.id, runSqlSequence, setCtePreviewName, updateTab, t]);
+  }, [activeConnectionId, activeDialect, activeTab.id, runSqlSequence, setCtePreviewName, showTransientStatus, updateTab, t]);
 
   const handleRunChoice = useCallback(
     (choice: "current" | "all") => {
@@ -1547,6 +1596,10 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
     const tabId = activeTab.id;
     setBusyMsg(t("explaining"));
     setPlanText(null, tabId);
+    // The plan replaces the previous run's outcome; its status and rows no longer apply.
+    setResult(null, tabId);
+    setEditability(null, tabId);
+    updateTab(tabId, { error: null, notice: null });
     const explanation = activeConnection?.dialect === "mongodb" && activeTab.mongoSqlMode
       ? runMongoSql(activeConnectionId, sql, activeTab.queryLimit, `mongo-explain-${crypto.randomUUID()}`, true).then((result) => ({ textual: result.rows.map((row) => row.join("\n")).join("\n") }))
       : backend.call<{ textual: string }>("query.explain", { connectionId: activeConnectionId, sql });
@@ -1554,7 +1607,7 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
       .then((res) => setPlanText(res.textual, tabId))
       .catch((e) => updateTab(activeTab.id, { error: e instanceof Error ? e.message : String(e) }))
       .finally(() => setBusyMsg(null));
-  }, [activeConnectionId, activeConnection, activeTab, setPlanText, updateTab, t]);
+  }, [activeConnectionId, activeConnection, activeTab, setEditability, setPlanText, setResult, updateTab, t]);
 
   const handleCellEdit = useCallback(
     async (rowIndex: number, colIndex: number, value: unknown) => {
@@ -1734,8 +1787,14 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
   // The MCP UI bridge resolves the target connection and rechecks it after each await.
   const getMcpSchemaSummary = useCallback(async (connectionId: string, args: McpToolArgsByName["getSchemaSummary"] = {}): Promise<McpToolResultByName["getSchemaSummary"]> => {
     const s3 = connectionsRef.current.find((connection) => connection.id === connectionId && connection.dialect === "s3");
+    const local = connectionsRef.current.some((connection) => connection.id === connectionId && connection.dialect === "duckdb");
     // S3 tables come from the bucket listing; their columns are read lazily, so MCP gets names only.
-    const response: { relations: RelationInfo[] } = s3
+    // Local DuckDB lives in the Rust engine, not the backend, so its tables are the local datasets.
+    const response: { relations: RelationInfo[] } = local
+      ? { relations: [...await listAnalysisDatasets("local-duckdb"), ...await listAnalysisDatasets("federated")]
+        .map((dataset) => ({ schema: "main", name: dataset.relationName, kind: "table" as const,
+          columns: dataset.columns.map((column) => ({ name: column.name, dataType: column.dataType, nullable: column.nullable, isPrimaryKey: false })) })) }
+      : s3
       ? { relations: (s3CatalogRef.current[connectionId] ?? (await discoverS3CatalogRef.current(s3)).sources)
         .map((source) => ({ schema: source.schema, name: source.name, kind: "table" as const })) }
       : await backend.call<{ relations: RelationInfo[] }>("metadata.listRelations", {
@@ -1775,7 +1834,7 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
     schema: string,
     table: string,
   ): Promise<McpToolResultByName["getTableIndexes"]> => {
-    if (connectionsRef.current.some((connection) => connection.id === connectionId && connection.dialect === "s3")) return { connectionId, indexes: [] };
+    if (connectionsRef.current.some((connection) => connection.id === connectionId && (connection.dialect === "s3" || connection.dialect === "duckdb"))) return { connectionId, indexes: [] };
     const response = await backend.call<{ indexes: McpToolResultByName["getTableIndexes"]["indexes"] }>(
       "metadata.listIndexes",
       { connectionId, schema, table },
@@ -1812,6 +1871,8 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
       }
       if (mcpProposalResolverRef.current) { resolve("rejected"); return; }
       mcpProposalResolverRef.current = resolve;
+      // The approval must be on top: a still-open MCP panel would cover it.
+      setMcpDialogOpen(false);
       const { activeTab, activeConnection } = mcpStateRef.current;
       const isActiveTab = activeTab?.id === args.tabId;
       setMcpProposal({
@@ -1834,6 +1895,7 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
       mcpProposalResolverRef.current = (outcome, connectionId) => resolve(outcome === "approved" && connectionId ? { outcome, connectionId } : { outcome: outcome === "approved" ? "stale" : outcome });
       const state = mcpStateRef.current;
       const label = state.connections.find((connection) => connection.id === args.connectionId)?.label ?? args.connectionId;
+      setMcpDialogOpen(false);
       setMcpProposal({
         kind: "execute",
         tabId: state.activeTab?.id ?? "",
@@ -1884,8 +1946,10 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
       resolveMcpProposal("stale");
       return;
     }
+    // The previous run's error was about the SQL that was just replaced.
+    updateTab(mcpProposal.tabId, { error: null, notice: null });
     resolveMcpProposal("approved");
-  }, [compareAndSwapTabSql, mcpProposal, resolveMcpProposal]);
+  }, [compareAndSwapTabSql, mcpProposal, resolveMcpProposal, updateTab]);
 
   useEffect(() => {
     if (!mcpProposal?.expiresAt) return;
@@ -2007,6 +2071,7 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
           {name === "dark" ? <WeatherSunnyRegular fontSize={18} /> : <WeatherMoonRegular fontSize={18} />}
         </button>
         <WindowControls />
+        <WindowResizeHandles />
       </header>
 
       <div className="omni-editor-controls" style={{ gridColumn: 2, gridRow: 2, minWidth: 0 }}>
@@ -2165,7 +2230,7 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
 
       <section style={{ gridColumn: 2, gridRow: 5, minHeight: 0, overflow: "hidden", display: "flex", flexDirection: "column" }}>
         {ctePreviewName !== null && <output className="omni-cte-preview-banner">{t("ctePreviewResult").replace("{name}", ctePreviewName)}</output>}
-        <div style={{ flex: 1, minHeight: 0 }}><ResultsGrid running={running} result={result} error={activeTab.error} planText={planText} editability={editability} relations={sidebarData?.relations ?? []} onLookupRelated={(source, value) => backend.call<QueryResult>("relation.lookup", { connectionId: activeConnectionId, source, value })} onCellEdit={handleCellEdit} onInsertRow={handleInsertRow} onExportFullCsv={activeDialect === "duckdb" && result && analysisSourceSql ? exportFullLocalCsv : undefined} emptyState={{ target: resultsTarget, limit: activeTab.queryLimit, onOpenHistory: () => setHistoryOpen(true) }} /></div>
+        <div style={{ flex: 1, minHeight: 0 }}><ResultsGrid running={running} result={result} error={activeTab.error} notice={activeTab.notice ?? null} planText={planText} editability={editability} relations={sidebarData?.relations ?? []} onLookupRelated={(source, value) => backend.call<QueryResult>("relation.lookup", { connectionId: activeConnectionId, source, value })} onCellEdit={handleCellEdit} onInsertRow={handleInsertRow} onExportFullCsv={activeDialect === "duckdb" && result && analysisSourceSql ? exportFullLocalCsv : undefined} emptyState={{ target: resultsTarget, limit: activeTab.queryLimit, onOpenHistory: () => setHistoryOpen(true) }} /></div>
       </section>
 
       <div style={{ gridColumn: "1 / -1", gridRow: 6 }}>
@@ -2318,6 +2383,7 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
       </Dialog>
 
       <FormatSettings
+        appVersion={appVersion}
         open={formatSettingsOpen}
         dialect={activeDialect}
         settings={formatterSettings}
@@ -2345,7 +2411,7 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
         open={commandLibraryOpen}
         dialect={activeDialect}
         onClose={() => setCommandLibraryOpen(false)}
-        onInsert={(sql) => editorRef.current?.insertAtCursor(sql)}
+        onInsert={(sql) => editorRef.current?.insertAtCursor(sql, true)}
       />
 
       <ExecutionRiskDialog
@@ -2366,7 +2432,8 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
         }}
       />
 
-      <HistoryPanel open={historyOpen} entries={history} onClose={() => setHistoryOpen(false)} onClear={onClearHistory} />
+      <HistoryPanel open={historyOpen} entries={history} onClose={() => setHistoryOpen(false)} onClear={onClearHistory}
+        onOpenInNewTab={(sql, connectionId) => { setHistoryOpen(false); const tab = makeTab({ title: t("history"), sql, connectionId: connectionId && connections.some((item) => item.id === connectionId) ? connectionId : activeConnectionId }); setTabs((previous) => [...previous, tab]); selectTab(tab.id); }} />
 
       <VariablesDialog
         open={variablesOpen}
@@ -2402,6 +2469,21 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
         onClose={() => setConnectionImportOpen(false)}
         onImported={async () => { await loadConnectionGroups(); await loadConnections(); }}
       />
+      <Dialog open={pendingConnectionSwitch !== null} onOpenChange={(_, data) => { if (!data.open) setPendingConnectionSwitch(null); }}>
+        <DialogSurface className="omni-standard-dialog">
+          <DialogBody className="omni-dialog-body">
+            <DialogTitle>{t("switchConnectionTitle").replace("{connection}", connections.find((item) => item.id === pendingConnectionSwitch)?.label ?? "")}</DialogTitle>
+            <DialogContent>
+              <Text>{t("switchConnectionBody").replace("{tab}", activeTab.title).replace("{connection}", activeConnection?.label ?? "")}</Text>
+            </DialogContent>
+            <DialogActions className="omni-dialog-actions">
+              <Button appearance="subtle" onClick={() => setPendingConnectionSwitch(null)}>{t("cancel")}</Button>
+              <Button onClick={() => { if (pendingConnectionSwitch) void bindConnection(pendingConnectionSwitch, "this-tab"); }}>{t("switchConnectionThisTab")}</Button>
+              <Button appearance="primary" onClick={() => { if (pendingConnectionSwitch) void bindConnection(pendingConnectionSwitch, "new-tab"); }}>{t("switchConnectionNewTab")}</Button>
+            </DialogActions>
+          </DialogBody>
+        </DialogSurface>
+      </Dialog>
       <McpEditDialog
         proposal={mcpProposal}
         connections={connections}

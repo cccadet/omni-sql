@@ -501,7 +501,8 @@ export function autocompleteTier1(input: string, cursor: number, meta: MetadataS
           label: relation.name,
           detail: relation.schema,
           ...(insertText === undefined ? {} : { insertText }),
-          relevance: 90,
+          // Catalog schemas (INFORMATION_SCHEMA, pg_catalog, sys…) hold dozens of tables; user tables come first.
+          relevance: SYSTEM_SCHEMAS.has(relation.schema.toLowerCase()) ? 70 : 90,
         };
       })
       .filter((suggestion) => !partial || suggestion.label.toLowerCase().startsWith(partial.toLowerCase()));
@@ -606,3 +607,5 @@ export function autocompleteTier1(input: string, cursor: number, meta: MetadataS
   }
   return result;
 }
+
+const SYSTEM_SCHEMAS = new Set(["information_schema", "pg_catalog", "sys", "mysql", "performance_schema"]);

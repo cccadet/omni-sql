@@ -1655,6 +1655,19 @@ impl DataEngine {
                 remote.execute_batch(&statement)
                     .map_err(|error| format!("failed to register S3 source: {error}"))?;
             }
+            // Autocomplete offers bare table names; a name found in exactly one bucket also
+            // resolves unqualified through a main alias. Ambiguous names stay bucket-qualified.
+            let mut main_aliases = HashSet::new();
+            for source in &request.sources {
+                let lower = source.name.to_ascii_lowercase();
+                let unique = request.sources.iter().filter(|other| other.name.eq_ignore_ascii_case(&source.name)).count() == 1;
+                if unique && !source.schema.eq_ignore_ascii_case("main") && main_aliases.insert(lower) {
+                    remote.execute_batch(&format!(
+                        "CREATE VIEW main.{1} AS SELECT * FROM {0}.{1}",
+                        quote_identifier(&source.schema), quote_identifier(&source.name),
+                    )).map_err(|error| format!("failed to alias S3 source: {error}"))?;
+                }
+            }
             let local_datasets_staged = !local_datasets.is_empty();
             if local_datasets_staged {
                 // Staging copies whole local tables into this in-memory reader; give it the spill directory first.
@@ -1673,7 +1686,7 @@ impl DataEngine {
                 let relation_name = dataset.relation_name.clone();
                 let workspace_id = dataset.workspace_id.clone();
                 // Unqualified names resolve in main only, so this alias never shadows an S3 bucket schema's views.
-                let shadows_source = request.sources.iter().any(|source|
+                let shadows_source = main_aliases.contains(&relation_name.to_ascii_lowercase()) || request.sources.iter().any(|source|
                     source.schema.eq_ignore_ascii_case("main") && source.name.eq_ignore_ascii_case(&relation_name));
                 if dataset.linked {
                     // An empty stand-in now; filled with what the query needs once every relation exists.
@@ -2069,10 +2082,10 @@ impl DataEngine {
         );
         let mut statement = connection
             .prepare(&bounded_sql)
-            .map_err(|error| format!("invalid analytical SQL: {error}"))?;
+            .map_err(|error| format!("invalid analytical SQL: {}", without_preview_wrapper(&error.to_string())))?;
         let mut cursor = statement
             .query([])
-            .map_err(|error| format!("analytical query failed: {error}"))?;
+            .map_err(|error| format!("analytical query failed: {}", without_preview_wrapper(&error.to_string())))?;
         let executed = cursor
             .as_ref()
             .ok_or_else(|| "analytical query did not expose result metadata".to_string())?;
@@ -2575,7 +2588,7 @@ fn normalize_arrow_columns(fields: &arrow::datatypes::Fields) -> Result<Vec<Data
         let original_name = field.name().clone();
         let base = if original_name.trim().is_empty() { format!("column_{}", index + 1) } else { original_name.trim().to_string() };
         let mut name = base.clone();
-        let mut suffix = 2;
+        let mut suffix = 1; // DuckDB names a repeated column id_1; match it.
         while !used.insert(name.to_lowercase()) {
             name = format!("{base}_{suffix}");
             suffix += 1;
@@ -2943,7 +2956,7 @@ fn normalize_columns(columns: &[ImportColumn]) -> Result<Vec<DatasetColumn>, Str
                 column.name.trim().to_string()
             };
             let mut name = base.clone();
-            let mut suffix = 2;
+            let mut suffix = 1;
             while !used.insert(name.to_lowercase()) {
                 name = format!("{base}_{suffix}");
                 suffix += 1;
@@ -3558,6 +3571,18 @@ fn now_ms() -> Result<u64, String> {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_millis() as u64)
         .map_err(|error| format!("system clock is before the Unix epoch: {error}"))
+}
+
+/// DuckDB echoes the failing statement ("LINE 1: SELECT * FROM (…) AS __omni_analysis_preview…")
+/// with a caret line. That is our wrapper, not the user's SQL, so keep only the message.
+fn without_preview_wrapper(message: &str) -> String {
+    let kept = message
+        .lines()
+        .take_while(|line| !line.trim_start().starts_with("LINE "))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let trimmed = kept.trim_end();
+    if trimmed.is_empty() { message.to_string() } else { trimmed.to_string() }
 }
 
 #[cfg(test)]
@@ -4771,7 +4796,7 @@ mod tests {
         import.columns[1].name = "id".into();
         let dataset = engine.import_result(import).unwrap();
         assert_eq!(dataset.columns[0].name, "id");
-        assert_eq!(dataset.columns[1].name, "id_2");
+        assert_eq!(dataset.columns[1].name, "id_1");
     }
 
     #[test]

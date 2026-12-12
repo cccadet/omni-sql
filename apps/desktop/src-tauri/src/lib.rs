@@ -2058,6 +2058,9 @@ pub fn run() {
                         log::warn!("failed to remove window decorations: {err}");
                     }
                 }
+                // The default 1280x800 can be taller than a laptop's work area, which puts the
+                // status bar behind the taskbar when the window is restored; fit it instead.
+                fit_window_to_work_area(&window);
             }
 
             // Spawn Node backend as a sidecar: HTTP JSON-RPC on port 41920.
@@ -2870,5 +2873,27 @@ mod tests {
             strip_verbatim_prefix(PathBuf::from("packages/mcp-server/dist/index.js")),
             PathBuf::from("packages/mcp-server/dist/index.js")
         );
+    }
+}
+
+fn fit_window_to_work_area(window: &tauri::WebviewWindow) {
+    let Ok(Some(monitor)) = window.current_monitor() else { return };
+    let area = monitor.work_area();
+    let (Ok(size), Ok(inner)) = (window.outer_size(), window.inner_size()) else { return };
+    let width = size.width.min(area.size.width);
+    let height = size.height.min(area.size.height);
+    if width == size.width && height == size.height { return; }
+    // set_size takes the inner size: leave room for the (possibly invisible) frame.
+    let frame_width = size.width.saturating_sub(inner.width);
+    let frame_height = size.height.saturating_sub(inner.height);
+    let inner_size = tauri::PhysicalSize::new(width.saturating_sub(frame_width), height.saturating_sub(frame_height));
+    if let Err(err) = window.set_size(inner_size) {
+        log::warn!("failed to fit window to the work area: {err}");
+        return;
+    }
+    let x = area.position.x + ((area.size.width - width) / 2) as i32;
+    let y = area.position.y + ((area.size.height - height) / 2) as i32;
+    if let Err(err) = window.set_position(tauri::PhysicalPosition::new(x, y)) {
+        log::warn!("failed to center window in the work area: {err}");
     }
 }

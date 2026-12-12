@@ -1,3 +1,4 @@
+/* global process, console, Buffer, setTimeout */
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -27,7 +28,11 @@ await build({
   banner: { js: "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);" },
   sourcemap: false,
   legalComments: "none",
-  define: { "process.env.NODE_ENV": '"production"' },
+  define: {
+    "process.env.NODE_ENV": '"production"',
+    // The HTTP MCP server is bundled here too; report the release version like stdio does.
+    __OMNI_SQL_VERSION__: JSON.stringify(process.env.VERSION ?? "0.0.0-dev"),
+  },
 });
 
 fs.writeFileSync(path.join(distDir, "package.json"), '{"type":"module"}\n');

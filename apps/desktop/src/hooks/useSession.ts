@@ -13,6 +13,8 @@ export interface QueryTab {
   filePath: string | null;
   savedSql: string | null;
   error: string | null;
+  /** Informational outcome of the last run (e.g. "Query cancelled"); never an error. */
+  notice?: string | null;
   latestSqlExecutionError: SqlExecutionError | null;
 }
 
@@ -105,11 +107,12 @@ export function useSession() {
     saveSession({ tabs, activeTabId, counter });
   }, [tabs, activeTabId, counter]);
 
-  const addTab = useCallback((connectionId?: string | null) => {
+  const addTab = useCallback((connectionId?: string | null): string => {
     setCounter((c) => c + 1);
     const newTab = makeTab({ title: `SQL ${counter + 1}`, connectionId: connectionId ?? null });
     setTabs((prev) => [...prev, newTab]);
     setActiveTabId(newTab.id);
+    return newTab.id;
   }, [counter]);
 
   const closeTab = useCallback(

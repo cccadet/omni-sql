@@ -83,11 +83,18 @@ export function McpStatusDialog({ open, onOpenChange, state, status, error }: Mc
     return () => { window.clearInterval(timer); };
   }, [open]);
 
+  // Keep Activity live: reload when the request counters change and every few seconds.
+  useEffect(() => {
+    if (!open || section !== "activity") return;
+    loadHistory();
+    const timer = window.setInterval(loadHistory, 5_000);
+    return () => { window.clearInterval(timer); };
+  }, [open, section, status?.inFlight, status?.queueSize]);
+
   const visibleHistory = (history ?? []).filter((entry) => historyFilter === "all" || (historyFilter === "error" ? entry.status === "error" : entry.status !== "completed" && entry.status !== "error"));
 
   const selectSection = (value: "configuration" | "activity") => {
     setSection(value);
-    if (value === "activity" && history === null && !historyLoading) loadHistory();
   };
 
   return (

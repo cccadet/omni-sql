@@ -71,7 +71,7 @@ body {
 .omni-analysis-editor { height: clamp(140px, 24vh, 260px); min-height: 140px; overflow: hidden; border: 1px solid var(--colorNeutralStroke2); border-radius: 4px; }
 .omni-analysis-results { flex: 1; min-height: 0; overflow: hidden; border: 1px solid var(--colorNeutralStroke2); border-radius: 4px; }
 .omni-analysis-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
-.omni-sidebar-objects-section { display: flex; flex: 1 1 0; min-height: 32px; flex-direction: column; overflow: hidden; border-bottom: 1px solid var(--colorNeutralStroke1); }
+.omni-sidebar-objects-section { display: flex; flex: 2 1 0; min-height: 32px; flex-direction: column; overflow: hidden; border-bottom: 1px solid var(--colorNeutralStroke1); }
 .omni-sidebar-objects-section.collapsed { flex: 0 0 32px; }
 .omni-sidebar-analysis-section { display: flex; flex: 1 1 55%; min-height: 32px; flex-direction: column; overflow: hidden; }
 .omni-sidebar-analysis-section.collapsed { flex: 0 0 32px; }
@@ -248,9 +248,20 @@ select option {
 .omni-toolbar-main { display: flex; flex: 1; flex-wrap: nowrap; align-items: center; gap: 8px; min-width: 0; overflow: hidden; }
 .omni-toolbar-main > .omni-toolbar-execution { flex-wrap: nowrap; }
 .omni-toolbar-limit { padding-left: 10px; border-left: 1px solid var(--colorNeutralStroke2); }
+/* Never let the row limit or the Mongo mode toggle shrink under each other. */
+.omni-toolbar-limit, .omni-toolbar-main > .omni-toolbar-execution, .omni-toolbar-main > .omni-toolbar-mongo-controls { flex-shrink: 0; }
+.omni-toolbar-main { container-type: inline-size; }
+@container (max-width: 480px) {
+  .omni-toolbar-limit .omni-toolbar-inline-label, .omni-toolbar-run-hint { display: none; }
+}
 .omni-toolbar-main > .omni-toolbar-mongo-controls { padding-left: 10px; border-left: 1px solid var(--colorNeutralStroke2); }
 .omni-toolbar-utilities { display: flex; flex-shrink: 0; align-items: center; gap: 4px; margin-left: auto; }
 .omni-toolbar-analyze.omni-toolbar-analyze { padding: 3px 8px; border: 1px solid var(--colorNeutralStroke1); font-size: 12px; white-space: nowrap; }
+.omni-toolbar.omni-toolbar { container-type: inline-size; }
+@container (max-width: 700px) {
+  .omni-toolbar-analyze-label { display: none; }
+  .omni-toolbar-analyze.omni-toolbar-analyze { min-width: 0; padding: 3px 6px; }
+}
 
 .omni-toolbar-inline-label {
   font-size: 12px;
@@ -298,6 +309,15 @@ select option {
   font-weight: 600;
   letter-spacing: 0.06em;
   text-transform: uppercase;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  user-select: none;
+}
+/* Narrow sidebar: the sync age yields its room to the section title. */
+.omni-sidebar-section-header { container-type: inline-size; }
+@container (max-width: 230px) {
+  .omni-sidebar-section-header .omni-sync-age { display: none; }
 }
 
 .omni-connection-actions {
@@ -709,6 +729,8 @@ button:focus-visible, select:focus-visible, [role="separator"]:focus-visible {
 .omni-csv-actions { justify-content: flex-end; }
 .omni-dialog-body > .fui-DialogTitle { flex: 0 0 auto; }
 .omni-dialog-body > .fui-DialogContent, .omni-dialog-form > .omni-dialog-body:not(:has(.fui-DialogContent)) { min-height: 0; overflow-y: auto; }
+/* In a scrolling flex column, children must not shrink: shrunk fields overflow onto their neighbours. */
+.omni-dialog-form > .omni-dialog-body:not(:has(.fui-DialogContent)) > * { flex-shrink: 0; }
 .omni-dialog-actions.omni-dialog-actions { flex: 0 0 auto; gap: 8px; padding: 12px 24px 20px; }
 .omni-dialog-actions .fui-Button { min-width: 88px; }
 .omni-analysis-import-heading { font-size: 12px; font-weight: 600; color: var(--colorNeutralForeground1); }
@@ -835,7 +857,7 @@ button:focus-visible, select:focus-visible, [role="separator"]:focus-visible {
 .omni-analysis-import-content.omni-analysis-import-content { display: flex; flex-direction: column; gap: 10px; }
 .omni-analysis-import-intro { margin: 0; color: var(--colorNeutralForeground3); line-height: 1.5; }
 .omni-analysis-import-options { display: grid; gap: 6px; }
-.omni-analysis-import-option.omni-analysis-import-option { align-items: flex-start; padding: 6px 4px; border: 1px solid var(--colorNeutralStroke1); border-radius: 6px; }
+.omni-analysis-import-option.omni-analysis-import-option { box-sizing: border-box; width: 100%; align-items: flex-start; padding: 6px 4px; border: 1px solid var(--colorNeutralStroke1); border-radius: 6px; }
 .omni-analysis-import-option:has(input:checked) { border-color: var(--colorBrandStroke1); background: var(--colorNeutralBackground3); }
 .omni-analysis-import-option .fui-Radio__label { display: grid; gap: 2px; }
 .omni-analysis-import-option .fui-Radio__label strong { font-weight: 600; }
@@ -1198,3 +1220,18 @@ button:focus-visible, select:focus-visible, [role="separator"]:focus-visible {
 .omni-mcp-dialog-actions.omni-manage-actions { margin: 0; }
 .omni-manage-footer-hint { flex: 1; color: var(--colorNeutralForeground3); font-size: 12px; }
 .omni-cte-preview-banner { flex: none; padding: 4px 12px; border-bottom: 1px solid var(--colorNeutralStroke2); background: var(--colorBrandBackground2); color: var(--colorBrandForeground2); font-size: 12px; font-weight: 600; }
+
+/* Frameless window (Windows): edge strips that start an OS resize. */
+.omni-resize-handle { position: fixed; z-index: 1000000; }
+.omni-resize-handle.is-n, .omni-resize-handle.is-s { left: 8px; right: 8px; height: 4px; cursor: ns-resize; }
+.omni-resize-handle.is-n { top: 0; }
+.omni-resize-handle.is-s { bottom: 0; }
+.omni-resize-handle.is-e, .omni-resize-handle.is-w { top: 8px; bottom: 8px; width: 4px; cursor: ew-resize; }
+.omni-resize-handle.is-e { right: 0; }
+.omni-resize-handle.is-w { left: 0; }
+.omni-resize-handle.is-ne, .omni-resize-handle.is-nw, .omni-resize-handle.is-se, .omni-resize-handle.is-sw { width: 8px; height: 8px; }
+.omni-resize-handle.is-ne { top: 0; right: 0; cursor: nesw-resize; }
+.omni-resize-handle.is-sw { bottom: 0; left: 0; cursor: nesw-resize; }
+.omni-resize-handle.is-nw { top: 0; left: 0; cursor: nwse-resize; }
+.omni-resize-handle.is-se { bottom: 0; right: 0; cursor: nwse-resize; }
+.omni-null-value { color: var(--colorNeutralForeground4); font-style: italic; font-size: 0.92em; }

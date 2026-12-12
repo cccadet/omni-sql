@@ -610,3 +610,30 @@ test("row update commits only a unique match", async () => {
     assert.deepEqual(events, [count === 1 ? "commit" : "rollback"]);
   }
 });
+
+test("normalizeOracleValue renders local wall-clock dates and keeps NUMBER scale", async () => {
+  const { normalizeOracleValue } = await import("./introspection.ts");
+  const local = new Date(2026, 0, 15, 9, 5, 3, 0);
+  assert.equal(normalizeOracleValue(local, oracledb.DB_TYPE_DATE, undefined), "2026-01-15 09:05:03");
+  assert.equal(normalizeOracleValue(local, oracledb.DB_TYPE_TIMESTAMP, undefined), "2026-01-15 09:05:03");
+  const withMs = new Date(2026, 0, 15, 9, 5, 3, 7);
+  assert.equal(normalizeOracleValue(withMs, oracledb.DB_TYPE_TIMESTAMP, undefined), "2026-01-15 09:05:03.007");
+  assert.equal(normalizeOracleValue(1.5, oracledb.DB_TYPE_NUMBER, 2), "1.50");
+  assert.equal(normalizeOracleValue(3, oracledb.DB_TYPE_NUMBER, 0), 3);
+  assert.equal(normalizeOracleValue("x", oracledb.DB_TYPE_VARCHAR, undefined), "x");
+});
+
+test("pool sessions use the temporal formats results are rendered in", async () => {
+  const { applyOracleSessionFormats } = await import("./oracle-adapter.ts");
+  const executed: string[] = [];
+  const ok = await new Promise<Error | undefined>((resolve) => {
+    applyOracleSessionFormats({ execute: (async (sql: string) => { executed.push(sql); return {}; }) as never }, "", resolve);
+  });
+  assert.equal(ok, undefined);
+  assert.match(executed[0]!, /NLS_DATE_FORMAT = 'YYYY-MM-DD HH24:MI:SS'/u);
+  const failure = new Error("ORA-00922");
+  const failed = await new Promise<Error | undefined>((resolve) => {
+    applyOracleSessionFormats({ execute: (async () => { throw failure; }) as never }, "", resolve);
+  });
+  assert.equal(failed, failure);
+});

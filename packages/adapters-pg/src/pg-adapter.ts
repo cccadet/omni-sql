@@ -53,6 +53,14 @@ export class PostgresAdapter extends CachedAdapter implements Adapter {
       statement_timeout: 30_000,
       ...(conn.directOptions ?? {}),
     });
+    // timestamptz values are returned as text in the session zone; use the
+    // desktop's zone so they read like local time instead of the server's.
+    const zone = localTimeZone();
+    if (zone) {
+      this.pool.on("connect", (client) => {
+        client.query(`SET TIME ZONE '${zone}'`).catch(() => undefined);
+      });
+    }
   }
 
   async connect(): Promise<void> {
@@ -288,3 +296,12 @@ function parseEndpoint(
 }
 
 export type { Pool, PoolClient };
+
+function localTimeZone(): string | null {
+  try {
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    return /^[A-Za-z0-9_+\-/]{1,64}$/.test(zone) ? zone : null;
+  } catch {
+    return null;
+  }
+}

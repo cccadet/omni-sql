@@ -132,6 +132,9 @@ export class OracleAdapter extends CachedAdapter implements Adapter {
         poolMin: 0,
         poolMax: 4,
         poolTimeout: 60,
+        // Results render temporal values as `YYYY-MM-DD HH24:MI:SS`; edits send
+        // them back as text, so the session must parse that same format.
+        sessionCallback: applyOracleSessionFormats,
       });
     }
     return this.poolPromise;
@@ -323,4 +326,16 @@ export class OracleAdapter extends CachedAdapter implements Adapter {
   dialectDescriptor() {
     return oracleDescriptor;
   }
+}
+
+/** Pool session callback: temporal formats that match how results render them. */
+export function applyOracleSessionFormats(
+  conn: Pick<oracledb.Connection, "execute">,
+  _tag: string,
+  done: (error?: Error) => void,
+): void {
+  conn.execute(
+    "ALTER SESSION SET NLS_DATE_FORMAT = 'YYYY-MM-DD HH24:MI:SS' " +
+    "NLS_TIMESTAMP_FORMAT = 'YYYY-MM-DD HH24:MI:SS.FF3'",
+  ).then(() => done(), (error: Error) => done(error));
 }

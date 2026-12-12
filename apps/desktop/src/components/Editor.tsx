@@ -1,4 +1,5 @@
 import { mongoCommandSql } from "../lib/mongo-command";
+import { textToInsertAtCursor } from "../lib/insert-text";
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef } from "react";
 import MonacoEditor, { type BeforeMount } from "@monaco-editor/react";
 import type * as monaco from "monaco-editor";
@@ -23,7 +24,8 @@ import { useLanguage } from "../i18n";
 import { formatDiagnosticHoverLabel } from "../lib/diagnostic-label";
 
 export interface EditorHandle {
-  insertAtCursor: (text: string) => void;
+  /** `asStatement` puts the text on its own lines, as a whole statement. */
+  insertAtCursor: (text: string, asStatement?: boolean) => void;
   getRunTarget: () => { selectionText: string | null; cursorOffset: number; currentStatement: SqlStatement | null };
   getStatements: () => SqlStatement[];
   getCurrentStatement: () => SqlStatement | null;
@@ -122,12 +124,16 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(
   useImperativeHandle(
     ref,
     () => ({
-      insertAtCursor: (text: string) => {
+      insertAtCursor: (text: string, asStatement = false) => {
         const editor = editorRef.current;
         if (!editor) return;
         const sel = editor.getSelection();
-        if (!sel) return;
-        editor.executeEdits("sidebar-insert", [{ range: sel, text }]);
+        const model = editor.getModel();
+        if (!sel || !model) return;
+        const before = model.getValueInRange({ startLineNumber: sel.startLineNumber, startColumn: 1, endLineNumber: sel.startLineNumber, endColumn: sel.startColumn });
+        const after = model.getValueInRange({ startLineNumber: sel.endLineNumber, startColumn: sel.endColumn, endLineNumber: sel.endLineNumber, endColumn: model.getLineMaxColumn(sel.endLineNumber) });
+        const insert = textToInsertAtCursor(text, before, after, asStatement);
+        editor.executeEdits("sidebar-insert", [{ range: sel, text: insert }]);
         editor.focus();
       },
       getRunTarget: () => {

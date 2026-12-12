@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Button, Card, Input, Text, tokens } from "@fluentui/react-components";
-import { ArrowLeftRegular, CopyRegular, DismissRegular, DeleteRegular, SearchRegular } from "@fluentui/react-icons";
+import { ArrowLeftRegular, CopyRegular, DismissRegular, DeleteRegular, OpenRegular, SearchRegular } from "@fluentui/react-icons";
 import { useLanguage } from "../i18n";
 
 export interface HistoryEntry {
@@ -8,6 +8,8 @@ export interface HistoryEntry {
   sql: string;
   ok?: boolean;
   executedAt?: string;
+  connectionLabel?: string;
+  connectionId?: string;
 }
 
 export interface HistoryPanelProps {
@@ -15,6 +17,7 @@ export interface HistoryPanelProps {
   entries: HistoryEntry[];
   onClose: () => void;
   onClear: () => void;
+  onOpenInNewTab?: (sql: string, connectionId?: string) => void;
 }
 
 function Highlight({ text, query }: { text: string; query: string }) {
@@ -25,8 +28,8 @@ function Highlight({ text, query }: { text: string; query: string }) {
   return <>{text.slice(0, idx)}<mark style={{ backgroundColor: "#264f78", color: "#fff", borderRadius: 2, padding: "0 2px" }}>{text.slice(idx, idx + q.length)}</mark>{text.slice(idx + q.length)}</>;
 }
 
-export function HistoryPanel({ open, entries, onClose, onClear }: HistoryPanelProps) {
-  const { language, t } = useLanguage();
+export function HistoryPanel({ open, entries, onClose, onClear, onOpenInNewTab }: HistoryPanelProps) {
+  const { t } = useLanguage();
   const [searchText, setSearchText] = useState("");
   const [selectedEntry, setSelectedEntry] = useState<HistoryEntry | null>(null);
   const [copied, setCopied] = useState(false);
@@ -47,7 +50,8 @@ export function HistoryPanel({ open, entries, onClose, onClear }: HistoryPanelPr
     } catch { setCopied(false); }
   };
   const formatExecutionTime = (value?: string) => value
-    ? new Intl.DateTimeFormat(language, { dateStyle: "short", timeStyle: "short" }).format(new Date(value))
+    // The system locale, not the UI language: an English UI on a pt-BR machine still reads dd/mm.
+    ? new Intl.DateTimeFormat(undefined, { dateStyle: "short", timeStyle: "short" }).format(new Date(value))
     : t("executionTimeUnknown");
 
   return (
@@ -64,10 +68,13 @@ export function HistoryPanel({ open, entries, onClose, onClear }: HistoryPanelPr
           <div style={{ minHeight: 0, flex: 1, display: "flex", flexDirection: "column" }}>
             <div style={{ padding: "8px 12px", display: "flex", justifyContent: "space-between", gap: 8, borderBottom: `1px solid ${tokens.colorNeutralStroke1}` }}>
               <Button appearance="subtle" icon={<ArrowLeftRegular />} onClick={() => setSelectedEntry(null)}>{t("backToHistory")}</Button>
-              <Button appearance="primary" icon={<CopyRegular />} onClick={() => void copySql(selectedEntry.sql, true)}>{copied ? t("copied") : t("copySql")}</Button>
+              <div style={{ display: "flex", gap: 8 }}>
+                {onOpenInNewTab && <Button icon={<OpenRegular />} onClick={() => onOpenInNewTab(selectedEntry.sql, selectedEntry.connectionId)}>{t("openInNewTab")}</Button>}
+                <Button appearance="primary" icon={<CopyRegular />} onClick={() => void copySql(selectedEntry.sql, true)}>{copied ? t("copied") : t("copySql")}</Button>
+              </div>
             </div>
             <div style={{ padding: 12, overflow: "auto", display: "flex", flexDirection: "column", gap: 8 }}>
-              <Text size={200} style={{ color: tokens.colorNeutralForeground2 }}>{formatExecutionTime(selectedEntry.executedAt)} · {selectedEntry.ok === undefined ? t("statusUnknown") : selectedEntry.ok ? t("success") : t("failure")}</Text>
+              <Text size={200} style={{ color: tokens.colorNeutralForeground2 }}>{formatExecutionTime(selectedEntry.executedAt)}{selectedEntry.connectionLabel ? ` · ${selectedEntry.connectionLabel}` : ""} · {selectedEntry.ok === undefined ? t("statusUnknown") : selectedEntry.ok ? t("success") : t("failure")}</Text>
               <pre aria-label={t("selectedSql")} tabIndex={0} style={{ margin: 0, padding: 12, whiteSpace: "pre-wrap", overflowWrap: "anywhere", fontFamily: "ui-monospace, monospace", fontSize: 12, lineHeight: 1.55, background: tokens.colorNeutralBackground2, border: `1px solid ${tokens.colorNeutralStroke1}`, borderRadius: 4 }}>{selectedEntry.sql}</pre>
               <Text size={200} style={{ color: tokens.colorNeutralForeground2 }} aria-live="polite">{t("copiedQueryHint")}</Text>
             </div>
@@ -80,7 +87,7 @@ export function HistoryPanel({ open, entries, onClose, onClear }: HistoryPanelPr
               <div key={entry.id} style={{ width: "100%", background: tokens.colorNeutralBackground2, border: `1px solid ${tokens.colorNeutralStroke1}`, borderRadius: 4, marginBottom: 6, color: tokens.colorNeutralForeground1, display: "grid", gridTemplateColumns: "minmax(0, 1fr) auto" }}>
                 <button onClick={() => setSelectedEntry(entry)} aria-label={`${t("executedSql")}: ${entry.sql}`} style={{ minWidth: 0, border: 0, padding: "8px 4px 8px 8px", textAlign: "left", cursor: "pointer", color: "inherit", background: "transparent" }}>
                   <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 11, color: tokens.colorNeutralForeground2 }}>
-                    <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{formatExecutionTime(entry.executedAt)}</span>
+                    <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{formatExecutionTime(entry.executedAt)}{entry.connectionLabel ? ` · ${entry.connectionLabel}` : ""}</span>
                     {entry.ok !== undefined && <span aria-label={entry.ok ? t("success") : t("failure")} title={entry.ok ? t("success") : t("failure")} style={{ flexShrink: 0, color: entry.ok ? tokens.colorPaletteGreenForeground1 : tokens.colorPaletteRedForeground1, fontWeight: 600 }}>{entry.ok ? "✓" : "✗"}</span>}
                     <span style={{ flexShrink: 0 }}>{entry.sql.split("\n").length} {t("lineCount")}</span>
                   </div>

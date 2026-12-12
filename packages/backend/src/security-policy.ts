@@ -18,22 +18,22 @@ export function assertSafeExplainSql(sql: string, dialect: ConnectionConfig["dia
   const tokens = tokenize(sql, descriptor).filter((token) =>
     token.type !== "whitespace" && token.type !== "comment" && token.type !== "eof",
   );
-  if (tokens.length === 0) throw new RpcValidationError("query.explain requer uma consulta SELECT");
+  if (tokens.length === 0) throw new RpcValidationError("EXPLAIN requires a SELECT query");
 
   const separators = tokens.filter((token) => token.type === "punct" && token.value === descriptor.statementSeparator);
   if (separators.length > 1 || (separators.length === 1 && separators[0] !== tokens.at(-1))) {
-    throw new RpcValidationError("query.explain aceita somente uma instrução");
+    throw new RpcValidationError("EXPLAIN accepts a single statement");
   }
 
   const words = tokens.map((token) => token.value.toUpperCase());
   if (words[0] !== "SELECT" && words[0] !== "WITH") {
-    throw new RpcValidationError("query.explain aceita somente consultas SELECT");
+    throw new RpcValidationError("EXPLAIN accepts only SELECT queries");
   }
   if (["INSERT", "UPDATE", "DELETE", "MERGE", "CALL", "DO", "COPY"].some((word) => words.includes(word))) {
-    throw new RpcValidationError("query.explain não aceita instruções que modificam dados");
+    throw new RpcValidationError("EXPLAIN does not accept statements that modify data");
   }
   if (words.some((word, index) => word === "FOR" && words[index + 1] === "UPDATE")) {
-    throw new RpcValidationError("query.explain não aceita locking reads");
+    throw new RpcValidationError("EXPLAIN does not accept locking reads (FOR UPDATE)");
   }
 }
 

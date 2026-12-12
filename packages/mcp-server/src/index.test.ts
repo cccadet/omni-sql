@@ -839,7 +839,7 @@ test("concurrent requests are bounded, counted, and the slot frees when a reques
     await waitFor(() => backend.started === 1, "the first call to reach the desktop");
     assert.equal(getHttpActiveRequestCount(server), 1);
     const rejected = await fetch(`http://127.0.0.1:${port}/mcp`, { method: "POST", headers, body: callBody });
-    assert.equal(rejected.status, 503);
+    assert.equal(rejected.status, 429);
     assert.match(await rejected.text(), /capacity reached/u);
     assert.equal(backend.started, 1, "the rejected request never reached the desktop");
 

@@ -57,6 +57,8 @@ const COLUMN_HORIZONTAL_PADDING = 28;
 export interface ResultsGridProps {
   result?: QueryResult | null;
   error?: string | null;
+  /** Non-error outcome of the last run, such as a user cancellation. */
+  notice?: string | null;
   running?: boolean;
   planText?: string | null;
   editability?: RowEditability | null;
@@ -168,6 +170,7 @@ function columnTypeLabel(dataType: string): string {
 export function ResultsGrid({
   result,
   error,
+  notice = null,
   running = false,
   planText,
   editability,
@@ -242,6 +245,12 @@ export function ResultsGrid({
       setActiveTab("data");
     }
   }, [result?.columns, error]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // A new plan is what the user asked to see.
+  useEffect(() => {
+    if (planText) setActiveTab("plan");
+  }, [planText]);
+  const formattedPlan = useMemo(() => planText ? formatPlanText(planText) : null, [planText]);
 
   const sourceRelation = useMemo(() => {
     if (!editability?.table) return null;
@@ -690,7 +699,7 @@ export function ResultsGrid({
           <Button size="small" appearance={documentView ? "secondary" : "subtle"} icon={<DocumentRegular />} aria-pressed={documentView} onClick={() => setResultView("documents")}>{t("documentsView")}</Button>
         </div>}
         <span className={`omni-execution-status${error ? " is-error" : ""}`} role="status" aria-live="polite">
-          {running ? <><Spinner size="tiny" />{t("running")}</> : error ? t("error") : result ? <><CheckmarkCircleRegular aria-hidden /><span className="omni-execution-label">{t("executionCompleted")} · </span>{formatDuration(result.elapsedMs)}</> : null}
+          {running ? <><Spinner size="tiny" />{t("running")}</> : error ? t("error") : notice && !result ? notice : result ? <><CheckmarkCircleRegular aria-hidden /><span className="omni-execution-label">{t("executionCompleted")} · </span>{formatDuration(result.elapsedMs)}</> : null}
         </span>
         {activeTab === "data" && result && editability && !editability.editable && (
           <Tooltip content={`${t("inlineEditingUnavailableText")}${editability.reason ? `: ${editability.reason}` : "."} ${gridKeyboardHelp}`} relationship="description">
@@ -857,8 +866,8 @@ export function ResultsGrid({
                 <Spinner size="small" label={t("running")} />
               </div>
             ) : !result ? (
-              error || !emptyState ? <Text className="omni-empty-state" size={200}>
-                {error ? t("queryFailedHint") : t("queryReadyHint")}
+              error || notice || !emptyState ? <Text className="omni-empty-state" size={200}>
+                {error ? t("queryFailedHint") : notice ?? t("queryReadyHint")}
               </Text> : <div className="omni-results-empty">
                 <Text weight="semibold" size={400}>{t("resultsEmptyTitle")}</Text>
                 <Text className="omni-results-empty-copy">{renderEmptyHint(emptyState.target
@@ -1084,7 +1093,10 @@ export function ResultsGrid({
                                   borderRadius: 2,
                                 }}
                               >
-                                <span title={cellValue != null && typeof cellValue === "object" ? serializeCellValue(cellValue) : undefined} style={{ fontVariantNumeric: "tabular-nums", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>{serializeCellValue(cellValue, true)}</span>
+                                <span title={cellValue != null && typeof cellValue === "object" ? serializeCellValue(cellValue) : undefined} style={{ fontVariantNumeric: "tabular-nums", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>{cellValue == null && !changeByCell.has(cellKey)
+                                  // NULL must not look like an empty string.
+                                  ? <span className="omni-null-value">NULL</span>
+                                  : serializeCellValue(cellValue, true)}</span>
                                 {cellValue != null && foreignKeyColumns[col.index] && onLookupRelated && (typeof cellValue === "string" || typeof cellValue === "number" || typeof cellValue === "boolean") && (
                                   <Button size="small" appearance="subtle" icon={<OpenRegular fontSize={12} />}
                                     aria-label={`${t("openRelated")}: ${serializeCellValue(cellValue)}`}
@@ -1128,6 +1140,8 @@ export function ResultsGrid({
           <div style={{ padding: 16 }}>
             {error ? (
               <Text role="alert" style={{ color: tokens.colorPaletteRedForeground1 }}>{error}</Text>
+            ) : notice && !result ? (
+              <Text>{notice}</Text>
             ) : result ? (
               <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                 <Text>
@@ -1163,7 +1177,7 @@ export function ResultsGrid({
               color: tokens.colorNeutralForeground1,
             }}
           >
-            {planText}
+            {formattedPlan}
           </pre>
         )}
       </div>
@@ -1212,4 +1226,26 @@ export function ResultsGrid({
 function renderEmptyHint(text: string) {
   const [before, after = ""] = text.split("{shortcut}");
   return <>{before}<kbd>Ctrl</kbd> + <kbd>Enter</kbd>{after}</>;
+}
+
+/** JSON plans (PostgreSQL, MySQL) and SHOWPLAN XML (SQL Server) arrive on one line; indent them. */
+function formatPlanText(plan: string): string {
+  const trimmed = plan.trim();
+  if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+    try {
+      return JSON.stringify(JSON.parse(trimmed), null, 2);
+    } catch {
+      return plan;
+    }
+  }
+  if (trimmed.startsWith("<") && !trimmed.includes("\n")) {
+    let depth = 0;
+    return trimmed.replace(/>\s*</gu, ">\n<").split("\n").map((line) => {
+      if (/^<\//u.test(line)) depth = Math.max(0, depth - 1);
+      const indented = `${"  ".repeat(depth)}${line}`;
+      if (/^<[^!?/][^>]*[^/]>$/u.test(line) && !/<\/[^>]+>$/u.test(line.slice(1))) depth += 1;
+      return indented;
+    }).join("\n");
+  }
+  return plan;
 }

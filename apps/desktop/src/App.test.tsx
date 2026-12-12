@@ -661,7 +661,7 @@ describe("App execution flow", () => {
     renderApp();
     fireEvent.click((await screen.findAllByRole("button", { name: "New connection" })).at(-1)!);
     fireEvent.change(screen.getByPlaceholderText("My connection"), { target: { value: "First database" } });
-    fireEvent.change(screen.getByPlaceholderText("127.0.0.1"), { target: { value: "localhost" } });
+    fireEvent.change(screen.getByPlaceholderText("e.g. 127.0.0.1"), { target: { value: "localhost" } });
     fireEvent.change(screen.getByRole("textbox", { name: "User" }), { target: { value: "postgres" } });
     fireEvent.click(screen.getByRole("button", { name: "Save connection" }));
 

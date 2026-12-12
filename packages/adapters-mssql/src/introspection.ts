@@ -332,23 +332,63 @@ export async function runQueryViaPool(
   const result = await request.query<unknown[]>(cappedQuery?.sqlText ?? sqlText);
   const elapsedMs = Date.now() - t0;
 
-  const recordset = result.recordset as (unknown[][] & { columns?: Record<string, { index: number; type: unknown }> }) | undefined;
+  const recordset = result.recordset as (unknown[][] & { columns?: Record<string, MssqlColumnMeta> | MssqlColumnMeta[] }) | undefined;
   if (!recordset || recordset.columns === undefined) {
     const rowsAffected = (result.rowsAffected ?? []).reduce((a, b) => a + b, 0);
     return { columns: [], rows: [], rowsAffected, rowsMoreAvailable: false, elapsedMs };
   }
 
+  // With `arrayRowMode` the driver exposes `columns` as an array, so the keys
+  // are positions; the real name is always on `meta.name`.
   const colsMeta = Object.entries(recordset.columns)
-    .map(([name, meta]) => ({ name, index: meta.index, dataType: mapMssqlTypeToDataType(meta.type) }))
+    .map(([key, meta]) => ({
+      name: typeof meta.name === "string" ? meta.name : key,
+      index: meta.index,
+      dataType: mapMssqlTypeToDataType(meta.type),
+      nullable: meta.nullable !== false,
+      scale: meta.scale,
+    }))
     .sort((a, b) => a.index - b.index);
-  const columns: QueryResultColumn[] = colsMeta.map((c) => ({ name: c.name, dataType: c.dataType, nullable: true }));
-  const rows = recordset as unknown as unknown[][];
+  const columns: QueryResultColumn[] = colsMeta.map((c) => ({ name: c.name, dataType: c.dataType, nullable: c.nullable }));
+  const rows = (recordset as unknown as unknown[][]).slice(0, limit)
+    .map((row) => row.map((value, i) => normalizeMssqlValue(value, colsMeta[i]?.dataType ?? "", colsMeta[i]?.scale)));
   return {
     columns,
-    rows: rows.slice(0, limit),
-    rowsMoreAvailable: rows.length > limit,
+    rows,
+    rowsMoreAvailable: recordset.length > limit,
     elapsedMs,
   };
+}
+
+interface MssqlColumnMeta {
+  index: number;
+  name?: string;
+  type: unknown;
+  nullable?: boolean;
+  scale?: number;
+}
+
+/**
+ * Tedious decodes DATE/DATETIME as JS Dates in UTC and DECIMAL as JS numbers,
+ * which would surface as `2026-01-15T00:00:00.000Z` and `5129.8`. Render them
+ * the way the server stores them: calendar dates without a zone, naive
+ * timestamps without `Z`, and decimals with their declared scale.
+ */
+export function normalizeMssqlValue(value: unknown, dataType: string, scale: number | undefined): unknown {
+  if (value instanceof Date && !Number.isNaN(value.getTime())) {
+    const iso = value.toISOString();
+    if (dataType === "date") return iso.slice(0, 10);
+    if (dataType === "datetime" || dataType === "datetime2" || dataType === "smalldatetime") {
+      return iso.slice(0, 23).replace("T", " ");
+    }
+    return iso;
+  }
+  if (typeof value === "number" && Number.isFinite(value) &&
+      /^(decimal|numeric|money|smallmoney)$/.test(dataType)) {
+    const digits = dataType.endsWith("money") ? 4 : scale;
+    if (digits !== undefined && digits >= 0 && digits <= 20) return value.toFixed(digits);
+  }
+  return value;
 }
 
 interface CappedQuery {

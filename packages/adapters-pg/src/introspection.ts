@@ -549,15 +549,13 @@ export async function runQueryViaPool(
       if (isQueryCancellation(e)) throw e;
       // Not every statement can back a cursor (SHOW, SET, DDL, plain DML
       // without RETURNING, etc.) — fall back to running it directly.
-      const res = await queryViaClient(client, sqlForExecution, onQuery);
+      const res = await queryViaClient(client, sqlForExecution, onQuery, true);
       const cols: QueryResultColumn[] = (res.fields ?? []).map((f) => ({
         name: f.name,
         dataType: mapPgOidToDataType(f.dataTypeID),
         nullable: true,
       }));
-      const rows = res.rows.map((r) =>
-        cols.map((c) => (r as Record<string, unknown>)[c.name] ?? null),
-      );
+      const rows = res.rows.map((r) => cols.map((_, i) => (r as unknown as unknown[])[i] ?? null));
       return {
         columns: cols,
         rows: rows.slice(0, limit),
@@ -572,7 +570,7 @@ export async function runQueryViaPool(
     const batchSize = Math.min(limit, 1000);
     let res: PgQueryResult;
     while (true) {
-      res = await queryViaClient(client, `FETCH ${batchSize} FROM ${cursorName}`, onQuery);
+      res = await queryViaClient(client, `FETCH ${batchSize} FROM ${cursorName}`, onQuery, true);
       if (res.rows.length === 0) break;
       if (cols.length === 0 && res.fields.length > 0) {
         cols = res.fields.map((f) => ({
@@ -582,7 +580,7 @@ export async function runQueryViaPool(
         }));
       }
       for (const r of res.rows) {
-        rowsFetched.push(cols.map((c) => (r as Record<string, unknown>)[c.name] ?? null));
+        rowsFetched.push(cols.map((_, i) => (r as unknown as unknown[])[i] ?? null));
       }
       if (rowsFetched.length >= limit) {
         // Check if more remain.
@@ -645,13 +643,30 @@ export async function runReadOnlyQueryViaPool(
   }
 }
 
+/**
+ * Temporal OIDs (date, time, timestamp, timestamptz, timetz) stay as the text
+ * Postgres sends: parsing them into JS Dates shifts calendar dates through the
+ * client time zone and renders every instant as UTC (`...T03:00:00.000Z`).
+ */
+const RAW_TEMPORAL_OIDS = new Set([1082, 1083, 1114, 1184, 1266]);
+export const rawTemporalTypes = {
+  getTypeParser: (oid: number, format?: string) =>
+    RAW_TEMPORAL_OIDS.has(oid)
+      ? (value: string) => value
+      : (pg.types.getTypeParser as (oid: number, format?: string) => (value: string) => unknown)(oid, format),
+};
+
 function queryViaClient(
   client: PoolClient,
   sql: string | { text: string; queryMode: "extended" },
   onQuery?: (client: PoolClient, query: PgQuery) => (() => void) | undefined,
+  arrayRows = false,
 ): Promise<PgQueryResult> {
   // queryMode is supported by pg at runtime but missing from QueryConfig typings.
-  const query = new pg.Query(sql as string);
+  // Array rows keep duplicate column names (`c.id`, `o.id`) apart.
+  const query = arrayRows
+    ? new pg.Query({ text: typeof sql === "string" ? sql : sql.text, rowMode: "array", types: rawTemporalTypes } as never)
+    : new pg.Query(sql as string);
   // Register active query before submit: cancellation cannot interleave with
   // this synchronous submission, and query object remains available to pg.cancel.
   const cleanup = onQuery?.(client, query);

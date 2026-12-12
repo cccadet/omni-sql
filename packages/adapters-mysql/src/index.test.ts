@@ -109,6 +109,7 @@ test("runQuery aplica cap server-side com bind e calcula rowsMoreAvailable", asy
     sql: "SELECT v FROM values_table ORDER BY v LIMIT ?",
     values: [4],
     rowsAsArray: true,
+    dateStrings: true,
   });
   assert.deepEqual(result.rows, [[0], [1], [2]]);
   assert.equal(result.rowsMoreAvailable, true);
@@ -395,4 +396,19 @@ test("row update refuses a nontransactional table before mutation", async () => 
   await assert.rejects(updateRowViaPool({ getConnection: async () => connection } as unknown as Pool,
     { schema: "app", table: "items", set: { v: 2 }, where: { id: 1 } }), /transactional MySQL table/);
   assert.equal(statements.some(sql => sql.startsWith("UPDATE")), false);
+});
+
+test("mysqlFieldTypeName maps protocol column types to analysis types", async () => {
+  const { mysqlFieldTypeName } = await import("./mysql-adapter.ts");
+  assert.equal(mysqlFieldTypeName({ type: 246, columnLength: 14, decimals: 2, flags: 0 }), "decimal(12,2)");
+  assert.equal(mysqlFieldTypeName({ type: 246, columnLength: 10, decimals: 0, flags: 32 }), "decimal(10,0)");
+  assert.equal(mysqlFieldTypeName({ type: 8 }), "bigint");
+  assert.equal(mysqlFieldTypeName({ type: 5 }), "double");
+  assert.equal(mysqlFieldTypeName({ type: 10 }), "date");
+  assert.equal(mysqlFieldTypeName({ type: 12 }), "timestamp");
+  assert.equal(mysqlFieldTypeName({ type: 11 }), "time");
+  assert.equal(mysqlFieldTypeName({ type: 245 }), "json");
+  assert.equal(mysqlFieldTypeName({ type: 252, characterSet: 63 }), "blob");
+  assert.equal(mysqlFieldTypeName({ type: 252, characterSet: 224 }), "text");
+  assert.equal(mysqlFieldTypeName({ type: 253 }), "varchar");
 });
