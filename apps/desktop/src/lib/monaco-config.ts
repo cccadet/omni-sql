@@ -245,6 +245,11 @@ export function configureFormatter(
         text: formatted,
       }]);
       editor.pushUndoStop();
+      // Formatting turns one long line into short ones; a leftover horizontal scroll hides them all.
+      const startPosition = model.getPositionAt(start);
+      editor.setPosition(startPosition);
+      editor.setScrollLeft(0);
+      editor.revealLineInCenterIfOutsideViewport(startPosition.lineNumber);
     } catch (error) {
       onError?.(error instanceof Error ? error.message : String(error));
     }

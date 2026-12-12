@@ -23,7 +23,8 @@ import { useLanguage } from "../i18n";
 import { formatDiagnosticHoverLabel } from "../lib/diagnostic-label";
 
 export interface EditorHandle {
-  insertAtCursor: (text: string) => void;
+  /** `asStatement` puts the text on its own lines, as a whole statement. */
+  insertAtCursor: (text: string, asStatement?: boolean) => void;
   getRunTarget: () => { selectionText: string | null; cursorOffset: number; currentStatement: SqlStatement | null };
   getStatements: () => SqlStatement[];
   getCurrentStatement: () => SqlStatement | null;
@@ -122,12 +123,21 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(
   useImperativeHandle(
     ref,
     () => ({
-      insertAtCursor: (text: string) => {
+      insertAtCursor: (text: string, asStatement = false) => {
         const editor = editorRef.current;
         if (!editor) return;
         const sel = editor.getSelection();
-        if (!sel) return;
-        editor.executeEdits("sidebar-insert", [{ range: sel, text }]);
+        const model = editor.getModel();
+        if (!sel || !model) return;
+        // A statement goes on its own lines instead of gluing onto the text around the cursor.
+        let insert = text;
+        if (asStatement || text.includes("\n")) {
+          const before = model.getValueInRange({ startLineNumber: sel.startLineNumber, startColumn: 1, endLineNumber: sel.startLineNumber, endColumn: sel.startColumn });
+          const after = model.getValueInRange({ startLineNumber: sel.endLineNumber, startColumn: sel.endColumn, endLineNumber: sel.endLineNumber, endColumn: model.getLineMaxColumn(sel.endLineNumber) });
+          if (before.trim() !== "") insert = `\n${insert}`;
+          if (after.trim() !== "") insert = `${insert}\n`;
+        }
+        editor.executeEdits("sidebar-insert", [{ range: sel, text: insert }]);
         editor.focus();
       },
       getRunTarget: () => {

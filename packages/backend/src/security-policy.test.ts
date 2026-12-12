@@ -37,7 +37,7 @@ test("explain policy rejects batches, modifying CTEs, and locking reads", () => 
     "SELECT 1 /* ; */; DELETE FROM users",
     "WITH changed AS (DELETE FROM users RETURNING id) SELECT * FROM changed",
     "SELECT * FROM users FOR UPDATE",
-  ]) assert.throws(() => assertSafeExplainSql(sql, "postgres"), /query\.explain/u, sql);
+  ]) assert.throws(() => assertSafeExplainSql(sql, "postgres"), /EXPLAIN /u, sql);
 });
 
 const connection = (endpoint: string): ConnectionConfig => ({

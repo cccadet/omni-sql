@@ -1,6 +1,9 @@
 -- MySQL: dados fictícios para smoke test do omni-sql
 -- Roda via docker-entrypoint-initdb.d
 
+-- The entrypoint client defaults to latin1; without this the UTF-8 text is stored double-encoded.
+SET NAMES utf8mb4;
+
 -- ── Tabelas ──
 
 CREATE TABLE customers (

@@ -143,8 +143,9 @@ export function Toolbar({
         icon={<DuckDbIcon size={14} />}
         onClick={onAnalyzeLocally}
         disabled={!onAnalyzeLocally || running || analyzingLocally}
-        title={onAnalyzeLocally ? undefined : t("queryReadyHint")}
-      >{analyzingLocally ? t("analysisImporting") : t("analyzeLocally")}</ToolbarButton>
+        title={onAnalyzeLocally ? t("analyzeLocally") : t("queryReadyHint")}
+        aria-label={analyzingLocally ? t("analysisImporting") : t("analyzeLocally")}
+      ><span className="omni-toolbar-analyze-label">{analyzingLocally ? t("analysisImporting") : t("analyzeLocally")}</span></ToolbarButton>
       <div className="omni-toolbar-group omni-toolbar-global-actions" role="group" aria-label={t("settings")}>
         <ToolbarButton icon={<SaveRegular fontSize={16} />} onClick={onSave} aria-label={t("saveTab")} title={t("saveTab")} />
         <Menu>

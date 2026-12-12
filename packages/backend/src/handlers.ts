@@ -917,7 +917,7 @@ export const handlers: BackendRpcRouter = {
       }
       const result = await adapter.test();
       await adapter.close().catch(() => undefined);
-      return result.ok ? result : { ...result, message: "Connection test failed" };
+      return result.ok ? result : { ...result, message: safeTestFailureMessage(result.message) };
     } catch (e) {
       await adapter.close().catch(() => undefined);
       return {
@@ -1378,3 +1378,19 @@ export const handlers: BackendRpcRouter = {
 
   "update.check": checkForUpdate,
 };
+
+/**
+ * Adapter test failures carry the driver's reason ("Access denied for user…",
+ * "self-signed certificate"), which is the user's main diagnosis. Keep one
+ * bounded line and redact anything that looks like a credential.
+ */
+export function safeTestFailureMessage(message: string | undefined): string {
+  const firstLine = message?.split(/\r?\n/, 1)[0]?.trim();
+  if (!firstLine) return "Connection test failed";
+  const redacted = [...firstLine
+    .replace(/(\/\/[^\s/:@]+:)[^@\s]+@/g, "$1***@")
+    .replace(/\b(password|pwd|secret|token)\s*=\s*[^;\s)]*/gi, "$1=***")]
+    .filter((character) => character.charCodeAt(0) >= 32 && character.charCodeAt(0) !== 127)
+    .join("");
+  return `Connection test failed: ${redacted.length > 300 ? `${redacted.slice(0, 299)}…` : redacted}`;
+}

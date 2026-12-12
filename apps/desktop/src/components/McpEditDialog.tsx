@@ -69,7 +69,7 @@ export function McpEditDialog({
         <DialogBody className="omni-dialog-body omni-mcp-edit-dialog-body">
           <DialogTitle style={{ flexShrink: 0 }}><span aria-hidden className="omni-mcp-origin-badge">{t("mcpFromClient")}</span> {t(isExecute ? "mcpExecuteTitle" : "mcpEditTitle")}</DialogTitle>
           <DialogContent className="omni-mcp-edit-dialog-content">
-            <Text>{isExecute ? t("mcpExecuteWarning") : `${t("mcpEditRationale")}: ${proposal?.rationale}`}</Text>
+            <Text>{isExecute ? t(looksReadOnly(proposal?.proposedSql ?? "") ? "mcpExecuteReadWarning" : "mcpExecuteWarning") : `${t("mcpEditRationale")}: ${proposal?.rationale}`}</Text>
             {!isExecute && (proposal?.tabTitle || proposal?.connectionLabel) && <div className="omni-mcp-edit-meta">
               {proposal.tabTitle && <span>{t("mcpEditTab")}: {proposal.tabTitle}</span>}
               {proposal.connectionLabel && <span>{t("activeConnection")}: {proposal.connectionLabel}</span>}
@@ -169,4 +169,11 @@ function DiffPane({ label, sql, lines, accent = false }: { label: string; sql: s
       </pre>
     </section>
   );
+}
+
+/** A single SELECT-like statement; anything else keeps the "may modify data" warning. */
+function looksReadOnly(sql: string): boolean {
+  const statement = sql.trim().replace(/;\s*$/u, "");
+  return !statement.includes(";") && /^(select|with|show|explain|describe|values)\b/iu.test(statement) &&
+    !/\b(insert|update|delete|merge|drop|alter|create|truncate|grant|revoke)\b/iu.test(statement);
 }

@@ -320,7 +320,7 @@ export function createMcpServer(client: McpToolBackend, options: CreateMcpServer
     "getTableIndexes",
     {
       title: "Read table indexes",
-      description: "Read indexes for a table in an Omni SQL connection (the active one unless connectionId is given).",
+      description: "Read indexes for a table in an Omni SQL connection (the active one unless connectionId is given). Both schema and table are required; use getSchemaSummary to find them. A table without indexes returns an empty list.",
       inputSchema: tableIndexesInputSchema,
       outputSchema: tableIndexesOutputSchema,
       annotations: READ_ONLY,
@@ -426,10 +426,12 @@ function writeHttpError(response: ServerResponse, status: number, message: strin
   response.writeHead(status, {
     "content-type": "application/json",
     ...(status === 401 ? { "www-authenticate": "Bearer" } : {}),
+    ...(status === 429 ? { "retry-after": "1" } : {}),
   });
   response.end(JSON.stringify({
     jsonrpc: "2.0",
-    error: { code: status === 413 ? -32000 : -32700, message },
+    // -32700 is reserved for unparseable JSON; transport rejections use the server range.
+    error: { code: status === 400 && message === "invalid JSON" ? -32700 : -32000, message },
     id: null,
   }));
 }
@@ -595,7 +597,7 @@ async function handleStreamableHttpRequest(
   }
   if (state.activeRequests >= state.maxConcurrentRequests) {
     request.resume();
-    writeHttpError(response, 503, "MCP request capacity reached");
+    writeHttpError(response, 429, "MCP request capacity reached; retry shortly");
     return;
   }
 

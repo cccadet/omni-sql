@@ -179,7 +179,11 @@ export class McpUiBridge {
           signal,
         );
         if (signal.aborted || !this.running) return;
-        if (request) void this.respond(request, signal).catch(() => { /* expired or cancelled requests may no longer accept a response */ });
+        // Refresh again once answered: approvals can take long, and the next long poll
+        // would otherwise leave "in progress" stale until it returns.
+        if (request) void this.respond(request, signal)
+          .catch(() => { /* expired or cancelled requests may no longer accept a response */ })
+          .finally(() => { if (!signal.aborted && this.running) void this.refreshStatus(signal); });
         await this.refreshStatus(signal);
       } catch (error) {
         if (signal.aborted || !this.running) return;

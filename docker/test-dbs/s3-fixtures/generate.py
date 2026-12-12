@@ -72,6 +72,14 @@ catalog = SqlCatalog(
     },
 )
 catalog.create_namespace_if_not_exists("default")
+# Re-runs reuse the container's catalog: start the Iceberg table over instead of failing
+# with TableAlreadyExistsError (or appending duplicate snapshots).
+if catalog.table_exists("default.orders"):
+    catalog.drop_table("default.orders")
+for page in s3.get_paginator("list_objects_v2").paginate(Bucket=BUCKET, Prefix="iceberg/orders/"):
+    keys = [{"Key": item["Key"]} for item in page.get("Contents", [])]
+    if keys:
+        s3.delete_objects(Bucket=BUCKET, Delete={"Objects": keys})
 table = catalog.create_table("default.orders", schema=data.schema, location=f"s3://{BUCKET}/iceberg/orders")
 table.append(data)
 metadata = urlparse(table.metadata_location)

@@ -576,7 +576,9 @@ export async function runQueryViaConnection(
     }));
 
     const fetchedRows = (await rs.getRows(prepared.serverSideLimitApplied ? limit + 1 : limit)) as unknown[][];
-    const rows = fetchedRows.slice(0, limit);
+    const meta = result.metaData ?? [];
+    const rows = fetchedRows.slice(0, limit)
+      .map((row) => row.map((value, i) => normalizeOracleValue(value, meta[i]?.dbType, meta[i]?.scale)));
     let moreAvailable = false;
     if (prepared.serverSideLimitApplied) {
       moreAvailable = fetchedRows.length > limit;
@@ -742,4 +744,26 @@ async function execRows<T>(
 ): Promise<T[]> {
   const r = await conn.execute<T>(sql, binds, { outFormat: oracledb.OUT_FORMAT_OBJECT });
   return (r.rows ?? []) as T[];
+}
+
+const pad2 = (n: number) => String(n).padStart(2, "0");
+
+/**
+ * The thin driver builds DATE/TIMESTAMP values as JS Dates in the client zone,
+ * which JSON renders shifted to UTC (`2026-01-15T03:00:00.000Z`). Render the
+ * wall-clock value Oracle stored instead, and keep NUMBER(p,s) scale.
+ */
+export function normalizeOracleValue(value: unknown, dbType: unknown, scale: number | undefined): unknown {
+  if (value instanceof Date && !Number.isNaN(value.getTime())) {
+    const date = `${value.getFullYear()}-${pad2(value.getMonth() + 1)}-${pad2(value.getDate())}`;
+    const time = `${pad2(value.getHours())}:${pad2(value.getMinutes())}:${pad2(value.getSeconds())}`;
+    if (dbType === oracledb.DB_TYPE_DATE) return `${date} ${time}`;
+    const ms = value.getMilliseconds();
+    return `${date} ${time}${ms ? `.${String(ms).padStart(3, "0")}` : ""}`;
+  }
+  if (typeof value === "number" && Number.isFinite(value) && dbType === oracledb.DB_TYPE_NUMBER &&
+      scale !== undefined && scale > 0 && scale <= 20) {
+    return value.toFixed(scale);
+  }
+  return value;
 }

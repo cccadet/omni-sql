@@ -450,6 +450,7 @@ export function ConnectionDialog({ open, editing, duplicating = false, onClose, 
                 </button>
               ))}
             </div>
+            {!editing && <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>{t("duckdbConnectionHint")}</Text>}
 
             <div className="omni-dialog-step">{t("connectionStepDetails")}</div>
             <div className="omni-connection-name-row">
@@ -624,14 +625,14 @@ export function ConnectionDialog({ open, editing, duplicating = false, onClose, 
               <>
                 <div className="omni-connection-host-row">
                   <Field label="Host" style={{ flex: 1 }}>
-                    <Input value={host} onChange={(_, data) => setHost(data.value)} placeholder="127.0.0.1" disabled={busy} required style={{ marginTop: 4 }} />
+                    <Input value={host} onChange={(_, data) => setHost(data.value)} placeholder={t("placeholderExample").replace("{value}", "127.0.0.1")} disabled={busy} required style={{ marginTop: 4 }} />
                   </Field>
                   <Field label={t("port")}>
                     <Input value={port} onChange={(_, data) => setPort(data.value)} placeholder={DEFAULT_PORTS[mode]} disabled={busy} required style={{ width: 90, marginTop: 4 }} />
                   </Field>
                 </div>
                 <Field label={mode === "oracle" ? "Service name / SID" : "Database"}>
-                  <Input value={database} onChange={(_, data) => setDatabase(data.value)} placeholder={DEFAULT_DATABASES[mode]} disabled={busy} required style={{ marginTop: 4 }} />
+                  <Input value={database} onChange={(_, data) => setDatabase(data.value)} placeholder={t("placeholderExample").replace("{value}", DEFAULT_DATABASES[mode])} disabled={busy} required style={{ marginTop: 4 }} />
                 </Field>
               </>
             )}
@@ -639,10 +640,10 @@ export function ConnectionDialog({ open, editing, duplicating = false, onClose, 
             {mode !== "s3" && mode !== "sqlite" && (
               <>
                 <Field label={t("user")}>
-                  <Input value={user} onChange={(_, data) => setUser(data.value)} placeholder={DEFAULT_USERS[mode]} disabled={busy} required={mode !== "mongodb"} style={{ marginTop: 4 }} />
+                  <Input value={user} onChange={(_, data) => setUser(data.value)} placeholder={t("placeholderExample").replace("{value}", DEFAULT_USERS[mode])} disabled={busy} required={mode !== "mongodb"} style={{ marginTop: 4 }} />
                 </Field>
                 <Field label={t("password")}>
-                  <Input type="password" value={password} onChange={(_, data) => setPassword(data.value)} placeholder="••••••" disabled={busy} style={{ marginTop: 4 }} />
+                  <Input type="password" value={password} onChange={(_, data) => setPassword(data.value)} disabled={busy} style={{ marginTop: 4 }} />
                 </Field>
                 {duplicating && <Text size={200} style={{ color: tokens.colorNeutralForeground2 }}>{t("duplicateCredentialsHint")}</Text>}
               </>

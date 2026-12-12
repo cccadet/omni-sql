@@ -498,6 +498,8 @@ export async function runQueryViaPool(
       sql: prepared.sql,
       ...(prepared.values ? { values: prepared.values } : {}),
       rowsAsArray: true,
+      // DATE/DATETIME as the server text: JS Dates shift them to UTC.
+      dateStrings: true,
     };
     const [rowsOrHeader, fields]: [unknown, FieldPacket[]] = await connection.query(queryOptions);
     const elapsedMs = Date.now() - t0;

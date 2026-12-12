@@ -90,12 +90,12 @@ test("runQueryViaPool envia cap limit+1 ao cursor e preserva rowsMoreAvailable",
       queueMicrotask(() => {
         if (text.startsWith("FETCH 2")) {
           query.emit("end", {
-            rows: [{ v: 1 }, { v: 2 }],
+            rows: [[1], [2]],
             fields: [{ name: "v", dataTypeID: 23 }],
             rowCount: 2,
           } as never);
         } else if (text.startsWith("FETCH 1")) {
-          query.emit("end", { rows: [{ v: 3 }], fields: [], rowCount: 1 } as never);
+          query.emit("end", { rows: [[3]], fields: [], rowCount: 1 } as never);
         } else {
           query.emit("end", { rows: [], fields: [], rowCount: null } as never);
         }

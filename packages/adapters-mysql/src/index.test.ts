@@ -109,6 +109,7 @@ test("runQuery aplica cap server-side com bind e calcula rowsMoreAvailable", asy
     sql: "SELECT v FROM values_table ORDER BY v LIMIT ?",
     values: [4],
     rowsAsArray: true,
+    dateStrings: true,
   });
   assert.deepEqual(result.rows, [[0], [1], [2]]);
   assert.equal(result.rowsMoreAvailable, true);

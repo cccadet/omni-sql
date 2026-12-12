@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Button,
   Checkbox,
@@ -52,6 +52,8 @@ export interface FormatSettingsProps {
   /** Comment of the column under the cursor in the status bar; on by default. */
   columnComments?: boolean;
   onColumnCommentsChange?: (enabled: boolean) => void;
+  /** Installed app version, shown in General. */
+  appVersion?: string;
 }
 
 type SettingsSection = "general" | "editor" | "formatting" | "mcp";
@@ -75,11 +77,31 @@ const logicalOperatorOptions = [
 
 const PREVIEW_SQL = `GRANT SELECT, UPDATE, DELETE, INSERT ON DW.TEST_TABLE TO DREMIO;\n\nSELECT id, name, email FROM users WHERE active = 1 AND created_at >= '2024-01-01' ORDER BY created_at DESC LIMIT 100;`;
 
-export function FormatSettings({ open, dialect, settings, onClose, onSave, theme, onThemeChange, density, onDensityChange, desktopNotifications, onDesktopNotificationsChange, mcpSummary, onOpenMcp, betaUpdates, onBetaUpdatesChange, linkedTables, onLinkedTablesChange, columnComments, onColumnCommentsChange }: FormatSettingsProps) {
+export function FormatSettings({ open, dialect, settings, onClose, onSave, theme, onThemeChange, density, onDensityChange, desktopNotifications, onDesktopNotificationsChange, mcpSummary, onOpenMcp, betaUpdates, onBetaUpdatesChange, linkedTables, onLinkedTablesChange, columnComments, onColumnCommentsChange, appVersion }: FormatSettingsProps) {
   const { t, language, setLanguage } = useLanguage();
   const [draft, setDraft] = useState<FormatterSettings>(() => ({ ...settings }));
   const [previewSql, setPreviewSql] = useState(PREVIEW_SQL);
   const [section, setSection] = useState<SettingsSection>("editor");
+  // Appearance and general toggles apply live; Cancel/close restores them.
+  const live = { language, theme, density, desktopNotifications, betaUpdates, linkedTables, columnComments };
+  const snapshotRef = useRef<typeof live | null>(null);
+  useEffect(() => {
+    snapshotRef.current = open ? live : null;
+  }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const cancel = () => {
+    const before = snapshotRef.current;
+    if (before) {
+      if (before.language !== language) setLanguage(before.language);
+      if (before.theme && before.theme !== theme) onThemeChange?.(before.theme);
+      if (before.density && before.density !== density) onDensityChange?.(before.density);
+      if (before.desktopNotifications !== undefined && before.desktopNotifications !== desktopNotifications) onDesktopNotificationsChange?.(before.desktopNotifications);
+      if (before.betaUpdates !== undefined && before.betaUpdates !== betaUpdates) onBetaUpdatesChange?.(before.betaUpdates);
+      if (before.linkedTables !== undefined && before.linkedTables !== linkedTables) onLinkedTablesChange?.(before.linkedTables);
+      if (before.columnComments !== undefined && before.columnComments !== columnComments) onColumnCommentsChange?.(before.columnComments);
+    }
+    onClose();
+  };
 
   const keybindingError = useMemo(
     () => (isValidKeybinding(draft.keybinding) ? null : t("invalidShortcut")),
@@ -101,16 +123,17 @@ export function FormatSettings({ open, dialect, settings, onClose, onSave, theme
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (keybindingError) return;
+    snapshotRef.current = null;
     onSave(draft);
   };
 
   return (
-    <Dialog open={open} onOpenChange={(_, data) => !data.open && onClose()}>
+    <Dialog open={open} onOpenChange={(_, data) => !data.open && cancel()}>
       <DialogSurface className="omni-settings-dialog">
         <form onSubmit={handleSubmit} style={{ display: "flex", flex: "1 1 auto", flexDirection: "column", minHeight: 0, overflow: "hidden" }}>
           <div className="omni-settings-header">
             <DialogTitle className="omni-settings-title">{t("formatSettingsTitle")}</DialogTitle>
-            <Button type="button" appearance="subtle" size="small" icon={<DismissRegular />} aria-label={t("close")} title={t("close")} onClick={onClose} />
+            <Button type="button" appearance="subtle" size="small" icon={<DismissRegular />} aria-label={t("close")} title={t("close")} onClick={cancel} />
           </div>
           <div className="omni-settings-layout">
           <TabList
@@ -137,6 +160,7 @@ export function FormatSettings({ open, dialect, settings, onClose, onSave, theme
               </div>
             ) : section === "general" ? (
               <div className="omni-settings-section omni-settings-language">
+              {appVersion && <Text size={200} style={{ color: tokens.colorNeutralForeground2 }}>{t("appVersion").replace("{version}", appVersion)}</Text>}
               <Field label={t("language")} className="omni-settings-language-field">
                 <Select
                   aria-label={t("language")}
@@ -334,7 +358,7 @@ export function FormatSettings({ open, dialect, settings, onClose, onSave, theme
               {t("resetToDefaults")}
             </Button>
             <div style={{ flex: 1 }} />
-            <Button type="button" onClick={onClose}>
+            <Button type="button" onClick={cancel}>
               {t("cancel")}
             </Button>
             <Button type="submit" appearance="primary" disabled={!!keybindingError}>
