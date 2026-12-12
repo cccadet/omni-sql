@@ -513,9 +513,8 @@ test("surfaces messages and plans for result and error states", async () => {
     </LanguageProvider>,
   );
 
-  expect(await screen.findByText("query failed")).toBeTruthy();
-  fireEvent.click(screen.getByRole("tab", { name: "Plan" }));
-  expect(screen.getByText("EXPLAIN SELECT 1")).toBeTruthy();
+  // A new plan opens the Plan tab on its own.
+  expect(await screen.findByText("EXPLAIN SELECT 1")).toBeTruthy();
   fireEvent.click(screen.getByRole("tab", { name: "Messages" }));
   expect(screen.getByText("query failed")).toBeTruthy();
 });

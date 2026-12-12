@@ -372,16 +372,16 @@ test("tests and saves a new connection", async () => {
   const dialog = screen.getByRole("dialog");
   pickType("postgres");
   fireEvent.change(screen.getByPlaceholderText("My connection"), { target: { value: "Warehouse" } });
-  fireEvent.change(screen.getByPlaceholderText("127.0.0.1"), { target: { value: "db.example" } });
-  fireEvent.change(within(dialog).getAllByPlaceholderText("postgres")[1]!, { target: { value: "reporter" } });
-  fireEvent.change(screen.getByPlaceholderText("••••••"), { target: { value: "secret" } });
+  fireEvent.change(screen.getByPlaceholderText("e.g. 127.0.0.1"), { target: { value: "db.example" } });
+  fireEvent.change(within(dialog).getAllByPlaceholderText("e.g. postgres")[1]!, { target: { value: "reporter" } });
+  fireEvent.change(screen.getByLabelText("Password"), { target: { value: "secret" } });
 
   fireEvent.click(screen.getByRole("button", { name: "Test connection" }));
   assert.match((await screen.findByRole("status")).textContent!, /Test succeeded in 12ms/);
   assert.equal(call.mock.calls.some(([method]) => method === "connection.add"), false);
-  fireEvent.change(screen.getByPlaceholderText("127.0.0.1"), { target: { value: "other.example" } });
+  fireEvent.change(screen.getByPlaceholderText("e.g. 127.0.0.1"), { target: { value: "other.example" } });
   assert.equal(screen.queryByRole("status"), null);
-  fireEvent.change(screen.getByPlaceholderText("127.0.0.1"), { target: { value: "db.example" } });
+  fireEvent.change(screen.getByPlaceholderText("e.g. 127.0.0.1"), { target: { value: "db.example" } });
 
   const testCall = call.mock.calls.find(([method]) => method === "connection.test");
   assert.ok(testCall);
@@ -409,8 +409,8 @@ test("shows failed connection test and recovers on retry", async () => {
 
   const dialog = screen.getByRole("dialog");
   pickType("postgres");
-  fireEvent.change(screen.getByPlaceholderText("127.0.0.1"), { target: { value: "db.example" } });
-  fireEvent.change(within(dialog).getAllByPlaceholderText("postgres")[1]!, { target: { value: "reporter" } });
+  fireEvent.change(screen.getByPlaceholderText("e.g. 127.0.0.1"), { target: { value: "db.example" } });
+  fireEvent.change(within(dialog).getAllByPlaceholderText("e.g. postgres")[1]!, { target: { value: "reporter" } });
   fireEvent.click(screen.getByRole("button", { name: "Test connection" }));
   assert.equal((await screen.findByRole("alert")).textContent, "database offline");
 
