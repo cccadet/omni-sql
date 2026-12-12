@@ -116,3 +116,51 @@ test("toggles desktop notifications from the general settings immediately", () =
   fireEvent.click(toggle);
   expect(onChange).toHaveBeenCalledWith(false);
 });
+
+test("Cancel reverts general settings applied while the dialog was open", () => {
+  const callbacks = {
+    onThemeChange: vi.fn(),
+    onDensityChange: vi.fn(),
+    onDesktopNotificationsChange: vi.fn(),
+    onBetaUpdatesChange: vi.fn(),
+    onLinkedTablesChange: vi.fn(),
+    onColumnCommentsChange: vi.fn(),
+  };
+  const onClose = vi.fn();
+  const settings = (values: { theme: "light" | "dark"; density: "compact" | "comfortable"; flag: boolean }) => (
+    <LanguageProvider>
+      <FormatSettings
+        open
+        dialect="postgres"
+        settings={DEFAULT_FORMATTER_SETTINGS}
+        onClose={onClose}
+        onSave={vi.fn()}
+        appVersion="9.9.9"
+        theme={values.theme}
+        density={values.density}
+        desktopNotifications={values.flag}
+        betaUpdates={values.flag}
+        linkedTables={values.flag}
+        columnComments={values.flag}
+        {...callbacks}
+      />
+    </LanguageProvider>
+  );
+  const view = render(settings({ theme: "dark", density: "compact", flag: true }));
+  fireEvent.click(screen.getByRole("tab", { name: "Language" }));
+  expect(screen.getByText(/9\.9\.9/)).toBeTruthy();
+  fireEvent.change(screen.getByRole("combobox", { name: "Language" }), { target: { value: "zh-CN" } });
+  // The parent applies each change live, as App does.
+  view.rerender(settings({ theme: "light", density: "comfortable", flag: false }));
+
+  fireEvent.click(screen.getByRole("button", { name: "取消" }));
+
+  expect(callbacks.onThemeChange).toHaveBeenCalledWith("dark");
+  expect(callbacks.onDensityChange).toHaveBeenCalledWith("compact");
+  expect(callbacks.onDesktopNotificationsChange).toHaveBeenCalledWith(true);
+  expect(callbacks.onBetaUpdatesChange).toHaveBeenCalledWith(true);
+  expect(callbacks.onLinkedTablesChange).toHaveBeenCalledWith(true);
+  expect(callbacks.onColumnCommentsChange).toHaveBeenCalledWith(true);
+  expect(onClose).toHaveBeenCalled();
+  expect(screen.getByRole("tab", { name: "Language" })).toBeTruthy();
+});

@@ -564,3 +564,20 @@ test("keeps resized column widths when the same query is re-run and resets them 
   view.rerender(<LanguageProvider><ResultsGrid result={{ ...result, columns: [{ ...result.columns[0]!, name: "other" }, ...result.columns.slice(1)] }} /></LanguageProvider>);
   expect(screen.getByRole("table").querySelector("colgroup")).toBeNull();
 });
+
+test("shows a notice instead of an error and renders NULL cells distinctly", () => {
+  const withNull: QueryResult = { ...result, rows: [[1, null]] };
+  const view = render(<LanguageProvider><ResultsGrid result={null} notice="Query cancelled" /></LanguageProvider>);
+  expect(screen.getAllByText("Query cancelled").length).toBeGreaterThan(0);
+  view.unmount();
+  render(<LanguageProvider><ResultsGrid result={withNull} /></LanguageProvider>);
+  expect(screen.getByText("NULL").className).toContain("omni-null-value");
+});
+
+test("indents single-line JSON and XML plans", async () => {
+  const view = render(<LanguageProvider><ResultsGrid result={null} planText='{"Plan":{"Node Type":"Seq Scan"}}' /></LanguageProvider>);
+  expect((await screen.findByText(/"Node Type": "Seq Scan"/)).textContent).toContain('{\n  "Plan": {\n    "Node Type"');
+  view.unmount();
+  render(<LanguageProvider><ResultsGrid result={null} planText='<ShowPlanXML><Batch><Stmt a="1"/></Batch></ShowPlanXML>' /></LanguageProvider>);
+  expect((await screen.findByText(/ShowPlanXML/)).textContent).toBe('<ShowPlanXML>\n  <Batch>\n    <Stmt a="1"/>\n  </Batch>\n</ShowPlanXML>');
+});

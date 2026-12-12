@@ -419,3 +419,16 @@ test("row update commits only a unique match", async () => {
     assert.deepEqual(events, ["begin", count === 1 ? "commit" : "rollback"]);
   }
 });
+
+test("normalizeMssqlValue formats temporal and fixed-scale values as the server shows them", async () => {
+  const { normalizeMssqlValue } = await import("./introspection.ts");
+  const instant = new Date("2026-01-15T10:20:30.456Z");
+  assert.equal(normalizeMssqlValue(instant, "date", undefined), "2026-01-15");
+  assert.equal(normalizeMssqlValue(instant, "datetime2", 7), "2026-01-15 10:20:30.456");
+  assert.equal(normalizeMssqlValue(instant, "datetimeoffset", 7), "2026-01-15T10:20:30.456Z");
+  assert.equal(normalizeMssqlValue(5129.8, "decimal", 2), "5129.80");
+  assert.equal(normalizeMssqlValue(12.5, "money", undefined), "12.5000");
+  assert.equal(normalizeMssqlValue(7, "int", undefined), 7);
+  assert.equal(normalizeMssqlValue(1.5, "numeric", undefined), 1.5);
+  assert.equal(normalizeMssqlValue(new Date(Number.NaN), "date", undefined) instanceof Date, true);
+});

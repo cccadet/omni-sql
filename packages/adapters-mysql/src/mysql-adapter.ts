@@ -247,7 +247,7 @@ export type { Pool, PoolConnection };
  * mysql2 reports column types as protocol codes; local analysis maps column
  * types by name, so a bare code (`"3"`) would import every column as text.
  */
-export function mysqlFieldTypeName(field: Pick<FieldPacket, "type" | "columnLength" | "decimals" | "flags" | "characterSet">): string {
+export function mysqlFieldTypeName(field: Partial<Pick<FieldPacket, "type" | "columnLength" | "decimals" | "flags" | "characterSet">>): string {
   const decimals = field.decimals ?? 0;
   switch (field.type) {
     case 0: case 246: {
