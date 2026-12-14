@@ -27,7 +27,7 @@ dependencies {
         implementation("org.apache.httpcomponents.core5:httpcore5:5.4.4")
         implementation("org.apache.httpcomponents.core5:httpcore5-h2:5.4.4")
         implementation("org.apache.httpcomponents.client5:httpclient5:5.6.5")
-        implementation("com.google.protobuf:protobuf-java:3.25.9")
+        implementation("com.google.protobuf:protobuf-java:4.37.0")
         implementation("org.apache.commons:commons-lang3:3.22.0")
     }
     // slf4j-nop: Calcite loga via SLF4J; sem um binding, cada boot imprime o
