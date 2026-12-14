@@ -18,9 +18,9 @@
     "@omni-sql/ts-types": "workspace:*",
     "@omni-sql/dialect-descriptors": "workspace:*",
     "@omni-sql/adapters-core": "workspace:*",
-    "oracledb": "^7.0.0"
+    "oracledb": "^26.1.0"
   },
   "devDependencies": {
-    "@types/oracledb": "^7.0.0"
+    "@types/oracledb": "^26.0.1"
   }
 }
