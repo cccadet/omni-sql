@@ -502,7 +502,7 @@ const english = {
   addToJoin: "Add to JOIN",
   sortByColumn: "Sort by {column}",
   editCellValue: "Edit {column}, row {row}",
-  gridKeyboardHint: "Cells: arrow keys to move; Enter or F2 to edit; Escape to cancel.",
+  gridKeyboardHint: "Cells: arrow keys to move; double-click, Enter or F2 to edit; Escape to cancel.",
   pendingChanges: "Pending changes: {count}",
   previousPage: "Previous page",
   nextPage: "Next page",
@@ -780,7 +780,7 @@ const english = {
   linkedStrategyLimited: "first rows only",
   linkedStrategyJoin: "joined in the source",
   columnComments: "Show column comments in the status bar",
-  columnCommentsHint: "While the cursor is on a column, its comment from the database catalog appears in the middle of the status bar.",
+  columnCommentsHint: "While the editor cursor is on a column, or a column or cell is selected in the results, its comment from the database catalog appears in the middle of the status bar.",
   queryCancelled: "Query cancelled",
   mcpExecuteReadWarning: "This read-only query will run on the connection below. Results will be shared with the MCP client.",
   appVersion: "Omni SQL version {version}",
@@ -793,6 +793,10 @@ const english = {
   openInNewTab: "Open in new tab",
   queryAlreadyRunning: "A query is already running in this tab",
   duckdbConnectionHint: "Local DuckDB is always available under Local analysis in the sidebar; it needs no connection.",
+  quickEdit: "Quick edit",
+  quickEditHint: "On: one click edits a cell. Off: double-click, Enter or F2 edits.",
+  selectColumn: "Select column {column}",
+  editableColumn: "Editable",
 } as const;
 
 export type TranslationKey = keyof typeof english;
@@ -880,7 +884,7 @@ const portugueseBrazil = [
   "Importar todas as linhas", "A tabela ficará disponível nas consultas S3 como local.\"nome_da_tabela\". Os dados são copiados para o DuckDB local.",
   "Importando…", "Adicionar ao JOIN",
   "Ordenar por {column}", "Editar {column}, linha {row}",
-  "Células: setas para navegar; Enter ou F2 para editar; Escape para cancelar.",
+  "Células: setas para navegar; duplo clique, Enter ou F2 para editar; Escape para cancelar.",
   "Alterações pendentes: {count}",
   "Página anterior", "Próxima página",
   "Preservar", "MAIÚSCULAS", "minúsculas", "Padrão", "Tabular à esquerda", "Tabular à direita", "Antes", "Depois",
@@ -1131,7 +1135,7 @@ const portugueseBrazil = [
   "só as primeiras linhas",
   "join feito na origem",
   "Mostrar comentários de colunas na barra de status",
-  "Com o cursor sobre uma coluna, o comentário dela no catálogo do banco aparece no meio da barra de status.",
+  "Com o cursor do editor sobre uma coluna, ou com uma coluna ou célula selecionada no resultado, o comentário dela no catálogo do banco aparece no meio da barra de status.",
   "Consulta cancelada",
   "Esta consulta somente leitura vai rodar na conexão abaixo. O resultado será compartilhado com o cliente MCP.",
   "Omni SQL versão {version}",
@@ -1144,6 +1148,10 @@ const portugueseBrazil = [
   "Abrir em nova aba",
   "Já há uma consulta rodando nesta aba",
   "O DuckDB local está sempre disponível em Análise local, na barra lateral; não precisa de conexão.",
+  "Edição rápida",
+  "Ligada: um clique edita a célula. Desligada: duplo clique, Enter ou F2 editam.",
+  "Selecionar coluna {column}",
+  "Editável",
 ] as const satisfies readonly string[];
 
 const portugueseBrazilDictionary = Object.fromEntries(

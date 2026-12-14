@@ -63,6 +63,41 @@ function nameAt(line: string, column: number): string[] | null {
   return parts.length > 0 ? parts : null;
 }
 
+interface TableRef { readonly schema: string | null; readonly table: string; readonly alias: string | null }
+
+/** Tables the SQL reads or writes, with their aliases, in order of appearance. */
+function tableRefs(sql: string): TableRef[] {
+  const refs: TableRef[] = [];
+  for (const match of sql.matchAll(TABLE_REF)) {
+    const names = splitName(match[1]!);
+    const table = names.at(-1);
+    if (!table) continue;
+    const aliasText = match[2];
+    const alias = aliasText && !NOT_ALIAS.has(aliasText.toLowerCase()) ? unquote(aliasText) : null;
+    refs.push({ schema: names.length > 1 ? names.at(-2)! : null, table, alias });
+  }
+  return refs;
+}
+
+function commentIn(refs: readonly TableRef[], relations: readonly RelationInfo[], columnName: string): ColumnComment | null {
+  for (const ref of refs) {
+    const relation = relations.find((item) => same(item.name, ref.table) && (ref.schema === null || same(item.schema, ref.schema)));
+    const column = relation?.columns?.find((item) => same(item.name, columnName));
+    const comment = column?.description?.trim();
+    if (relation && column && comment) return { label: `${relation.name}.${column.name}`, comment };
+  }
+  return null;
+}
+
+/**
+ * The catalog comment of a result column, found by name in the tables the
+ * executed SQL reads. Null for computed columns or columns without a comment.
+ */
+export function resultColumnComment(sql: string | null | undefined, columnName: string, relations: readonly RelationInfo[] | undefined): ColumnComment | null {
+  if (!sql || !relations?.length) return null;
+  return commentIn(tableRefs(sql), relations, columnName);
+}
+
 /**
  * The catalog comment of the column under the cursor, resolved against the
  * tables the SQL reads (by name or alias). Null when the word is not a known
@@ -77,21 +112,7 @@ export function columnCommentAt(sql: string, position: { line: number; column: n
   const columnName = parts.at(-1)!;
   const qualifier = parts.length > 1 ? parts.at(-2)! : null;
 
-  const refs: { schema: string | null; table: string; alias: string | null }[] = [];
-  for (const match of sql.matchAll(TABLE_REF)) {
-    const names = splitName(match[1]!);
-    const table = names.at(-1);
-    if (!table) continue;
-    const aliasText = match[2];
-    const alias = aliasText && !NOT_ALIAS.has(aliasText.toLowerCase()) ? unquote(aliasText) : null;
-    refs.push({ schema: names.length > 1 ? names.at(-2)! : null, table, alias });
-  }
+  const refs = tableRefs(sql);
   const candidates = refs.filter((ref) => qualifier === null || same(ref.alias ?? "", qualifier) || same(ref.table, qualifier));
-  for (const ref of candidates) {
-    const relation = relations.find((item) => same(item.name, ref.table) && (ref.schema === null || same(item.schema, ref.schema)));
-    const column = relation?.columns?.find((item) => same(item.name, columnName));
-    const comment = column?.description?.trim();
-    if (relation && column && comment) return { label: `${relation.name}.${column.name}`, comment };
-  }
-  return null;
+  return commentIn(candidates, relations, columnName);
 }

@@ -30,7 +30,7 @@ import { loadConnectionUsage, recordConnectionUse } from "./lib/recent-connectio
 import { sortByName } from "./lib/sort-by-name";
 import { usesCustomTitleBar, WindowControls, WindowResizeHandles } from "./components/WindowControls";
 import { Editor, type EditorHandle } from "./components/Editor";
-import { ResultsGrid } from "./components/ResultsGrid";
+import { ResultsGrid, type GridColumnSelection } from "./components/ResultsGrid";
 import { StatusBar, type ConnectionHealth, type McpVisualState, type UpdateCheckStatus, type UpdateInfo } from "./components/StatusBar";
 import { McpEditDialog, type McpEditProposal } from "./components/McpEditDialog";
 import { BackgroundProcessesDialog } from "./components/BackgroundProcessesDialog";
@@ -920,10 +920,17 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
   }, [activeConnectionId, crossSourceAllRows, crossSourceBusy, crossSourceConnection, crossSourceConnectionId, crossSourceLimit, crossSourceLink, crossSourceSql, linkedTablesEnabled, loadSidebarData, t]);
 
   const activeRelations = activeConnectionId ? sidebarCache[activeConnectionId]?.relations : undefined;
-  const columnComment = useMemo(
-    () => (columnCommentsEnabled ? columnCommentAt(activeTab.sql, cursorPosition, activeRelations) : null),
-    [activeRelations, activeTab.sql, columnCommentsEnabled, cursorPosition],
-  );
+  // The grid's selection wins until the editor cursor moves or the tab changes.
+  const [gridColumnSelection, setGridColumnSelection] = useState<{ tabId: string; selection: GridColumnSelection } | null>(null);
+  useEffect(() => { setGridColumnSelection(null); }, [cursorPosition]);
+  const onGridColumnSelect = useCallback((selection: GridColumnSelection | null) => {
+    setGridColumnSelection(selection ? { tabId: activeTab.id, selection } : null);
+  }, [activeTab.id]);
+  const columnComment = useMemo(() => {
+    if (!columnCommentsEnabled) return null;
+    if (gridColumnSelection?.tabId === activeTab.id) return gridColumnSelection.selection.comment;
+    return columnCommentAt(activeTab.sql, cursorPosition, activeRelations);
+  }, [activeRelations, activeTab.id, activeTab.sql, columnCommentsEnabled, cursorPosition, gridColumnSelection]);
 
   const refreshLinkedData = useCallback(async () => {
     try {
@@ -2230,7 +2237,7 @@ export default function App({ themeName: name, onToggleTheme: toggle, density, o
 
       <section style={{ gridColumn: 2, gridRow: 5, minHeight: 0, overflow: "hidden", display: "flex", flexDirection: "column" }}>
         {ctePreviewName !== null && <output className="omni-cte-preview-banner">{t("ctePreviewResult").replace("{name}", ctePreviewName)}</output>}
-        <div style={{ flex: 1, minHeight: 0 }}><ResultsGrid running={running} result={result} error={activeTab.error} notice={activeTab.notice ?? null} planText={planText} editability={editability} relations={sidebarData?.relations ?? []} onLookupRelated={(source, value) => backend.call<QueryResult>("relation.lookup", { connectionId: activeConnectionId, source, value })} onCellEdit={handleCellEdit} onInsertRow={handleInsertRow} onExportFullCsv={activeDialect === "duckdb" && result && analysisSourceSql ? exportFullLocalCsv : undefined} emptyState={{ target: resultsTarget, limit: activeTab.queryLimit, onOpenHistory: () => setHistoryOpen(true) }} /></div>
+        <div style={{ flex: 1, minHeight: 0 }}><ResultsGrid running={running} result={result} error={activeTab.error} notice={activeTab.notice ?? null} planText={planText} editability={editability} relations={sidebarData?.relations ?? []} onLookupRelated={(source, value) => backend.call<QueryResult>("relation.lookup", { connectionId: activeConnectionId, source, value })} onCellEdit={handleCellEdit} onInsertRow={handleInsertRow} onExportFullCsv={activeDialect === "duckdb" && result && analysisSourceSql ? exportFullLocalCsv : undefined} emptyState={{ target: resultsTarget, limit: activeTab.queryLimit, onOpenHistory: () => setHistoryOpen(true) }} sourceSql={analysisSourceSql} onColumnSelect={onGridColumnSelect} /></div>
       </section>
 
       <div style={{ gridColumn: "1 / -1", gridRow: 6 }}>
