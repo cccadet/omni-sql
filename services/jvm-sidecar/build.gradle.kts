@@ -1,7 +1,7 @@
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 
 plugins {
-    kotlin("jvm") version "2.1.0"
+    kotlin("jvm") version "2.5.0"
     application
     jacoco
 }
@@ -21,18 +21,18 @@ dependencies {
     // Transitivas do Calcite/Avatica com advisories corrigidos só em versões
     // mais novas que as que o Calcite declara (Jackson, Guava, HttpComponents,
     // protobuf, commons-lang3). Remover quando o Calcite alcançar.
-    implementation(platform("com.fasterxml.jackson:jackson-bom:2.18.12"))
+    implementation(platform("com.fasterxml.jackson:jackson-bom:2.23.0"))
     constraints {
         implementation("com.google.guava:guava:33.8.0-jre")
-        implementation("org.apache.httpcomponents.core5:httpcore5:5.4.4")
-        implementation("org.apache.httpcomponents.core5:httpcore5-h2:5.4.4")
-        implementation("org.apache.httpcomponents.client5:httpclient5:5.6.5")
+        implementation("org.apache.httpcomponents.core5:httpcore5:5.5.1")
+        implementation("org.apache.httpcomponents.core5:httpcore5-h2:5.5.1")
+        implementation("org.apache.httpcomponents.client5:httpclient5:5.6.6")
         implementation("com.google.protobuf:protobuf-java:3.25.9")
         implementation("org.apache.commons:commons-lang3:3.22.0")
     }
     // slf4j-nop: Calcite loga via SLF4J; sem um binding, cada boot imprime o
     // aviso "SLF4J: No SLF4J providers were found" no stderr do sidecar.
-    runtimeOnly("org.slf4j:slf4j-nop:2.0.13")
+    runtimeOnly("org.slf4j:slf4j-nop:2.0.20")
     // JSON leve para o corpo de /scope/resolve — evita reescrever
     // encode/escape de string à mão (nomes de coluna citados podem conter
     // aspas, unicode etc.).
@@ -41,7 +41,7 @@ dependencies {
     // Só de teste: driver JDBC real e embutido pra validar carregamento
     // dinâmico de jar (JdbcConnectionManagerTest) sem precisar de um banco
     // externo nem de um jar fixture no repo.
-    testImplementation("com.h2database:h2:2.2.224")
+    testImplementation("com.h2database:h2:2.5.252")
 }
 
 application {
