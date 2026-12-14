@@ -1,0 +1,44 @@
+version: 2
+
+# Weekly grouped version updates. Security updates are raised separately by
+# Dependabot alerts and are not limited by these groups or schedules.
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    groups:
+      npm-minor-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: cargo
+    directory: /apps/desktop/src-tauri
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 3
+    groups:
+      cargo-minor-patch:
+        update-types: [minor, patch]
+
+  # The JVM sidecar has no lockfile, so the dependency graph (and therefore
+  # Dependabot alerts) does not see it; version updates are its only coverage.
+  - package-ecosystem: gradle
+    directory: /services/jvm-sidecar
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 3
+    groups:
+      gradle-minor-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]

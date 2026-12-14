@@ -10,3 +10,16 @@ allowBuilds:
   "@sveltejs/vite-plugin-svelte": true
   oracledb: true
   odbc: true
+
+# Security overrides for transitive deps whose parents still pin vulnerable
+# ranges. Remove each once the parent ships a fixed range.
+overrides:
+  # @mapbox/node-pre-gyp 2.0.3 (via odbc) pins tar ^7 and breaks on tar 8's
+  # extract API, so only the latest 7.x is possible until node-pre-gyp moves.
+  "@mapbox/node-pre-gyp>tar": "^7.5.24"
+  # eslint / MCP SDK client (dev only); Windows command/argument injection.
+  "cross-spawn": "^7.1.1"
+  # astro > svgo > css-select 6 pins css-what ^7 (docs build only).
+  "css-what": "^8.1.0"
+  # typescript-eslint pins ^11.0.1; 11.0.6-11.0.9 has GHSA-3924-r96c-gp9w (dev only).
+  "minimatch@11": "^11.0.10"
