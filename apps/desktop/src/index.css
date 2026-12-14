@@ -1109,7 +1109,7 @@ button:focus-visible, select:focus-visible, [role="separator"]:focus-visible {
 
 @media (max-width: 1000px) {
   .omni-results-header { gap: 4px 8px; padding-inline: 8px; }
-  .omni-readonly-label, .omni-execution-label { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .omni-readonly-label, .omni-execution-label, .omni-quick-edit-label { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 }
 
 @media (max-height: 700px) {
@@ -1122,7 +1122,14 @@ button:focus-visible, select:focus-visible, [role="separator"]:focus-visible {
   flex-shrink: 0;
 }
 
-.omni-results-grid .omni-result-sort {
+.omni-results-grid .omni-result-head {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.omni-results-grid .omni-result-column-name {
   justify-content: flex-start;
   gap: 6px;
   min-width: 0;
@@ -1130,6 +1137,22 @@ button:focus-visible, select:focus-visible, [role="separator"]:focus-visible {
   color: inherit;
   font-weight: inherit;
 }
+
+.omni-results-grid .omni-result-column-label { overflow: hidden; text-overflow: ellipsis; }
+
+/* Sorting has its own control: always visible, faint until used. */
+.omni-results-grid .omni-result-sort {
+  flex-shrink: 0;
+  min-width: 20px;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  color: var(--colorNeutralForeground3);
+  opacity: 0.55;
+}
+.omni-results-grid th:hover .omni-result-sort,
+.omni-results-grid .omni-result-sort:focus-visible { opacity: 1; }
+.omni-results-grid .omni-result-sort[data-sorted] { opacity: 1; color: var(--colorBrandForeground1); }
 
 .omni-results-grid td:focus-visible {
   outline: 2px solid var(--colorStrokeFocus2);

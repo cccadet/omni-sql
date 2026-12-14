@@ -38,6 +38,9 @@ import {
   OpenRegular,
   CheckmarkCircleRegular,
   LockClosedRegular,
+  ArrowSortRegular,
+  ArrowSortUpRegular,
+  ArrowSortDownRegular,
 } from "@fluentui/react-icons";
 import { DocumentValue } from "./DocumentValue";
 import type { QueryResult, RowEditability } from "@omni-sql/ts-types";
@@ -47,12 +50,36 @@ import { exportCsvFile, openExportedFile, revealExportedFile } from "../lib/file
 import { formatDuration } from "../lib/format-duration";
 import { readableBsonValue } from "../lib/bson-value";
 import { useCsvOptions } from "./CsvOptionsDialog";
+import { resultColumnComment, type ColumnComment } from "../lib/column-comment";
 
 const MIN_COLUMN_WIDTH = 48;
 const MAX_COLUMN_WIDTH = 1600;
 const DEFAULT_COLUMN_WIDTH = 150;
 /** Horizontal cell padding (10px each side) plus room for the resize handle. */
 const COLUMN_HORIZONTAL_PADDING = 28;
+const QUICK_EDIT_KEY = "omni-sql:grid:quickEdit";
+
+function loadQuickEdit(): boolean {
+  try {
+    return localStorage.getItem(QUICK_EDIT_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
+function saveQuickEdit(enabled: boolean): void {
+  try {
+    localStorage.setItem(QUICK_EDIT_KEY, String(enabled));
+  } catch {
+    // localStorage can be unavailable in restricted webviews.
+  }
+}
+
+/** The result column the user selected in the grid, with its catalog comment when known. */
+export interface GridColumnSelection {
+  readonly name: string;
+  readonly comment: ColumnComment | null;
+}
 
 export interface ResultsGridProps {
   result?: QueryResult | null;
@@ -78,6 +105,10 @@ export interface ResultsGridProps {
   onExportFullCsv?: (delimiter: string) => void | Promise<void>;
   /** Context for the empty state before the first run: where the query goes and its row cap. */
   emptyState?: { target?: string | null; limit: number; onOpenHistory?: () => void };
+  /** SQL that produced the result; used to find catalog comments of result columns. */
+  sourceSql?: string | null;
+  /** Called when a column header or cell is selected, and with null when the result changes. */
+  onColumnSelect?: (selection: GridColumnSelection | null) => void;
 }
 
 export interface StagedCellEdit {
@@ -186,6 +217,8 @@ export function ResultsGrid({
   onInsertRow,
   onExportFullCsv,
   emptyState,
+  sourceSql = null,
+  onColumnSelect,
 }: ResultsGridProps) {
   const { t } = useLanguage();
   const { requestCsvOptions, csvOptionsDialog } = useCsvOptions();
@@ -211,6 +244,9 @@ export function ResultsGrid({
   const [addingRow, setAddingRow] = useState(false);
   const [newRowValues, setNewRowValues] = useState<Record<number, string>>({});
   const [activeCell, setActiveCell] = useState<{ row: number; col: number } | null>(null);
+  const [selectedColumnIndex, setSelectedColumnIndex] = useState<number | null>(null);
+  // Off: a click only selects; double-click, Enter or F2 edit. On: a click edits.
+  const [quickEdit, setQuickEdit] = useState(loadQuickEdit);
   const restoreCellFocusRef = useRef(false);
   const keyboardHintId = useId();
   const gridScrollRef = useRef<HTMLDivElement | null>(null);
@@ -230,6 +266,8 @@ export function ResultsGrid({
     setSortColumn(undefined);
     setPage(0);
     setActiveCell(null);
+    setSelectedColumnIndex(null);
+    onColumnSelect?.(null);
     setColumnFinder("");
     setFocusedColumnIndex(null);
     setHiddenColumnIndexes(new Set());
@@ -265,6 +303,20 @@ export function ResultsGrid({
       return sourceRelation?.columns?.find((item) => item.name === sourceName) ?? null;
     });
   }, [result?.columns, editability, sourceRelation]);
+
+  const columnComments = useMemo(() => (result?.columns ?? []).map((column, index): ColumnComment | null => {
+    const source = sourceColumns[index];
+    const description = source?.description?.trim();
+    if (source && description) return { label: `${sourceRelation?.name ?? ""}${sourceRelation ? "." : ""}${source.name}`, comment: description };
+    return resultColumnComment(sourceSql, column.name, relations);
+  }), [result?.columns, sourceColumns, sourceRelation, sourceSql, relations]);
+
+  const selectColumn = useCallback((columnIndex: number) => {
+    const column = result?.columns[columnIndex];
+    if (!column) return;
+    setSelectedColumnIndex(columnIndex);
+    onColumnSelect?.({ name: column.name, comment: columnComments[columnIndex] ?? null });
+  }, [result?.columns, columnComments, onColumnSelect]);
 
   const foreignKeyColumns = useMemo(
     () => sourceColumns.map((column) => column?.foreignKeyTo ?? null),
@@ -351,15 +403,19 @@ export function ResultsGrid({
 
   const handleSort = useCallback(
     (col: number) => {
-      if (sortColumn === col) {
-        setSortDirection((d) => (d === "ascending" ? "descending" : "ascending"));
+      if (sortColumn === col && sortDirection === "descending") {
+        // Third click returns to the order the database sent.
+        setSortColumn(undefined);
+        setSortDirection("ascending");
+      } else if (sortColumn === col) {
+        setSortDirection("descending");
       } else {
         setSortColumn(col);
         setSortDirection("ascending");
       }
       setPage(0);
     },
-    [sortColumn],
+    [sortColumn, sortDirection],
   );
 
   const handleExportCsv = useCallback(async () => {
@@ -594,7 +650,7 @@ export function ResultsGrid({
     const grid = gridScrollRef.current;
     if (!grid) return;
     let width = MIN_COLUMN_WIDTH;
-    grid.querySelectorAll<HTMLElement>(`th[data-column-index="${columnIndex}"] > .omni-result-sort, td[data-column-index="${columnIndex}"] > div`).forEach((element) => {
+    grid.querySelectorAll<HTMLElement>(`th[data-column-index="${columnIndex}"] > .omni-result-head, td[data-column-index="${columnIndex}"] > div`).forEach((element) => {
       width = Math.max(width, element.scrollWidth + COLUMN_HORIZONTAL_PADDING);
     });
     setColumnWidths({ ...measureColumnWidths() });
@@ -787,6 +843,19 @@ export function ResultsGrid({
             </Popover>}
             </div>
             <div className="omni-results-edit-actions">
+            {gridCanEdit && (
+              <Tooltip content={t("quickEditHint")} relationship="description">
+                <Button
+                  size="small"
+                  appearance={quickEdit ? "primary" : "subtle"}
+                  icon={<EditRegular />}
+                  aria-pressed={quickEdit}
+                  onClick={() => { saveQuickEdit(!quickEdit); setQuickEdit(!quickEdit); }}
+                >
+                  <span className="omni-quick-edit-label">{t("quickEdit")}</span>
+                </Button>
+              </Tooltip>
+            )}
             {editability?.editable && onInsertRow && (
               addingRow ? (
                 <div className="omni-new-row-actions">
@@ -900,16 +969,19 @@ export function ResultsGrid({
                     {visibleColumns.map((col) => (
                       (() => {
                         const typeLabel = columnTypeLabel(col.dataType);
-                        const description = sourceColumns[col.index]?.description?.trim();
+                        const description = columnComments[col.index]?.comment;
+                        const sorted = sortColumn === col.index;
+                        const selected = selectedColumnIndex === col.index;
                         return (
                           <th
                             key={`${col.key}:${col.index}`}
                             data-column-index={col.index}
                             data-numeric={columnTypeLabel(col.dataType) === "123" || undefined}
                             data-column-focused={focusedColumnIndex === col.index || undefined}
-                            onClick={() => handleSort(col.index)}
-                            aria-sort={sortColumn === col.index ? sortDirection : "none"}
-                            title={`${t("connectionType")}: ${col.dataType}${description ? `\n${description}` : ""}`}
+                            data-column-selected={selected || undefined}
+                            onClick={() => selectColumn(col.index)}
+                            aria-sort={sorted ? sortDirection : "none"}
+                            title={`${t("connectionType")}: ${col.dataType}${col.editable ? ` · ${t("editableColumn")}` : ""}${description ? `\n${description}` : ""}`}
                             style={{
                               padding: "var(--omni-grid-head-py, 8px) 10px",
                               borderBottom: `1px solid ${tokens.colorNeutralStroke1}`,
@@ -917,7 +989,8 @@ export function ResultsGrid({
                               background:
                                 focusedColumnIndex === col.index
                                   ? tokens.colorPaletteYellowBackground2
-                                  : tokens.colorNeutralBackground3,
+                                  : selected ? tokens.colorNeutralBackground3Selected : tokens.colorNeutralBackground3,
+                              boxShadow: selected ? `inset 0 -2px 0 ${tokens.colorBrandStroke1}` : undefined,
                               whiteSpace: "nowrap",
                               cursor: "pointer",
                               fontWeight: 600,
@@ -926,28 +999,34 @@ export function ResultsGrid({
                               overflow: columnsSized ? "hidden" : undefined,
                             }}
                           >
-                            <Button appearance="transparent" size="small" className="omni-result-sort"
-                              aria-label={t("sortByColumn").replace("{column}", col.name)}>
-                              <span
-                                aria-hidden="true"
-                                style={{
-                                  color: tokens.colorPaletteYellowForeground1,
-                                  fontSize: typeLabel === "data" ? 14 : 10,
-                                  fontWeight: 700,
-                                  letterSpacing: "-0.02em",
-                                  lineHeight: 1,
-                                  minWidth: 24,
-                                  textAlign: "center",
-                                }}
-                              >
-                                {typeLabel === "data" ? <CalendarLtrRegular /> : typeLabel}
-                              </span>
-                              <span>{col.name}</span>
-                              {col.editable && (
-                                <EditRegular style={{ fontSize: 12, color: tokens.colorNeutralForeground2 }} />
-                              )}
-                              {sortColumn === col.index && <span aria-hidden="true">{sortDirection === "ascending" ? " ▲" : " ▼"}</span>}
-                            </Button>
+                            <div className="omni-result-head">
+                              <Button appearance="transparent" size="small" className="omni-result-column-name"
+                                aria-label={t("selectColumn").replace("{column}", col.name)}
+                                aria-pressed={selected}
+                                onClick={(event) => { event.stopPropagation(); selectColumn(col.index); }}>
+                                <span
+                                  aria-hidden="true"
+                                  style={{
+                                    color: tokens.colorPaletteYellowForeground1,
+                                    fontSize: typeLabel === "data" ? 14 : 10,
+                                    fontWeight: 700,
+                                    letterSpacing: "-0.02em",
+                                    lineHeight: 1,
+                                    minWidth: 24,
+                                    textAlign: "center",
+                                  }}
+                                >
+                                  {typeLabel === "data" ? <CalendarLtrRegular /> : typeLabel}
+                                </span>
+                                <span className="omni-result-column-label">{col.name}</span>
+                              </Button>
+                              <Button appearance="transparent" size="small" className="omni-result-sort"
+                                data-sorted={sorted || undefined}
+                                aria-label={t("sortByColumn").replace("{column}", col.name)}
+                                title={t("sortByColumn").replace("{column}", col.name)}
+                                icon={sorted ? (sortDirection === "ascending" ? <ArrowSortUpRegular /> : <ArrowSortDownRegular />) : <ArrowSortRegular />}
+                                onClick={(event) => { event.stopPropagation(); handleSort(col.index); }} />
+                            </div>
                             <span
                               className="omni-col-resize-handle"
                               role="separator"
@@ -1012,6 +1091,7 @@ export function ResultsGrid({
                             aria-describedby={keyboardHintId}
                             onFocus={() => {
                               setActiveCell({ row: originalRowIndex, col: col.index });
+                              if (selectedColumnIndex !== col.index) selectColumn(col.index);
                             }}
                             onKeyDown={(event) => {
                               if (event.target !== event.currentTarget) return;
@@ -1047,8 +1127,9 @@ export function ResultsGrid({
                               background:
                                 focusedColumnIndex === col.index
                                   ? tokens.colorPaletteYellowBackground2
-                                  : undefined,
+                                  : selectedColumnIndex === col.index ? tokens.colorSubtleBackgroundHover : undefined,
                               color: tokens.colorNeutralForeground1,
+                              cursor: quickEdit && col.editable ? "text" : "default",
                             }}
                             onClick={(e) => {
                               // Input clicks must not bubble back into the cell
@@ -1057,6 +1138,10 @@ export function ResultsGrid({
                               e.stopPropagation();
                               setActiveCell({ row: originalRowIndex, col: col.index });
                               e.currentTarget.focus();
+                              if (quickEdit && col.editable) startEdit(displayRowIndex, col.index);
+                            }}
+                            onDoubleClick={(e) => {
+                              if ((e.target as HTMLElement).closest("input, button")) return;
                               if (col.editable) startEdit(displayRowIndex, col.index);
                             }}
                           >

@@ -278,7 +278,7 @@ test("uses serialized nested values for display, filtering, and sorting", () => 
   expect(screen.queryByText('{"nested":{"label":"other"},"values":["y",3]}')).toBeNull();
 
   fireEvent.change(screen.getByRole("textbox", { name: "Filter data…" }), { target: { value: "" } });
-  fireEvent.click(screen.getByText("id").closest("th") as HTMLElement);
+  fireEvent.click(screen.getByRole("button", { name: "Sort by id" }));
   const rows = screen.getAllByRole("row");
   expect(within(rows[1]!).getByText("2")).toBeTruthy();
   expect(within(rows[2]!).getByText("10")).toBeTruthy();
@@ -414,7 +414,7 @@ test("stages editable cells and commits or discards the staged batch", async () 
     </LanguageProvider>,
   );
 
-  fireEvent.click(screen.getByText("2").closest("td")!);
+  fireEvent.doubleClick(screen.getByText("2").closest("td")!);
   const editInput = screen.getAllByRole("textbox").at(-1)!;
   fireEvent.change(editInput, { target: { value: "7" } });
   fireEvent.keyDown(editInput, { key: "Enter" });
@@ -422,7 +422,7 @@ test("stages editable cells and commits or discards the staged batch", async () 
   fireEvent.click(await screen.findByRole("button", { name: "Apply 1" }));
   expect(commit).toHaveBeenCalledWith([{ rowIndex: 0, colIndex: 0, value: "7" }]);
 
-  fireEvent.click(screen.getByText("7").closest("td")!);
+  fireEvent.doubleClick(screen.getByText("7").closest("td")!);
   const secondEdit = screen.getAllByRole("textbox").at(-1)!;
   fireEvent.change(secondEdit, { target: { value: "8" } });
   fireEvent.keyDown(secondEdit, { key: "Enter" });
@@ -448,7 +448,7 @@ test("opens a foreign key in the related tab without starting cell editing", asy
   expect(await screen.findByText("Acme")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Close related record" }));
   expect(screen.queryByRole("tab", { name: "Related" })).toBeNull();
-  fireEvent.click(screen.getByText("42").closest("td")!);
+  fireEvent.doubleClick(screen.getByText("42").closest("td")!);
   expect(screen.getByDisplayValue("42")).toBeTruthy();
 });
 
@@ -464,6 +464,56 @@ test("shows the source column description in the header hint", () => {
   const [status, total] = screen.getAllByRole("columnheader");
   expect(status?.getAttribute("title")).toMatch(/varchar\nOrder lifecycle state$/);
   expect(total?.getAttribute("title")).toMatch(/numeric$/);
+});
+
+test("selecting a header or cell reports the column comment found in the executed SQL, without sorting", () => {
+  const onColumnSelect = vi.fn();
+  render(<LanguageProvider><ResultsGrid
+    result={{ ...result, columns: [{ name: "IDGUIACONSULTA", dataType: "NUMBER", nullable: false }, { name: "total", dataType: "numeric", nullable: true }], rows: [[10, 1], [2, 3]] }}
+    sourceSql="SELECT g.idguiaconsulta, count(*) total FROM tasy.guia g GROUP BY g.idguiaconsulta"
+    relations={[{ schema: "TASY", name: "GUIA", kind: "table", columns: [
+      { name: "IDGUIACONSULTA", dataType: "NUMBER", nullable: false, isPrimaryKey: true, description: "Consultation guide id" },
+    ] }]}
+    onColumnSelect={onColumnSelect}
+  /></LanguageProvider>);
+  fireEvent.click(screen.getByRole("button", { name: "Select column IDGUIACONSULTA" }));
+  expect(onColumnSelect).toHaveBeenLastCalledWith({ name: "IDGUIACONSULTA", comment: { label: "GUIA.IDGUIACONSULTA", comment: "Consultation guide id" } });
+  expect(screen.getAllByRole("columnheader")[0]!.getAttribute("aria-sort")).toBe("none");
+  expect(within(screen.getAllByRole("row")[1]!).getByText("10")).toBeTruthy();
+  fireEvent.click(screen.getByText("3").closest("td")!);
+  expect(onColumnSelect).toHaveBeenLastCalledWith({ name: "total", comment: null });
+});
+
+test("sorting cycles ascending, descending and back to the original order", () => {
+  render(<LanguageProvider><ResultsGrid result={{ ...result, rows: [[10, null], [2, null], [7, null]] }} /></LanguageProvider>);
+  const sort = screen.getByRole("button", { name: "Sort by id" });
+  const firstId = () => within(screen.getAllByRole("row")[1]!).getAllByRole("cell")[0]!.textContent;
+  fireEvent.click(sort);
+  expect(firstId()).toBe("2");
+  fireEvent.click(sort);
+  expect(firstId()).toBe("10");
+  fireEvent.click(sort);
+  expect(screen.getAllByRole("columnheader")[0]!.getAttribute("aria-sort")).toBe("none");
+  expect(firstId()).toBe("10");
+  expect(within(screen.getAllByRole("row")[2]!).getAllByRole("cell")[0]!.textContent).toBe("2");
+});
+
+test("a click only selects a cell until quick edit is on", () => {
+  localStorage.removeItem("omni-sql:grid:quickEdit");
+  render(<LanguageProvider><ResultsGrid result={result}
+    editability={{ editable: true, reason: null, table: { schema: "public", name: "orders" }, pkColumns: ["id"], selectStar: true, columns: [] }}
+    onCommitChanges={vi.fn()} /></LanguageProvider>);
+  const cell = screen.getByText("2").closest("td")!;
+  fireEvent.click(cell);
+  expect(screen.queryByRole("textbox", { name: "Edit id, row 1" })).toBeNull();
+  expect(cell.getAttribute("data-selected")).toBe("true");
+
+  fireEvent.click(screen.getByRole("button", { name: "Quick edit" }));
+  expect(screen.getByRole("button", { name: "Quick edit" }).getAttribute("aria-pressed")).toBe("true");
+  expect(localStorage.getItem("omni-sql:grid:quickEdit")).toBe("true");
+  fireEvent.click(cell);
+  expect(screen.getByRole("textbox", { name: "Edit id, row 1" })).toBeTruthy();
+  localStorage.removeItem("omni-sql:grid:quickEdit");
 });
 
 test("adds a row from an empty editable result and omits untouched columns", async () => {
