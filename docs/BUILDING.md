@@ -42,7 +42,11 @@ be reused across architectures, so cross-target preparation is rejected.
 The backend bundle (`pnpm --filter @omni-sql/backend build`, producing
 `packages/backend/dist/index.mjs`) inlines pure JavaScript drivers. Its
 `external-layout.json` lists the native packages copied beside it:
-`@napi-rs/keyring`, `oracledb`, `odbc` and `@polyglot-sql/sdk` (with its WASM).
+`@napi-rs/keyring`, `oracledb`, `odbc`, `@polyglot-sql/sdk` (with its WASM) and
+`@omni-sql/flight-native`, the Arrow Flight SQL addon. That addon is Rust: resource
+preparation builds it with cargo (`pnpm --filter @omni-sql/flight-native build`)
+for the host before bundling the backend, so the Rust toolchain used for Tauri is
+also required there.
 
 ## Tauri build
 

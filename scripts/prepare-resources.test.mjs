@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { assertNoDistrustedRoots, buildMcp, distrustedAliases, extract, gradleInvocation, pnpmCommand, pnpmInvocation, removeDistrustedRoots, runGradle, runPnpm, stageMacosNativeLibraries, stageMcp, stageNode } from "./prepare-resources.mjs";
+import { assertNoDistrustedRoots, buildMcp, distrustedAliases, extract, gradleInvocation, pnpmCommand, pnpmInvocation, removeDistrustedRoots, runGradle, runPnpm, stageMacosNativeLibraries, stageMcp, stageNode, stagedSource } from "./prepare-resources.mjs";
 
 const script = fileURLToPath(new URL("./prepare-resources.mjs", import.meta.url));
 
@@ -305,4 +305,19 @@ test("ignores the upstream install name of a renamed keyring addon, but rejects 
   assert.deepEqual(signed, [binary]);
   assert.throws(() => stageMacosNativeLibraries(out, (command, args) =>
     command === "otool" && args[0] === "-D" ? `${binary}:\n` : run(command, args)), /unexpected macOS library dependency/);
+});
+
+test("staging a native package copies its binary but not cargo's target directory or node_modules", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "omni-staged-source-"));
+  try {
+    const pkg = path.join(root, "flight-native");
+    for (const dir of ["target/release", "node_modules/dep", "src/target"]) fs.mkdirSync(path.join(pkg, dir), { recursive: true });
+    for (const file of ["index.cjs", "omni-sql-flight.win32-x64.node", "target/release/big.rlib", "node_modules/dep/index.js", "src/target/kept.txt"]) fs.writeFileSync(path.join(pkg, file), "x");
+    const out = path.join(root, "out");
+    fs.cpSync(pkg, out, { recursive: true, filter: (source) => stagedSource(pkg, source) });
+    assert.ok(fs.existsSync(path.join(out, "omni-sql-flight.win32-x64.node")));
+    assert.ok(fs.existsSync(path.join(out, "src/target/kept.txt")), "only the package-root target/ is cargo output");
+    assert.equal(fs.existsSync(path.join(out, "target")), false);
+    assert.equal(fs.existsSync(path.join(out, "node_modules")), false);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });

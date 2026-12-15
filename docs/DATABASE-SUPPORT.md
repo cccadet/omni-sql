@@ -10,6 +10,7 @@
 | SQLite | Supported | Built-in `node:sqlite` (no extra driver); opens an existing local file, introspects `main` and attached databases, `EXPLAIN QUERY PLAN`, read-only connection for safe reads. See [SQLite](#sqlite). |
 | Generic JDBC | Experimental | JVM sidecar loads a user-provided driver JAR and `java.sql.Driver` class, then connects through the supplied JDBC URL. |
 | ODBC | Experimental | Generic ODBC adapter with bounded query and stream support. Requires a separately installed 64-bit driver compatible with the target database. |
+| Arrow Flight SQL | Beta | Rust addon (napi-rs + `arrow-flight`) bundled with the backend; any Flight SQL server (Dremio, GizmoSQL/DuckDB, InfluxDB 3, Doris, …). Bounded queries, streaming, schema/table/column metadata. See [Arrow Flight SQL](#arrow-flight-sql). |
 | MongoDB | Native + read-only SQL | Extended JSON `find`/`aggregate`, explicit writes, metadata, autocomplete, and `/mongo` SELECT conversion. SQL mode executes supported SELECTs natively, with DuckDB for complex queries. See [MongoDB usage](MONGODB.md). |
 
 ## SQLite
@@ -72,6 +73,30 @@ Limitations are intentional because JDBC drivers differ:
 
 Native adapters should be preferred when available because they provide
 dialect-specific introspection and explain support.
+
+## Arrow Flight SQL
+
+Enter the endpoint as `grpc://host:port` (plaintext) or `grpc+tls://host:port`
+(TLS validated against the operating system's trusted roots). With a username,
+the password is sent through the Flight SQL basic-auth handshake and the
+returned bearer token is reused; with no username, the password is sent as a
+bearer token (personal access tokens). Extra gRPC headers can be set as a JSON
+object in the connection's `headers` option.
+
+The client is a Rust Node-API addon built on Apache Arrow's `arrow-flight`
+crate. Queries go through `CommandStatementQuery` and `DoGet`, statements
+such as `INSERT`, `CREATE` or `DROP` through `CommandStatementUpdate`.
+Metadata comes from `GetDbSchemas` and `GetTables` (with the table schema when
+the server provides it). Results cross into Node as JSON: 64-bit integers outside
+the JavaScript safe range, decimals, temporal and binary values arrive as text.
+
+MCP clients can run SQL on Flight SQL connections with the same access and
+approval rules as other connections. Flight SQL has no read-only transaction, so
+read-only MCP access relies on the SQL check and never uses the update RPC.
+
+Not supported yet: execution plans, indexes, object definitions, primary keys,
+result-grid edits, transactions, endpoints that point to other locations, custom
+CA certificates and mutual TLS.
 
 ## ODBC
 

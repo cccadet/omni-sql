@@ -13,8 +13,9 @@ apps/desktop/src-tauri       Tauri/Rust shell; spawns Node/JVM sidecars
 packages/ts-types            Shared models and contracts
 packages/dialect-descriptors Dialect descriptors consumed by the lexer
 packages/adapters-core       Adapter interface, registry and caching wrapper
-packages/adapters-{pg,mysql,mssql,oracle,sqlite,jdbc,odbc}
+packages/adapters-{pg,mysql,mssql,oracle,sqlite,jdbc,odbc,flight}
                              Database adapters
+packages/flight-native       Rust napi-rs addon (arrow-flight) for Arrow Flight SQL
 packages/autocomplete-engine Lexer and contextual completion
 packages/metadata-cache      SQLite (node:sqlite), last_synced_at
 packages/backend             Node HTTP JSON-RPC, MongoDB driver/SQL translation

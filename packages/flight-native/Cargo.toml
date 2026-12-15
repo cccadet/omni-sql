@@ -1,0 +1,32 @@
+[package]
+name = "omni-sql-flight"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Node-API addon: Arrow Flight SQL client for omni-sql"
+license = "MIT"
+
+[lib]
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[dependencies]
+napi = { version = "3", default-features = false, features = ["napi8", "async", "tokio_rt"] }
+napi-derive = "3"
+arrow-array = "60"
+arrow-cast = { version = "60", features = ["prettyprint"] }
+arrow-flight = { version = "60", features = ["flight-sql", "tls-ring", "tls-native-roots"] }
+arrow-ipc = "60"
+arrow-schema = "60"
+futures = "0.3"
+prost = "0.14"
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+tonic = { version = "0.14", default-features = false, features = ["transport", "tls-ring", "tls-native-roots"] }
+
+[build-dependencies]
+napi-build = "2"
+
+[profile.release]
+lto = "thin"
+strip = "symbols"

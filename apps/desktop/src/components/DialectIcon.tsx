@@ -155,6 +155,13 @@ export function DialectIcon({ dialect, size = 14, className }: DialectIconProps)
           <ellipse cx="10" cy="8" rx="3.5" ry="2.5" stroke="#888" strokeWidth="1.5" fill="none" />
         </svg>
       );
+    case "flight-sql":
+      return (
+        <svg className={className} width={size} height={size} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+          <path d="M2 9.5 14 3l-4.5 10-2-3.5L2 9.5Z" fill="#7B4FA0" />
+          <path d="M7.5 9.5 14 3" stroke="#4A2C66" strokeWidth="1" />
+        </svg>
+      );
     case "s3":
       return (
         <svg className={className} width={size} height={size} viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">

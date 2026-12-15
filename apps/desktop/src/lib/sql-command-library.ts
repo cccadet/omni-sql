@@ -12,7 +12,7 @@ export interface SqlCommand {
   readonly searchTerms: readonly string[];
 }
 
-const ALL: readonly DialectId[] = ["postgres", "mysql", "mariadb", "sqlserver", "oracle", "jdbc-generic", "odbc"];
+const ALL: readonly DialectId[] = ["postgres", "mysql", "mariadb", "sqlserver", "oracle", "jdbc-generic", "odbc", "flight-sql"];
 const MYSQL: readonly DialectId[] = ["mysql", "mariadb"];
 /** Comandos ANSI que o SQLite também aceita (ele não tem GRANT nem sessões). */
 const PORTABLE: readonly DialectId[] = [...ALL, "sqlite"];

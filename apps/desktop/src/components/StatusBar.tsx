@@ -81,6 +81,7 @@ export function StatusBar({ compactConnection = false, connection, result, curso
     sqlite: "SQLite",
     "jdbc-generic": "JDBC",
     odbc: "ODBC",
+    "flight-sql": "Flight SQL",
     s3: "S3",
     mongodb: "MongoDB",
     duckdb: "DuckDB",

@@ -38,6 +38,7 @@ const TYPE_OPTIONS: Record<DialectId, readonly string[]> = {
   sqlite: ["INTEGER", "REAL", "TEXT", "BLOB", "NUMERIC", "BOOLEAN", "DATE", "DATETIME"],
   "jdbc-generic": ["INTEGER", "SMALLINT", "BIGINT", "DECIMAL(18,2)", "REAL", "DOUBLE", "VARCHAR(255)", "TEXT", "BOOLEAN", "DATE", "TIME", "TIMESTAMP", "BINARY"],
   odbc: ["INTEGER", "SMALLINT", "BIGINT", "DECIMAL(18,2)", "REAL", "DOUBLE", "VARCHAR(255)", "TEXT", "BOOLEAN", "DATE", "TIME", "TIMESTAMP", "BINARY"],
+  "flight-sql": ["INTEGER", "BIGINT", "DECIMAL(18,2)", "DOUBLE", "VARCHAR", "BOOLEAN", "DATE", "TIMESTAMP"],
   mongodb: ["JSON"],
   s3: ["VARCHAR"],
   duckdb: ["INTEGER", "BIGINT", "DOUBLE", "VARCHAR", "BOOLEAN", "DATE", "TIMESTAMP"],
@@ -52,6 +53,7 @@ const DEFAULT_OPTIONS: Record<DialectId, readonly string[]> = {
   sqlite: ["NULL", "0", "1", "''", "CURRENT_DATE", "CURRENT_TIME", "CURRENT_TIMESTAMP"],
   "jdbc-generic": ["NULL", "0", "1", "true", "false", "''", "CURRENT_DATE", "CURRENT_TIMESTAMP"],
   odbc: ["NULL", "0", "1", "true", "false", "''", "CURRENT_DATE", "CURRENT_TIMESTAMP"],
+  "flight-sql": ["NULL", "0", "1", "true", "false", "''", "CURRENT_DATE", "CURRENT_TIMESTAMP"],
   mongodb: [],
   s3: [],
   duckdb: [],
@@ -268,7 +270,7 @@ export function CreateTableDialog({ open, dialect, schemas, initialSchema, onClo
           </tr>)}</tbody></table></div>
         <Button appearance="subtle" icon={<AddRegular />} style={{ justifySelf: "start" }} onClick={() => { setColumns((current) => [...current, { id: nextId, name: "", dataType: TYPE_OPTIONS[dialect][0]!, nullable: true, primaryKey: false, defaultValue: "" }]); setNextId((value) => value + 1); }}>{t("addColumn")}</Button>
         <Field label={t("sqlPreview")}><Textarea value={sql} readOnly resize="vertical" style={{ minHeight: 150, fontFamily: "monospace" }} /></Field>
-        {dialect === "jdbc-generic" || dialect === "odbc" ? <Text size={200}>{t("genericDialectHint")}</Text> : null}
+        {dialect === "jdbc-generic" || dialect === "odbc" || dialect === "flight-sql" ? <Text size={200}>{t("genericDialectHint")}</Text> : null}
       </DialogContent><DialogActions><Button onClick={onClose}>{t("cancel")}</Button><Button appearance="primary" disabled={!sql} onClick={() => { onOpenSql(`${t("createTableDialog")} ${table.trim()}`, sql); onClose(); }}>{t("openSql")}</Button></DialogActions></DialogBody>
     </DialogSurface>
   </Dialog>;

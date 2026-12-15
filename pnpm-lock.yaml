@@ -175,6 +175,21 @@ importers:
         specifier: workspace:*
         version: link:../ts-types
 
+  packages/adapters-flight:
+    dependencies:
+      '@omni-sql/adapters-core':
+        specifier: workspace:*
+        version: link:../adapters-core
+      '@omni-sql/dialect-descriptors':
+        specifier: workspace:*
+        version: link:../dialect-descriptors
+      '@omni-sql/flight-native':
+        specifier: workspace:*
+        version: link:../flight-native
+      '@omni-sql/ts-types':
+        specifier: workspace:*
+        version: link:../ts-types
+
   packages/adapters-jdbc:
     dependencies:
       '@omni-sql/adapters-core':
@@ -306,6 +321,9 @@ importers:
       '@omni-sql/adapters-core':
         specifier: workspace:*
         version: link:../adapters-core
+      '@omni-sql/adapters-flight':
+        specifier: workspace:*
+        version: link:../adapters-flight
       '@omni-sql/adapters-jdbc':
         specifier: workspace:*
         version: link:../adapters-jdbc
@@ -333,6 +351,9 @@ importers:
       '@omni-sql/dialect-descriptors':
         specifier: workspace:*
         version: link:../dialect-descriptors
+      '@omni-sql/flight-native':
+        specifier: workspace:*
+        version: link:../flight-native
       '@omni-sql/mcp-server':
         specifier: workspace:*
         version: link:../mcp-server
@@ -361,6 +382,8 @@ importers:
       '@omni-sql/ts-types':
         specifier: workspace:*
         version: link:../ts-types
+
+  packages/flight-native: {}
 
   packages/mcp-server:
     dependencies:

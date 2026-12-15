@@ -6,7 +6,7 @@ export CARGO_BUILD_JOBS=2
 artifact_dir="${OMNI_SQL_INTEGRATION_ARTIFACT_DIR:-$PWD/artifacts/release-integration}"
 mkdir -p "$artifact_dir"
 artifact_dir=$(cd "$artifact_dir" && pwd)
-rm -f -- "$artifact_dir"/{integration.log,database.log,sidecar.log,run.txt,smoke.tap,rpc.tap,mongo.tap,security.tap,mongo-sql.log,odbc.tap}
+rm -f -- "$artifact_dir"/{integration.log,database.log,sidecar.log,run.txt,smoke.tap,rpc.tap,mongo.tap,security.tap,mongo-sql.log,odbc.tap,flight.tap}
 exec > >(tee "$artifact_dir/integration.log") 2>&1
 compose=(docker compose -p "omni-sql-prerelease-$$" -f docker/test-dbs/docker-compose.yml)
 finish() {
@@ -35,13 +35,14 @@ docker compose version
 docker --version >> "$artifact_dir/run.txt"
 ./services/jvm-sidecar/gradlew -p services/jvm-sidecar jar
 export OMNI_SQL_TEST_PG_PORT=0
-"${compose[@]}" up -d --build --wait postgres mysql mariadb mssql oracle h2 mongo
+"${compose[@]}" up -d --build --wait postgres mysql mariadb mssql oracle h2 mongo flight-sql
 for container in $("${compose[@]}" ps -q); do
   docker inspect --format '{{.Name}} image={{.Config.Image}} image_id={{.Image}}' "$container" >> "$artifact_dir/run.txt"
 done
 OMNI_SQL_TEST_PG_PORT=$("${compose[@]}" port postgres 5432 | sed 's/.*://')
 export PG_TEST_CONNECTION_STRING="postgresql://omni:omni@127.0.0.1:${OMNI_SQL_TEST_PG_PORT}/omni_test"
-export OMNI_SQL_RUN_INTEGRATION=1 OMNI_SQL_RUN_SECURITY_INTEGRATION=1
+export OMNI_SQL_RUN_INTEGRATION=1 OMNI_SQL_RUN_SECURITY_INTEGRATION=1 OMNI_SQL_RUN_FLIGHT_INTEGRATION=1
+export OMNI_SQL_FLIGHT_SQL_ENDPOINT="grpc://127.0.0.1:$("${compose[@]}" port flight-sql 31337 | sed 's/.*://')"
 "${compose[@]}" run --rm mssql-init
 "${compose[@]}" run --rm h2-init
 export OMNI_SIDE_CAR_PORT="${OMNI_SIDE_CAR_PORT:-41922}"
@@ -68,6 +69,10 @@ curl --silent --fail --header 'Authorization: Bearer integration-auth-token' "$O
   sh ./test-mongo-sql.sh | tee "$artifact_dir/mongo-sql.log"
   node ../../scripts/check-integration-tap.mjs "$artifact_dir/mongo-sql.log" --mongo-sql
 )
+# Arrow Flight SQL: native napi-rs addon against GizmoSQL, adapter and backend RPC/MCP paths.
+pnpm --filter @omni-sql/flight-native build
+node --test --test-reporter=tap packages/adapters-flight/src/integration.test.ts packages/backend/test/flight-mcp.integration.test.ts | tee "$artifact_dir/flight.tap"
+node scripts/check-integration-tap.mjs "$artifact_dir/flight.tap"
 docker build -t omni-sql-odbc-test -f docker/odbc-test/Dockerfile .
 docker run --rm omni-sql-odbc-test node --test --test-reporter=tap packages/adapters-odbc/src/integration.test.ts | tee "$artifact_dir/odbc.tap"
 node scripts/check-integration-tap.mjs "$artifact_dir/odbc.tap"

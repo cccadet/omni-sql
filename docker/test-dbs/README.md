@@ -20,6 +20,7 @@ for investigating one path by hand.
 | `mongo` | `mongo:8` | 27017 | `omni_root` / `omni_root` (admin) |
 | `h2` | local build (`./jdbc-h2/`) | 9092 | `omni` / `omni` |
 | `minio` + `minio-fixtures` | MinIO | 9000 | `omni_test` / `omni_test_secret` |
+| `flight-sql` | `gizmodata/gizmosql` (DuckDB) | 31337 | `omni` / `omni` (schema `sales`) |
 
 Using the Oracle image means accepting the Oracle license; it is the slowest to
 become healthy. H2 has no native adapter and is reached through generic JDBC:

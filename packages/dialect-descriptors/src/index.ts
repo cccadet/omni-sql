@@ -148,6 +148,10 @@ export const odbcDescriptor: DialectDescriptor = ansiLike("odbc", new Set(ANSI_K
   identifierQuoteChars: ['"'],
 });
 
+export const flightSqlDescriptor: DialectDescriptor = ansiLike("flight-sql", new Set(ANSI_KEYWORDS), {
+  identifierQuoteChars: ['"'],
+});
+
 export const s3Descriptor: DialectDescriptor = ansiLike("s3", new Set(ANSI_KEYWORDS), {
   identifierQuoteChars: ['"'],
 });
@@ -165,6 +169,7 @@ const REGISTRY = {
   sqlite: sqliteDescriptor,
   "jdbc-generic": jdbcGenericDescriptor,
   odbc: odbcDescriptor,
+  "flight-sql": flightSqlDescriptor,
   s3: s3Descriptor,
   duckdb: duckdbDescriptor,
   mongodb: { ...duckdbDescriptor, dialect: "mongodb", keywords: new Set() },

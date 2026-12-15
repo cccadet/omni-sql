@@ -50,6 +50,12 @@ export function assertEndpointHasNoEmbeddedCredentials(config: ConnectionConfig)
     }
     return;
   }
+  if (config.dialect === "flight-sql") {
+    if (/^[^/?#]*:\/\/[^/?#]*@/u.test(config.endpoint.trim())) {
+      throw new RpcValidationError("endpoint Arrow Flight não pode incluir usuário ou senha; use os campos de conexão");
+    }
+    return;
+  }
   if (config.dialect !== "postgres" && config.dialect !== "mysql" && config.dialect !== "mariadb") return;
   if (!/^(postgres(?:ql)?|mysql|mariadb):\/\//i.test(config.endpoint)) return;
   let endpoint: URL;
