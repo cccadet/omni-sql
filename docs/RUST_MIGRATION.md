@@ -47,8 +47,39 @@ núcleo:
 | --- | --- | --- |
 | Leptos (WASM no webview) | **Continua**: o WASM roda no webview, separado do núcleo nativo; igual ao React | sem ganho |
 | Dioxus desktop (webview) | Estado em Rust nativo; atravessam só as edições de DOM do que está visível ([dioxus-desktop](https://docs.rs/crate/dioxus-desktop/0.7.10/source/README.md)). O Monaco continua JS no webview, com cola via `eval` | mesmo efeito da janela visível no React, com mais risco |
-| UI nativa (GPUI + `gpui-component`) | **Zero**: mesmo processo, mesma memória | `gpui-component` tem tabela virtualizada (linhas e colunas) e editor com tree-sitter e LSP (até ~200 mil linhas); ainda em desenvolvimento, dependência por git, API instável ([repo](https://github.com/longbridge/gpui-component)) |
+| UI nativa (GPUI + `gpui-component`) | **Zero**: mesmo processo, mesma memória | ver panorama abaixo |
 | Dioxus Native (Blitz) | Zero | beta, praticamente um mantenedor ([Blitz](https://github.com/DioxusLabs/blitz), [estado do ecossistema](https://github.com/GoldStrikeArch/rust-gui-desktop-ecosystem-state/blob/main/report/data/stack-rows.md)) |
+
+### Panorama de UIs Rust nativas (pesquisa de 2026-12-15)
+
+Critérios de um IDE SQL: editor de código (realce + popup de autocomplete,
+arquivos grandes), grid virtualizado em linhas **e** colunas, IME (acentos,
+teclas mortas), leitor de tela, Windows/macOS/Linux, estabilidade e licença.
+
+| Framework | Editor de código | Grid virtualizado | IME / acessibilidade | Maturidade / licença |
+| --- | --- | --- | --- | --- |
+| **GPUI + `gpui-component`** | **Sim**: tree-sitter, LSP, ~200 mil linhas ([repo](https://github.com/longbridge/gpui-component)) | **Sim**, linhas e colunas | AccessKit/UIA chegou no GPUI 0.3 ([issue](https://github.com/2389-research/spaceport/issues/481), [spike Windows](https://github.com/stropdev/strop/issues/395)); lacunas de rótulos no `gpui-component`; levantamento de 2026 relata crash de IME no GPUI base ([survey](https://blog.wybxc.cc/blog/rust-gui-survey-2026/)) | GPUI virou projeto independente em 2026-12-09, **0.3.0 no crates.io**, Apache-2.0 ([crates.io](https://crates.io/crates/gpui), [notícia](https://appdevelopermagazine.com/rust-ui-framework-gpui-goes-standalone/)); pré-1.0 |
+| Slint | **Não**: `TextEdit` sem realce nem completion ([docs](https://docs.slint.dev/latest/docs/slint/reference/std-widgets/views/textedit/), [discussão](https://github.com/slint-ui/slint/discussions/3401)) | Só linhas ([comparativo](https://gpui-kit.com/docs/comparison/)) | AccessKit em todos os desktops ([1.1](https://slint.dev/blog/slint-1.1-released)) | **Estável 1.x**; royalty-free exige atribuição (About + selo) ([licença](https://github.com/slint-ui/slint/blob/master/LICENSE.md)) |
+| egui | Não virtualizado pronto; editor próprio necessário ([avaliação](https://github.com/quazardous/egui-pop/blob/main/docs/editors.md)) | Sim (`egui_extras`, `egui_table`) | Melhor acessibilidade entre os de wgpu ([survey](https://blog.wybxc.cc/blog/rust-gui-survey-2026/)); papéis de tabela em andamento ([#8806](https://github.com/emilk/egui/pull/8806)) | Pré-1.0, muito usado; visual menos nativo (modo imediato) |
+| iced 0.14 | `text_editor` com realce, sem completion pronto ([changelog](https://github.com/iced-rs/iced/blob/master/CHANGELOG.md)) | Sem virtualização prometida ([comparativo](https://gpui-kit.com/docs/comparison/)) | Correções de IME na 0.14; acessibilidade não confirmada | Pré-1.0 |
+| Dioxus Native (Blitz) | Não (seria HTML/CSS próprio) | A construir | — | Beta, praticamente um mantenedor ([Blitz](https://github.com/DioxusLabs/blitz)) |
+| Freya | Não | A construir | Sem leitor de tela ([survey](https://blog.wybxc.cc/blog/rust-gui-survey-2026/)) | 0.5 RC ([0.5](https://freyaui.dev/posts/0.5)) |
+| Floem (Lapce) | Base do Lapce | — | IME e acessibilidade quebrados; ~2 anos sem release ([survey](https://blog.wybxc.cc/blog/rust-gui-survey-2026/)) | Parado |
+| Vizia, Makepad, Xilem | Não | — | — | Widgets fracos/crashes (Vizia), docs ruins (Makepad), experimental (Xilem) ([survey](https://blog.wybxc.cc/blog/rust-gui-survey-2026/), [Xilem](https://github.com/linebender/xilem)) |
+| CXX-Qt (Qt) | Qt tem componentes maduros | Sim (Qt) | Sim (Qt) | Atrito de build persistente; licenciamento Qt; não é "Rust" na UI |
+
+O levantamento de 2026 coloca **Slint, egui e GPUI Component** como os
+melhores no geral ([survey](https://blog.wybxc.cc/blog/rust-gui-survey-2026/),
+[Fission](https://fission.rs/blog/rust-gui-wrap-2026/)). Para o nosso caso:
+
+- **GPUI + `gpui-component`** é o único que já tem editor de código **e** grid
+  virtualizado em linhas e colunas. Riscos: pré-1.0, acessibilidade recém-chegada
+  e o crash de IME relatado (crítico para acentos em pt-BR).
+- **Slint** e **egui** são mais maduros em acessibilidade, mas exigiriam
+  construir o editor SQL do zero (realce, autocomplete, seleção, desfazer, IME),
+  que é a peça mais difícil de um IDE.
+- O resto fica de fora por falta de editor, de grid, de acessibilidade ou de
+  manutenção.
 
 Conclusão: com a janela visível, o volume que atravessa para o React fica do
 mesmo tamanho que o Dioxus desktop atravessaria. A única opção que zera o
@@ -179,9 +210,12 @@ rodando só para elas; ao fim de cada fase o app está lançável.
       um 2025-era, com skills.
    4. `polyglot-sql`: cobre os casos atuais de escopo de CTE e editabilidade
       (testes do sidecar como oráculo)?
-   5. UI nativa: protótipo GPUI (`gpui-component`) com editor SQL, autocomplete
-      e tabela de 1 milhão de linhas vs React com janela visível; medir
-      memória, rolagem e latência de digitação.
+   5. UI nativa: protótipo GPUI 0.3 (`gpui-component`) com editor SQL,
+      autocomplete do `omni-complete` e tabela de 1 milhão de linhas vs React
+      com janela visível. Medir memória, rolagem e latência de digitação, e
+      testar como critério eliminatório: acentos e teclas mortas (ABNT2 e
+      US-Internacional), IME, e leitor de tela (NVDA/VoiceOver). Se o GPUI
+      falhar só em acessibilidade/IME, egui é a reserva (com editor próprio).
 1. **Fundação**: workspace Cargo com os crates acima; `omni-analysis` extraído
    do `src-tauri` atual; `omni-model` + `ts-rs`; padrão de comando e `Channel`.
 2. **Conexões e armazenamento**: `omni-store` (SQLite + keyring),
