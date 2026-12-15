@@ -1,15 +1,42 @@
-# Análise: omni-sql 100% Rust (exceto JVM)
+# Plano: omni-sql com núcleo 100% Rust (exceto JVM)
 
-Status: análise inicial (2026-12-15). Nada implementado ainda.
+Status: plano revisado (2026-12-15). Nada implementado ainda.
 
-## Escopo
+## Decisão de escopo
 
-"Totalmente Rust" aqui significa eliminar o **backend Node** (e o runtime Node
-empacotado) e mover tudo para o processo Tauri/Rust. Ficam fora:
+Temos liberdade para reescrever qualquer parte, inclusive o contrato UI ↔ núcleo
+e o frontend. Os critérios são: manutenção, performance e simplificação.
 
-- **Frontend React/TS/Monaco**: roda no webview; reescrever em Leptos/Dioxus não
-  traz ganho proporcional. Continua TypeScript.
-- **Sidecar JVM**: mantido para JDBC, drivers do usuário e Calcite.
+**Decisão:** todo o núcleo vai para Rust (Node removido); o **frontend continua
+React + Fluent UI + Monaco**. A JVM fica só para JDBC/drivers do usuário.
+
+### Frontend: React vs Rust (Leptos/Dioxus)
+
+| Critério | React (manter) | Leptos/Dioxus (reescrever) |
+| --- | --- | --- |
+| Performance da UI | Grid e editor são limitados pelo DOM; com virtualização, React é competitivo ([20k linhas](https://theadnansaleem.com/articles/react-table-virtualization-20000-rows)). O gargalo real hoje é o transporte de dados (JSON via HTTP), que a migração do núcleo resolve | WASM ganha em computação, não em DOM; benchmarks públicos são autopublicados e sem metodologia neutra ([InfoQ/Warper](https://www.infoq.com/news/2026/02/warper-rust-react)) |
+| Componentes | Fluent UI v9 completo, grid, a11y | `thaw` (Fluent-like para Leptos) sem data grid confirmado ([thaw](https://docs.rs/crate/thaw/latest/source/README.md)); grid e diálogos teriam de ser feitos por nós |
+| Editor | Monaco nativo, `monaco-config.ts` já pronto | `monaco-wasm`/`monaco-leptos`/`monaco-dioxus` existem, mas são jovens; o Dioxus desktop exige cola via `eval` ([monaco-wasm](https://github.com/ctron/monaco-wasm)) |
+| Unificação | Duas linguagens (TS na UI, Rust no núcleo): o padrão Tauri | Uma linguagem, mas dois toolchains no frontend (wasm-bindgen + JS do Monaco) ([avaliação de terceiros](https://github.com/setjoin/setjoin/issues/618)) |
+| Maturidade | Estável | Leptos 0.8 / Dioxus 0.7, ainda pré-1.0 ([comparativo](https://rustify.rs/articles/leptos-vs-dioxus-rust-frontend-2026)) |
+| Custo | ~0 na UI (só a camada de chamada) | Reescrever ~16 mil linhas de UI + testes, sem ganho funcional |
+
+Reescrever a UI troca um código estável por dependências pré-1.0, com ganho de
+performance que não está no DOM. O ganho real vem do núcleo e do transporte
+(abaixo). Reavaliar quando Leptos/Dioxus chegarem a 1.0 com um grid maduro.
+
+### Contrato UI ↔ núcleo (reescrito)
+
+- Sai o JSON-RPC HTTP em `:41920`, o token de auth e o `backend.ts` genérico.
+- Entram **comandos Tauri tipados** por domínio (`connections`, `metadata`,
+  `query`, `completion`, `analysis`, `mcp`), e **`tauri::ipc::Channel`** para
+  streaming (linhas de consulta, progresso, eventos de aprovação MCP).
+- **Resultados de consulta em Arrow IPC binário** pelo Channel, decodificados no
+  frontend com `apache-arrow`, em vez de JSON. O mesmo `RecordBatch` alimenta o
+  grid e o appender do DuckDB.
+- **Tipos TS gerados das structs Rust com `ts-rs`** na build. Não é trabalho
+  extra: substitui o pacote `ts-types` escrito à mão e faz o `typecheck` acusar
+  quando o Rust muda um campo. (`tauri-specta` fica de fora porque ainda é RC.)
 
 ## Estado atual (linhas de código, sem testes)
 
@@ -24,108 +51,141 @@ empacotado) e mover tudo para o processo Tauri/Rust. Ficam fora:
 | `adapters-mssql` | 939 | 434 | `mssql`/Tedious, SHOWPLAN_XML |
 | `adapters-mysql` | 911 | 414 | `mysql2` |
 | `metadata-cache` | 593 | 321 | `node:sqlite` |
-| `ts-types` | 583 | 55 | contratos compartilhados com o frontend |
+| `ts-types` | 583 | 55 | vira tipos gerados por `ts-rs` |
 | `adapters-sqlite` | 494 | 237 | `node:sqlite` |
 | `adapters-jdbc` | 389 | 244 | cliente HTTP do sidecar JVM |
 | `adapters-core` | 268 | 74 | interface, registry, cache |
 | `dialect-descriptors` | 235 | 43 | dados |
 | `adapters-odbc` | 214 | 180 | `odbc` |
-| **Total Node a portar** | **~14.700** | **~8.650** | |
+| **Total Node a reescrever** | **~14.700** | **~8.650** | |
 
-Sidecar JVM: ~1.300 linhas Kotlin (fica).
+Sidecar JVM: ~1.300 linhas Kotlin.
+
+## Arquitetura alvo
+
+```text
+apps/desktop/src            React + Fluent UI + Monaco (chama comandos Tauri)
+apps/desktop/src-tauri      app Tauri: comandos, Channels, ciclo de vida
+crates/
+  omni-model                tipos de domínio (+ ts-rs), erros
+  omni-dialects             descritores de dialeto, quoting
+  omni-complete             lexer + autocomplete contextual (tier 1)
+  omni-sql                  polyglot-sql: diagnostics, transpile, escopo de CTE
+  omni-store                rusqlite: conexões, metadata cache; keyring
+  omni-drivers              trait Driver async + pg, mysql, mssql, oracle,
+                            sqlite, odbc, mongo, jdbc (cliente do sidecar)
+  omni-analysis             DuckDB (atual data_engine.rs, linked.rs, s3_info.rs)
+  omni-mcp                  rmcp: stdio (binário omni-sql-mcp) + HTTP :41922
+services/jvm-sidecar        só JDBC e drivers do usuário, iniciado sob demanda
+```
+
+Simplificações que a liberdade de reescrita permite:
+
+- **Um processo** em vez de três: o núcleo roda dentro do app Tauri (runtime
+  `tokio` do Tauri). A JVM só sobe quando houver conexão JDBC.
+- **Calcite sai do caminho do autocomplete**: o tier 2 de CTE passa para o
+  `polyglot-sql` (AST/semantic) em processo, sem timeout de 250 ms nem fallback
+  entre processos. Remove `/scope/resolve` e `/query/editability` da JVM
+  (editabilidade também via `polyglot-sql`). A JVM fica com ~400 linhas.
+- **Um formato de dados**: drivers produzem Arrow `RecordBatch`; o grid, a
+  exportação e o DuckDB consomem o mesmo formato. Some o NDJSON Node → Rust.
+- **MCP sem bridge**: as ferramentas MCP chamam o núcleo direto; a aprovação na
+  UI vira um evento por Channel. Some o `mcp-bridge.ts` (822 linhas) e o
+  `BackendMcpClient`.
 
 ## Mapeamento para crates Rust
 
 | Hoje (Node) | Rust | Risco | Nota |
 | --- | --- | --- | --- |
-| HTTP JSON-RPC :41920 | comandos Tauri (`invoke`) + `axum` só para `/mcp` | baixo | Frontend muda só `apps/desktop/src/lib/backend.ts` |
-| `ts-types` | crate `omni-types` + `specta-typescript`/`ts-rs` gerando os `.ts` | baixo | evita divergência de contrato (`tauri-specta` ainda RC) |
-| `dialect-descriptors`, `autocomplete-engine` | crates puros | baixo | portar com os testes como oráculo |
+| HTTP JSON-RPC :41920 | comandos Tauri + `Channel` | baixo | contrato redesenhado por domínio |
+| `ts-types` | `omni-model` + `ts-rs` | baixo | tipos TS gerados na build |
+| `dialect-descriptors`, `autocomplete-engine` | `omni-dialects`, `omni-complete` | baixo | testes atuais como oráculo |
+| Calcite (scope/editability) | `polyglot-sql` | médio | validar cobertura de CTE e editabilidade |
 | `metadata-cache`, `adapters-sqlite` | `rusqlite` (bundled) | baixo | mesmo arquivo SQLite, sem migração de dados |
-| keyring (`@napi-rs/keyring`) | `keyring` | baixo-médio | o napi é binding do keyring-rs; compatibilidade das credenciais salvas a comprovar em spike |
+| keyring (`@napi-rs/keyring`) | `keyring` | baixo-médio | compatibilidade das credenciais salvas a comprovar em spike |
 | `pg` | `tokio-postgres` | baixo | cursores via `DECLARE`/portais, cancel via `CancelToken` |
 | `mysql2` | `mysql_async` | médio | streaming ok; cancel via `KILL QUERY` em outra conexão |
-| `mssql`/Tedious | `tiberius` ou fork `tiberius-ng` | **alto** | upstream sem cancel publicado e bug no 0.13.0 com SQL Server 2022; fork tem cancel; TLS/auth Windows a validar |
-| `oracledb` thin | `oracledb` (oficial Oracle, *thin*, puro Rust) | **médio** | Oracle lançou o `rust-oracledb` (crate `oracledb`, 26.0.0-beta, DB 12c–26ai, sem Instant Client), mas ainda é **beta** e a API pode mudar. Alternativas comunitárias: `oraclemcp-driver-cx`, `oracle-rs`. Plano: adotar o crate oficial atrás de flag, com fallback JDBC no JVM até o GA |
-| `odbc` | `odbc-api` | médio | bom, mas depende do driver manager da máquina |
+| `mssql`/Tedious | `mssql-rs` (oficial Microsoft, sobre `mssql-tds`) | **médio** | API estilo tiberius, cancel com ATTENTION em desenvolvimento ativo (0.5.x, pré-1.0). Reserva: `tiberius-ng`, `mssql-client`. `tiberius` upstream descartado |
+| `oracledb` thin | `oracledb` (oficial Oracle, thin) | **médio** | 26.0.0-beta; versão fixada, fallback JDBC até o GA |
+| `odbc` | `odbc-api` | médio | depende do driver manager da máquina |
 | `adapters-jdbc` | `reqwest` para o sidecar | baixo | |
-| `mongodb` + tradução SQL | crate `mongodb` oficial | médio | `@polyglot-sql/sdk` é o WASM do crate Rust `polyglot-sql`: usar o crate direto (confirmar paridade de API) |
-| `@aws-sdk/client-s3` | `aws-sdk-s3` ou `object_store` | baixo | já há S3 em Rust (`s3_info.rs`, DuckDB) |
+| `mongodb` + tradução SQL | crate `mongodb` + `polyglot-sql` | médio | |
+| `@aws-sdk/client-s3` | o que `omni-analysis` já usa | baixo | |
 | `dump.ts` | port direto | baixo | |
-| `mcp-server` | `rmcp` (SDK oficial Rust) | **médio** | spec 2026-07-28 e output schemas confirmados; falta a extensão Skills; stdio vira binário `omni-sql-mcp` (ou `app --mcp-stdio`) |
+| `mcp-server` + `mcp-bridge` | `rmcp` ≥3.9 | **médio-baixo** | spec 2026-07-28, output schemas e Skills confirmados |
 
 ## Verificação na internet (2026-12-15)
 
 | Ponto | Resultado | Efeito no plano |
 | --- | --- | --- |
 | Oracle `oracledb` | Oficial da Oracle, thin, Rust ≥1.89; última tag vista **26.0.0-beta.6**, sem GA; Oracle avisa que a API ainda muda ([repo](https://github.com/oracle/rust-oracledb), [beta.5](https://github.com/oracle/rust-oracledb/releases/tag/v26.0.0-beta.5)) | **Decidido: usar o oficial**, versão fixada (`=26.0.0-beta.N`), com fallback JDBC até o GA |
-| SQL Server `tiberius` | Upstream 0.12.x/0.13 sem *attention* (cancel) publicado; 0.13.0 tem bug derrubando conexão no ack do SQL Server 2022 ([PR #460](https://github.com/tiberius-rs/tiberius/pull/460)); fork mantido `tiberius-ng` inclui cancel ([fork](https://github.com/MattJackson/tiberius-ng), [PR #442](https://github.com/tiberius-rs/tiberius/pull/442)) | Risco confirmado. Avaliar `tiberius-ng` num spike; senão cancel = descartar a conexão |
-| MCP `rmcp` | SDK oficial; README diz implementar a spec **2026-07-28** (stateless, sem sessão), compatível com 2025-11-25; Streamable HTTP via feature; `Json<T>` gera output schema ([repo](https://github.com/modelcontextprotocol/rust-sdk), [crates.io](https://crates.io/crates/rmcp)) | Risco cai para **médio**; falta confirmar a extensão Skills |
+| SQL Server `tiberius` | Upstream 0.12.x/0.13 sem *attention* (cancel) publicado; 0.13.0 tem bug derrubando conexão no ack do SQL Server 2022 ([PR #460](https://github.com/tiberius-rs/tiberius/pull/460)); fork mantido `tiberius-ng` inclui cancel ([fork](https://github.com/MattJackson/tiberius-ng), [PR #442](https://github.com/tiberius-rs/tiberius/pull/442)) | `tiberius` upstream descartado (sem manutenção, advisories de TLS sem patch segundo o [anúncio do tiberius-ng](https://users.rust-lang.org/t/tiberius-ng-a-maintained-continuation-of-the-tiberius-sql-server-driver/142157)) |
+| SQL Server: alternativas | **Microsoft `mssql-rs`/`mssql-tds`** (0.5.x, API estilo tiberius; cancel via ATTENTION gerenciado pelo driver em [#637](https://github.com/microsoft/mssql-rs/issues/637)/[#638](https://github.com/microsoft/mssql-rs/pull/638)) ([repo](https://github.com/microsoft/mssql-rs)); `mssql-client` puro Rust, TDS 7.3–8.0, rustls ([repo](https://github.com/praxiomlabs/rust-mssql-driver)); `tiberius-ng` (fork drop-in 0.13.2); ODBC Driver 18 via `odbc-api` | Spike: `mssql-rs` primeiro, `tiberius-ng` como reserva; confirmar se o cancel já está numa release e auth integrada Windows |
+| MCP `rmcp` | SDK oficial; README diz implementar a spec **2026-07-28** (stateless, sem sessão), compatível com 2025-11-25; Streamable HTTP via feature; `Json<T>` gera output schema ([repo](https://github.com/modelcontextprotocol/rust-sdk), [crates.io](https://crates.io/crates/rmcp)) | Risco **médio-baixo** |
+| MCP: Skills | Extensão SEP-2640 implementada no rmcp ([PR #1286](https://github.com/modelcontextprotocol/rust-sdk/pull/1286): `skills/list`, `skills/get`, macro `#[skill]`); artigo recente cita rmcp **v3.9.0** com a extensão ([dev.to](https://dev.to/naditu/mcp-skills-extension-sep-2640-explained-sha-256-manifests-host-security-client-support-3m6g)); projeto terceiro já usa com rmcp 3.11 ([mstack](https://github.com/markustripp/mstack)) | Suportado; fixar rmcp ≥3.9 e conferir no changelog |
 | Keyring | `@napi-rs/keyring` é binding do `keyring-rs` ([npm meta](https://packages.ecosyste.ms/registries/npmjs.org/packages/@napi-rs%2Fkeyring/versions)); versão do crate que ele fixa não confirmada; `keyring` 4.x separou `keyring-core` ([docs.rs](https://docs.rs/crate/keyring/4.1.0)) | Compatibilidade **provável, não comprovada**: spike lendo credenciais já salvas no Windows antes de migrar |
-| `polyglot-sql` | Crate Rust (core) com WASM/SDK TS derivados; `transpile` nativo, features por dialeto ([GitHub](https://github.com/tobilg/polyglot), [docs.rs](https://docs.rs/crate/polyglot-sql/0.6.3)) | Confirmado: usar o crate direto |
-| Tipos TS | `tauri-specta` 2.x ainda **RC**; `specta-typescript` estável ([docs.rs](https://docs.rs/crate/tauri-specta/2.0.0-rc.9)) | Usar `specta`/`ts-rs` para gerar tipos; evitar depender de `tauri-specta` RC |
+| `polyglot-sql` | Crate Rust (core) com WASM/SDK TS derivados; `transpile` nativo, features por dialeto, incluindo `ast-tools` e `semantic` ([GitHub](https://github.com/tobilg/polyglot), [docs.rs](https://docs.rs/crate/polyglot-sql/0.6.3)) | Confirmado: usar o crate direto |
+| Tipos TS | `tauri-specta` 2.x ainda **RC**; `specta-typescript` estável ([docs.rs](https://docs.rs/crate/tauri-specta/2.0.0-rc.9)) | Usar `ts-rs`; não depender de `tauri-specta` |
 | PostgreSQL | `tokio-postgres` `CancelToken::cancel_query` (best-effort, igual ao protocolo) ([docs](https://docs.rs/crate/tokio-postgres/0.6.0/source/src/cancel_token.rs)) | Confirmado |
 | MySQL | `mysql_async` 0.36/0.37, streaming via `query_iter`; sem cancel embutido (padrão `KILL QUERY` por outra conexão, como o `diesel-async`) ([docs.rs](https://docs.rs/crate/mysql_async/0.36.2/source/README.md), [diesel-async](https://docs.rs/crate/diesel-async/0.9.0/source/src/mysql/cancel_token.rs)) | Confirmado, cancel implementado por nós |
 | ODBC | `odbc-api` ativo (28.x) ([docs.rs](https://docs.rs/crate/odbc-api/latest)) | Confirmado |
 | MongoDB | Driver oficial 3.8.x, servidor ≥4.2, MSRV 1.88 ([release notes](https://www.mongodb.com/docs/drivers/rust/current/reference/release-notes/), [upgrade](https://www.mongodb.com/docs/drivers/rust/current/reference/upgrade/)) | Confirmado; checar se algum usuário usa Mongo < 4.2 |
+| Frontend Rust | Leptos 0.8 / Dioxus 0.7; Monaco via `monaco-wasm` (~1,4 MiB gzip); `thaw` sem grid confirmado (fontes na seção de frontend) | Frontend continua React |
 
 Toolchain: `oracledb` exige Rust ≥1.89 (temos 1.98); subir `rust-version` do
 `Cargo.toml` (hoje 1.77.2).
 
+## Fases
+
+Cada fase é uma fatia vertical: comandos Rust + chamadas no frontend + remoção
+do código Node correspondente. Enquanto houver fatias pendentes, o Node segue
+rodando só para elas; ao fim de cada fase o app está lançável.
+
+0. **Spikes** (decidem os riscos antes de escrever o núcleo):
+   1. Keyring: binário Rust lê as credenciais que o app atual gravou (Windows/macOS).
+   2. SQL Server: `mssql-rs` vs `tiberius-ng`, com cancel, TLS e auth integrada
+      Windows contra SQL Server 2022.
+   3. MCP: servidor `rmcp` ≥3.9 mínimo respondendo a um cliente 2026-07-28 e a
+      um 2025-era, com skills.
+   4. `polyglot-sql`: cobre os casos atuais de escopo de CTE e editabilidade
+      (testes do sidecar como oráculo)?
+1. **Fundação**: workspace Cargo com os crates acima; `omni-analysis` extraído
+   do `src-tauri` atual; `omni-model` + `ts-rs`; padrão de comando e `Channel`.
+2. **Conexões e armazenamento**: `omni-store` (SQLite + keyring),
+   `connection.*` na UI.
+3. **Editor**: `omni-dialects`, `omni-complete`, `omni-sql` (diagnostics, CTE).
+   Remove o tier 2 da JVM.
+4. **Consulta**: trait `Driver` + Arrow; SQLite e PostgreSQL primeiro, depois
+   MySQL/MariaDB, SQL Server, ODBC, Oracle, cliente JDBC. Grid em Arrow. Import
+   para análise direto no DuckDB.
+5. **MongoDB** e tradução SQL → Mongo.
+6. **MCP** em `rmcp`, sem bridge; aprovação por Channel.
+7. **Remoção do Node**: `packages/*`, runtime de `resources`,
+   `prepare-resources`, workflows, `docs/ARCHITECTURE.md`, `CLAUDE.md`. JVM
+   enxuta e sob demanda.
+
+## Testes
+
+- Os testes Node atuais servem de oráculo de comportamento durante o port e
+  são apagados junto com cada pacote.
+- Integração real por banco no CI continua obrigatória, agora em `cargo test`
+  com os mesmos fixtures.
+- Vitest do frontend continua; a camada de chamada passa a mockar `invoke`.
+
 ## Ganhos
 
-- Remove o runtime Node do instalador e um processo inteiro (spawn, health-check,
-  porta 41920, token, Job Objects para ele).
-- Import para análise deixa de ser NDJSON Node → HTTP → Rust: os adapters
-  escrevem direto no appender Arrow do DuckDB (ganho grande em volume).
-- Um só toolchain para o núcleo; tipos do frontend gerados do Rust.
+- Instalador sem runtime Node; um processo em vez de três no caso comum.
+- Sem porta 41920, token de backend nem bridge MCP.
+- Resultados em Arrow binário: menos CPU e memória do que JSON para muitas linhas.
+- Autocomplete de CTE em processo, sem timeout entre processos.
+- Um formato de dados e um toolchain no núcleo.
 
 ## Custos e riscos
 
-- Cancel no SQL Server e o status beta do driver Oracle oficial (acima) são os
-  pontos que ainda podem exigir JVM.
-- MCP: paridade do SDK Rust com o que o SDK TS v2 oferece hoje.
-- ~8.650 linhas de testes Node precisam ser portadas ou substituídas.
+- Drivers oficiais ainda pré-1.0 (Oracle `oracledb` beta, Microsoft `mssql-rs`
+  0.5.x): fixar versões e manter JDBC no JVM como fallback para ambos até
+  estabilizarem.
+- `polyglot-sql` pode não cobrir todo o escopo de CTE que o Calcite cobre: o
+  spike 0.4 decide; senão o tier 2 fica na JVM.
+- ~8.650 linhas de testes Node a substituir por testes Rust.
 - Compilação mais pesada (daí o `CARGO_TARGET_DIR` compartilhado entre worktrees).
-
-## Estratégia proposta (strangler, sem big-bang)
-
-O contrato JSON-RPC (`packages/backend/src/protocol.ts`) é a fronteira estável;
-cada método migra individualmente.
-
-0. **Base**: transformar `src-tauri` em workspace Cargo (`crates/omni-types`,
-   `omni-dialects`, `omni-autocomplete`, `omni-metadata`, `omni-adapters-*`,
-   `omni-rpc`, `omni-mcp`). Gerar os tipos TS com `specta`. Criar testes de
-   contrato no nível RPC que rodem contra as duas implementações (Node e Rust).
-1. **Roteador**: comando Tauri `rpc(method, params)` que atende os métodos já
-   migrados em Rust e faz proxy do resto para o Node. `backend.ts` passa a usar
-   `invoke`.
-2. **Lógica pura**: dialetos, autocomplete, diagnostics (polyglot), metadata-cache,
-   keyring, `connection.*`.
-3. **Adapters**: SQLite → PostgreSQL → MySQL/MariaDB → SQL Server → ODBC → cliente
-   JDBC → Oracle (`oracledb` oficial, com fallback JDBC). Integração real no CI
-   valida cada um.
-4. **MongoDB** e tradução SQL → Mongo.
-5. **MCP** (`rmcp`): stdio + HTTP :41922, bridge de aprovação na UI, skills.
-6. **Remoção do Node**: runtime de `resources`, `prepare-resources`, workflows,
-   `docs/ARCHITECTURE.md`, `CLAUDE.md`.
-
-Ordem pensada para entregar valor cedo (fases 1–2 já tiram autocomplete e
-metadata do caminho Node) e deixar os riscos (SQL Server, MCP) com o padrão já
-estabelecido.
-
-## Spikes antes da fase 0
-
-1. Keyring: binário Rust lê as credenciais que o app atual gravou (Windows/macOS).
-2. SQL Server: `tiberius` vs `tiberius-ng` com cancel contra SQL Server 2022.
-3. MCP: servidor `rmcp` mínimo respondendo a um cliente 2026-07-28 e a um 2025-era,
-   com skills.
-
-## Decisões em aberto
-
-1. ~~Oracle~~ **Decidido (2026-12-15):** crate oficial `oracledb`, com fallback
-   JDBC no JVM até o GA. OCI/Instant Client descartado.
-2. **Transporte UI ↔ núcleo**: só IPC Tauri (recomendado) ou manter HTTP :41920?
-3. **JVM sob demanda**: subir o sidecar só quando houver conexão JDBC/Oracle ou
-   quando o tier 2 de CTE for usado? (Opcional: substituir Calcite de scope por
-   `sqlparser-rs`/`polyglot-sql` e deixar a JVM só para drivers.)
