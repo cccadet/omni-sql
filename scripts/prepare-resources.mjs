@@ -203,6 +203,8 @@ export function removeDistrustedRoots(jreHome, run = execFileSync, platform = pr
   return removed;
 }
 function stageBackend(out) {
+  // The Arrow Flight addon is a Rust cdylib; build it for this host before staging.
+  runPnpm(["--filter", "@omni-sql/flight-native", "build"], { cwd: root, stdio: "inherit" });
   runPnpm(["--filter", "@omni-sql/backend", "build"], { cwd: root, stdio: "inherit" });
   const source = path.join(root, "packages/backend/dist"); const destination = path.join(out, "backend"); if (!fs.existsSync(path.join(source, "index.mjs"))) fail("backend build did not produce dist/index.mjs");
   fs.cpSync(source, destination, { recursive: true, dereference: true });
@@ -226,12 +228,16 @@ function packageRoot(specifier, parentSource) {
 function copyPackageTree(specifier, backendDir, destinationParent, parentSource) {
   const sourceRoot = packageRoot(specifier, parentSource); const destination = path.join(destinationParent ?? path.join(backendDir, "node_modules"), specifier);
   if (fs.existsSync(destination)) return; fs.mkdirSync(path.dirname(destination), { recursive: true });
-  fs.cpSync(sourceRoot, destination, { recursive: true, dereference: true, filter: (source) => path.basename(source) !== "node_modules" });
+  fs.cpSync(sourceRoot, destination, { recursive: true, dereference: true, filter: (source) => stagedSource(sourceRoot, source) });
   const packageJson = JSON.parse(fs.readFileSync(path.join(sourceRoot, "package.json"), "utf8"));
   for (const dependency of Object.keys({ ...packageJson.dependencies, ...packageJson.optionalDependencies, ...packageJson.peerDependencies })) {
     try { copyPackageTree(dependency, backendDir, path.join(destination, "node_modules"), sourceRoot); }
     catch (error) { if (!packageJson.optionalDependencies?.[dependency] && !packageJson.peerDependenciesMeta?.[dependency]?.optional) throw error; }
   }
+}
+// Skips dependency trees and a native package's cargo build output (target/).
+export function stagedSource(sourceRoot, source) {
+  return path.basename(source) !== "node_modules" && path.resolve(source) !== path.resolve(sourceRoot, "target");
 }
 function stageSidecar(out) {
   const cwd = path.join(root, "services/jvm-sidecar"); runGradle(["jar"], { cwd, stdio: "inherit" });
@@ -279,6 +285,6 @@ export function stageMacosNativeLibraries(out, run = execFileSync) {
   }
 }
 function findFile(dir, wanted) { for (const item of fs.readdirSync(dir, { withFileTypes: true })) { const p = path.join(dir, item.name); if (item.isFile() && item.name.toLowerCase() === wanted.toLowerCase()) return p; if (item.isDirectory()) { const found = findFile(p, wanted); if (found) return found; } } return undefined; }
-function validate(dir, targetName) { const binary = targetName.startsWith("windows") ? "node.exe" : "node"; const java = targetName.startsWith("windows") ? "java.exe" : "java"; const required = [path.join(dir, "backend/index.mjs"), path.join(dir, "mcp-server/index.js"), path.join(dir, "mcp-server/package.json"), path.join(dir, `runtime/node/${binary}`), path.join(dir, `runtime/jre/bin/${java}`), path.join(dir, "sidecar/omni-sql-sidecar.jar"), path.join(dir, "runtime-manifest.json"), path.join(dir, "licenses")]; for (const p of required) if (!fs.existsSync(p)) fail(`missing required resource ${path.relative(dir, p)}`); assertNoDistrustedRoots(path.join(dir, "runtime/jre")); }
+function validate(dir, targetName) { const binary = targetName.startsWith("windows") ? "node.exe" : "node"; const java = targetName.startsWith("windows") ? "java.exe" : "java"; const required = [path.join(dir, "backend/index.mjs"), path.join(dir, "mcp-server/index.js"), path.join(dir, "mcp-server/package.json"), path.join(dir, `runtime/node/${binary}`), path.join(dir, `runtime/jre/bin/${java}`), path.join(dir, "sidecar/omni-sql-sidecar.jar"), path.join(dir, "runtime-manifest.json"), path.join(dir, "licenses"), path.join(dir, `backend/node_modules/@omni-sql/flight-native/omni-sql-flight.${{ windows: "win32", darwin: "darwin", linux: "linux" }[targetName.split("-")[0]]}-${targetName.split("-")[1]}.node`)]; for (const p of required) if (!fs.existsSync(p)) fail(`missing required resource ${path.relative(dir, p)}`); assertNoDistrustedRoots(path.join(dir, "runtime/jre")); }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();

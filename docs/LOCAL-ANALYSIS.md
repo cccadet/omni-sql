@@ -82,6 +82,7 @@ explicit cast in the source SQL:
 | SQL Server | Very large `DECIMAL`/`NUMERIC` values | Cast to `VARCHAR` |
 | SQL Server, Oracle | Sub-millisecond timestamps | Cast to text (`VARCHAR`, or `TO_CHAR(col, 'YYYY-MM-DD HH24:MI:SS.FF6')` on Oracle) |
 | ODBC | Decimal and date/time values of uncertain precision | Cast to text |
+| Arrow Flight SQL | Decimals and 64-bit integers outside the JavaScript safe range | Cast to text |
 
 MySQL and Oracle return large numeric values as text automatically. Nested
 DuckDB values appear as JSON in previews, with decimal members kept as strings.

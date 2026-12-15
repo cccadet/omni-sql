@@ -22,7 +22,7 @@ import { useEnvironments } from "../lib/environments";
 import { useLanguage } from "../i18n";
 import { EnvironmentDot, EnvironmentsDialog, environmentName } from "./Environments";
 
-type Mode = "postgres" | "oracle" | "mysql" | "mariadb" | "sqlserver" | "sqlite" | "jdbc-generic" | "odbc" | "s3" | "mongodb";
+type Mode = "postgres" | "oracle" | "mysql" | "mariadb" | "sqlserver" | "sqlite" | "jdbc-generic" | "odbc" | "flight-sql" | "s3" | "mongodb";
 
 const MCP_ACCESS_OPTIONS = [
   { value: "off", label: "mcpAccessOff" },
@@ -47,6 +47,7 @@ const DB_TYPES: readonly { mode: Mode; abbr: string; label?: string; color: stri
   { mode: "s3", abbr: "S3", label: "S3", color: "#B8620B" },
   { mode: "jdbc-generic", abbr: "JD", color: "#5A5A8A" },
   { mode: "odbc", abbr: "OD", label: "ODBC", color: "#5A7A6A" },
+  { mode: "flight-sql", abbr: "FL", label: "Arrow Flight SQL", color: "#7B4FA0" },
 ];
 
 const DEFAULT_PORTS: Record<Mode, string> = {
@@ -58,6 +59,7 @@ const DEFAULT_PORTS: Record<Mode, string> = {
   sqlserver: "1433",
   "jdbc-generic": "",
   odbc: "",
+  "flight-sql": "",
   mongodb: "",
   s3: "",
 };
@@ -71,6 +73,7 @@ const DEFAULT_DATABASES: Record<Mode, string> = {
   sqlserver: "master",
   "jdbc-generic": "",
   odbc: "",
+  "flight-sql": "",
   mongodb: "",
   s3: "",
 };
@@ -84,13 +87,14 @@ const DEFAULT_USERS: Record<Mode, string> = {
   sqlserver: "sa",
   "jdbc-generic": "",
   odbc: "",
+  "flight-sql": "",
   mongodb: "",
   s3: "",
 };
 
 const ALL_MODES: Mode[] = ["postgres", "oracle", "mysql", "mariadb", "sqlserver"];
 
-function isKnownDialect(d: string): d is Exclude<Mode, "jdbc-generic" | "odbc"> {
+function isKnownDialect(d: string): d is Exclude<Mode, "jdbc-generic" | "odbc" | "flight-sql"> {
   return new Set<Mode>(["postgres", "oracle", "mysql", "mariadb", "sqlserver"]).has(d as Mode);
 }
 
@@ -144,6 +148,7 @@ export function ConnectionDialog({ open, editing, duplicating = false, onClose, 
   const [sqlitePath, setSqlitePath] = useState("");
   const [sqliteReadOnly, setSqliteReadOnly] = useState(false);
   const [odbcEndpoint, setOdbcEndpoint] = useState("");
+  const [flightEndpoint, setFlightEndpoint] = useState("");
   const [s3BucketList, setS3BucketList] = useState("");
   const [availableBuckets, setAvailableBuckets] = useState<string[] | null>(null);
   const [s3Region, setS3Region] = useState("");
@@ -169,7 +174,7 @@ export function ConnectionDialog({ open, editing, duplicating = false, onClose, 
     const isJdbc = editingDialect === "jdbc-generic";
     const isOdbc = editingDialect === "odbc";
     const isS3 = editingDialect === "s3";
-    const nextMode = editingDialect === "mongodb" || editingDialect === "sqlite" ? editingDialect : isKnown ? editingDialect : isJdbc ? "jdbc-generic" : isOdbc ? "odbc" : isS3 ? "s3" : "postgres";
+    const nextMode = editingDialect === "mongodb" || editingDialect === "sqlite" || editingDialect === "flight-sql" ? editingDialect : isKnown ? editingDialect : isJdbc ? "jdbc-generic" : isOdbc ? "odbc" : isS3 ? "s3" : "postgres";
     setMode(nextMode);
     setMongoUri(editingDialect === "mongodb" ? editing!.endpoint : "mongodb://localhost:27017/test");
     setSqlitePath(editingDialect === "sqlite" ? editing!.endpoint : "");
@@ -206,6 +211,7 @@ export function ConnectionDialog({ open, editing, duplicating = false, onClose, 
       setDriverClassName("");
     }
     setOdbcEndpoint(isOdbc ? editing?.endpoint ?? "" : "");
+    setFlightEndpoint(editingDialect === "flight-sql" ? editing!.endpoint : "");
     setS3BucketList(isS3 && editing ? s3Buckets(editing).join("\n") : "");
     setAvailableBuckets(null);
     setS3Region(isS3 ? String(editing?.options?.region ?? "") : "");
@@ -236,15 +242,16 @@ export function ConnectionDialog({ open, editing, duplicating = false, onClose, 
     if (mode === "mongodb") return mongoUri.trim();
     if (mode === "sqlite") return sqlitePath.trim();
     if (mode === "odbc") return odbcEndpoint;
+    if (mode === "flight-sql") return flightEndpoint.trim();
     if (mode === "s3") return bucketUris(s3BucketList)[0] ?? "s3://";
     return `${host}:${port}/${database}`;
-  }, [mode, jdbcUrl, odbcEndpoint, mongoUri, sqlitePath, s3BucketList, host, port, database]);
+  }, [mode, jdbcUrl, odbcEndpoint, flightEndpoint, mongoUri, sqlitePath, s3BucketList, host, port, database]);
 
   const buildOptions = useCallback((): ConnectionConfig["options"] => {
     if (mode === "jdbc-generic") return { jarPath, driverClassName };
     if (mode === "mongodb") return undefined;
     if (mode === "sqlite") return sqliteReadOnly ? { readOnly: true } : undefined;
-    if (mode === "odbc") return { timeout: 30 };
+    if (mode === "odbc" || mode === "flight-sql") return { timeout: 30 };
     if (mode === "s3") return { region: s3Region.trim(), endpoint: s3Endpoint.trim(),
       buckets: JSON.stringify(bucketUris(s3BucketList)),
       ducklakeMappings: JSON.stringify(ducklakeMappings.map((mapping) => ({ ...mapping, prefix: mapping.prefix.trim().replace(/\/$/, ""), path: mapping.path?.trim(), metadataSchema: mapping.metadataSchema?.trim() || undefined }))) };
@@ -261,9 +268,10 @@ export function ConnectionDialog({ open, editing, duplicating = false, onClose, 
     if (mode === "mongodb") return mongoUri.trim() || "MongoDB";
     if (mode === "sqlite") return sqlitePath.trim().split(/[\\/]/).pop() || "SQLite";
     if (mode === "odbc") return odbcEndpoint || "ODBC";
+    if (mode === "flight-sql") return flightEndpoint.trim().replace(/^grpc(?:\+tcp|\+tls)?:\/\//, "") || "Flight SQL";
     if (mode === "s3") return bucketUris(s3BucketList)[0] || "S3";
     return `${host}/${database}`;
-  }, [mode, jdbcUrl, odbcEndpoint, mongoUri, sqlitePath, s3BucketList, host, database, t]);
+  }, [mode, jdbcUrl, odbcEndpoint, flightEndpoint, mongoUri, sqlitePath, s3BucketList, host, database, t]);
 
   const canConnect = useCallback(() => {
     if (mode === "jdbc-generic") {
@@ -271,6 +279,7 @@ export function ConnectionDialog({ open, editing, duplicating = false, onClose, 
     }
     if (mode === "mongodb") return /^mongodb(?:\+srv)?:\/\//i.test(mongoUri.trim()) && !mongoUri.split("?")[0]!.includes("@");
     if (mode === "odbc") return odbcEndpoint.trim().length > 0;
+    if (mode === "flight-sql") return /^(?:grpc(?:\+tcp|\+tls)?:\/\/)?[^/@\s]+:\d+\/?$/i.test(flightEndpoint.trim());
     if (mode === "sqlite") return sqlitePath.trim().length > 0;
     if (mode === "s3") {
       const buckets = bucketUris(s3BucketList);
@@ -280,7 +289,7 @@ export function ConnectionDialog({ open, editing, duplicating = false, onClose, 
           && (mapping.kind === "postgres" ? !!mapping.connectionId : !!mapping.path?.trim()));
     }
     return host.length > 0 && user.length > 0;
-  }, [mode, jdbcUrl, odbcEndpoint, mongoUri, sqlitePath, s3BucketList, jarPath, driverClassName, user, host, ducklakeMappings]);
+  }, [mode, jdbcUrl, odbcEndpoint, flightEndpoint, mongoUri, sqlitePath, s3BucketList, jarPath, driverClassName, user, host, ducklakeMappings]);
 
   const buildConfig = useCallback((): ConnectionConfig => {
     // The default (read-only) is not persisted.
@@ -361,7 +370,7 @@ export function ConnectionDialog({ open, editing, duplicating = false, onClose, 
     const isDefaultUser = user === "" || ALL_MODES.some((m) => user === DEFAULT_USERS[m]);
     if (next !== mode) setDirty(true);
     setMode(next);
-    if (next === "jdbc-generic" || next === "odbc" || next === "s3" || next === "sqlite") return;
+    if (next === "jdbc-generic" || next === "odbc" || next === "flight-sql" || next === "s3" || next === "sqlite") return;
     if (isDefaultPort) setPort(DEFAULT_PORTS[next]);
     if (isDefaultDatabase) setDatabase(DEFAULT_DATABASES[next]);
     if (isDefaultUser) setUser(DEFAULT_USERS[next]);
@@ -550,6 +559,14 @@ export function ConnectionDialog({ open, editing, duplicating = false, onClose, 
               </Label>
             )}
 
+            {mode === "flight-sql" && (
+              <Label>
+                {t("flightEndpoint")}
+                <Input value={flightEndpoint} onChange={(_, data) => setFlightEndpoint(data.value)} placeholder={t("flightPlaceholder")} disabled={busy} required style={{ marginTop: 4 }} />
+                <Text size={200} style={{ color: tokens.colorNeutralForeground2 }}>{t("flightCredentialsHint")}</Text>
+              </Label>
+            )}
+
             {mode === "s3" && (
               <>
                 <Field label={t("s3Region")}>
@@ -621,7 +638,7 @@ export function ConnectionDialog({ open, editing, duplicating = false, onClose, 
               </>
             )}
 
-            {mode !== "jdbc-generic" && mode !== "odbc" && mode !== "mongodb" && mode !== "s3" && mode !== "sqlite" && (
+            {mode !== "jdbc-generic" && mode !== "odbc" && mode !== "flight-sql" && mode !== "mongodb" && mode !== "s3" && mode !== "sqlite" && (
               <>
                 <div className="omni-connection-host-row">
                   <Field label="Host" style={{ flex: 1 }}>
@@ -640,7 +657,7 @@ export function ConnectionDialog({ open, editing, duplicating = false, onClose, 
             {mode !== "s3" && mode !== "sqlite" && (
               <>
                 <Field label={t("user")}>
-                  <Input value={user} onChange={(_, data) => setUser(data.value)} placeholder={t("placeholderExample").replace("{value}", DEFAULT_USERS[mode])} disabled={busy} required={mode !== "mongodb"} style={{ marginTop: 4 }} />
+                  <Input value={user} onChange={(_, data) => setUser(data.value)} placeholder={t("placeholderExample").replace("{value}", DEFAULT_USERS[mode])} disabled={busy} required={mode !== "mongodb" && mode !== "flight-sql"} style={{ marginTop: 4 }} />
                 </Field>
                 <Field label={t("password")}>
                   <Input type="password" value={password} onChange={(_, data) => setPassword(data.value)} disabled={busy} style={{ marginTop: 4 }} />
@@ -656,7 +673,7 @@ export function ConnectionDialog({ open, editing, duplicating = false, onClose, 
                     <Checkbox label={t("mssqlEncrypt")} checked={mssqlEncrypt} onChange={(_, data) => setMssqlEncrypt(data.checked === true)} disabled={busy} />
                     <Checkbox label={t("mssqlTrustServerCertificate")} checked={mssqlTrustCertificate} onChange={(_, data) => setMssqlTrustCertificate(data.checked === true)} disabled={busy} />
                   </>
-                ) : mode !== "jdbc-generic" && mode !== "odbc" && mode !== "mongodb" && mode !== "sqlite" && (
+                ) : mode !== "jdbc-generic" && mode !== "odbc" && mode !== "flight-sql" && mode !== "mongodb" && mode !== "sqlite" && (
                   <Checkbox label="SSL require" checked={ssl} onChange={(_, data) => setSsl(data.checked === true)} disabled={busy} />
                 )}
                 <details className="connection-schema-picker omni-connection-schemas" open={schemasOpen} onToggle={(event) => setSchemasOpen(event.currentTarget.open)}>

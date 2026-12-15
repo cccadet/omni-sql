@@ -13,6 +13,7 @@ const DIALECT_MAP: Record<DialectId, SqlLanguage> = {
   sqlite: "sqlite",
   "jdbc-generic": "sql",
   odbc: "sql",
+  "flight-sql": "sql",
   s3: "sql",
   duckdb: "sql",
   mongodb: "sql",

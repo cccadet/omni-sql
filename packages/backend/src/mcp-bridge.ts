@@ -72,6 +72,7 @@ const MCP_DIALECT_NAMES = new Set([
   "sqlite",
   "jdbc-generic",
   "odbc",
+  "flight-sql",
   "mongodb",
   "duckdb",
   "s3",

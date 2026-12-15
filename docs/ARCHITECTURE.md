@@ -16,7 +16,7 @@ flowchart LR
   API -->|SQL edits and execution require approval| UI
   API --> Cache[(SQLite metadata cache)]
   API --> Keyring[OS keyring]
-  API --> Native[Native adapters\npg / mysql2 / mssql / oracledb / ODBC]
+  API --> Native[Native adapters\npg / mysql2 / mssql / oracledb / ODBC / Flight SQL]
   API --> Mongo[Native MongoDB driver]
   API -->|JDBC, CTE scope| JVM[Kotlin JVM sidecar\n127.0.0.1:41921]
   Native --> DB[(Databases)]
@@ -38,7 +38,8 @@ flowchart LR
   a file fallback exists only for development and must be enabled explicitly.
 - **Native adapters:** PostgreSQL (`pg`), MySQL/MariaDB (`mysql2/promise`),
   SQL Server (`mssql`/Tedious), Oracle (`oracledb` thin mode), SQLite
-  (built-in `node:sqlite`) and experimental ODBC (`odbc`). MongoDB uses the native `mongodb` driver; see [MONGODB.md](MONGODB.md).
+  (built-in `node:sqlite`), experimental ODBC (`odbc`) and beta Arrow Flight SQL
+  (`@omni-sql/flight-native`, a Rust napi-rs addon on `arrow-flight`). MongoDB uses the native `mongodb` driver; see [MONGODB.md](MONGODB.md).
 - **JVM sidecar:** Kotlin + Apache Calcite. Resolves CTE output columns for
   tier-2 autocomplete and loads user-supplied JDBC drivers. See its
   [README](../services/jvm-sidecar/README.md).

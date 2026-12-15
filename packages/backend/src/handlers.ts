@@ -15,6 +15,7 @@ import { validateDumpParams, writeDump, type DumpParams, type DumpResult } from 
 import { mongoSqlSourcePlan } from "./mongo-sql-source.ts";
 import { MongoAdapter } from "./mongo-adapter.ts";
 import { OdbcAdapter } from "@omni-sql/adapters-odbc";
+import { FlightSqlAdapter } from "@omni-sql/adapters-flight";
 import { SqliteAdapter } from "@omni-sql/adapters-sqlite";
 import { dialectDescriptor, duckdbFunctions, quoteIdentifier } from "@omni-sql/dialect-descriptors";
 import {
@@ -282,6 +283,7 @@ registerAdapter("sqlserver", (config, password) => new MssqlAdapter(config, pass
 registerAdapter("jdbc-generic", (config, password) => new JdbcAdapter(config, password));
 registerAdapter("mongodb", (config, password) => new MongoAdapter(config, password));
 registerAdapter("odbc", (config, password) => new OdbcAdapter(config, password));
+registerAdapter("flight-sql", (config, password) => new FlightSqlAdapter(config, password));
 registerAdapter("sqlite", (config, password) => new SqliteAdapter(config, password));
 
 // ─────────────────────────── Adapter construction

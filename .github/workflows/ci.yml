@@ -92,10 +92,14 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             apps/desktop/src-tauri/target
-          key: cargo-check-${{ runner.os }}-${{ hashFiles('apps/desktop/src-tauri/Cargo.lock', 'apps/desktop/src-tauri/Cargo.toml') }}
+            packages/flight-native/target
+          key: cargo-check-${{ runner.os }}-${{ hashFiles('apps/desktop/src-tauri/Cargo.lock', 'apps/desktop/src-tauri/Cargo.toml', 'packages/flight-native/Cargo.lock') }}
 
       - name: cargo check
         run: cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml
+
+      - name: Arrow Flight addon unit tests
+        run: cargo test --lib --manifest-path packages/flight-native/Cargo.toml
 
   integration:
     name: Real database integration

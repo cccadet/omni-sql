@@ -11,7 +11,7 @@ import { build } from "esbuild";
 const packageDir = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(packageDir, "../..");
 const distDir = path.join(packageDir, "dist");
-const external = ["@napi-rs/keyring", "oracledb", "odbc", "@polyglot-sql/sdk"];
+const external = ["@napi-rs/keyring", "oracledb", "odbc", "@polyglot-sql/sdk", "@omni-sql/flight-native"];
 
 fs.rmSync(distDir, { recursive: true, force: true });
 fs.mkdirSync(distDir, { recursive: true });
@@ -77,6 +77,7 @@ async function validateStagedArtifact() {
     await waitForHealth(port, child, authToken);
     await probeNativeKeyring(stage);
     await runNodeProbe(stage, ["const pkg = await import('odbc');", "if (typeof pkg.default?.connect !== 'function') throw new Error('ODBC connect is unavailable');"]);
+    await runNodeProbe(stage, ["const pkg = await import('@omni-sql/flight-native');", "if (typeof pkg.default?.FlightSqlConnection?.connect !== 'function') throw new Error('Arrow Flight addon is unavailable');"]);
     await probeKeyringOperation(port, authToken);
     child.kill("SIGTERM");
     await waitForExit(child);
@@ -101,7 +102,7 @@ function copyPackageTree(specifier, stage, parentSourceRoot, destinationParent) 
   fs.cpSync(sourceRoot, destination, {
     recursive: true,
     dereference: true,
-    filter: (source) => path.basename(source) !== "node_modules",
+    filter: (source) => path.basename(source) !== "node_modules" && path.resolve(source) !== path.resolve(sourceRoot, "target"),
   });
   const manifest = JSON.parse(fs.readFileSync(path.join(sourceRoot, "package.json"), "utf8"));
   const dependencies = { ...manifest.dependencies, ...manifest.optionalDependencies, ...manifest.peerDependencies };

@@ -1,0 +1,17 @@
+{
+  "name": "@omni-sql/flight-native",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Arrow Flight SQL client (Rust, napi-rs) for the omni-sql backend",
+  "type": "commonjs",
+  "main": "./index.cjs",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": { "types": "./index.d.ts", "default": "./index.cjs" }
+  },
+  "files": ["index.cjs", "index.d.ts", "*.node"],
+  "scripts": {
+    "build": "node ./build.mjs",
+    "test:native": "cargo test --lib --manifest-path Cargo.toml"
+  }
+}

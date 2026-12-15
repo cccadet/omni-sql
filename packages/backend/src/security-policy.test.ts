@@ -60,6 +60,13 @@ test("connection policy keeps ODBC credentials out of persisted connection strin
   assert.doesNotThrow(() => assertEndpointHasNoEmbeddedCredentials(odbc("Driver={X};Server=db;Database=app")));
 });
 
+test("connection policy keeps Arrow Flight credentials out of persisted endpoints", () => {
+  const flight = (endpoint: string): ConnectionConfig => ({ id: "flight", label: "Flight", dialect: "flight-sql", endpoint, user: "app" });
+  assert.throws(() => assertEndpointHasNoEmbeddedCredentials(flight("grpc+tls://app:secret@db:443")), /Arrow Flight/u);
+  assert.doesNotThrow(() => assertEndpointHasNoEmbeddedCredentials(flight("grpc+tls://db:443")));
+  assert.doesNotThrow(() => assertEndpointHasNoEmbeddedCredentials(flight("db:31337")));
+});
+
 test("legacy URI migration removes credentials and preserves them for the keyring", () => {
   const migrated = extractLegacyEndpointCredentials({ ...connection("postgres://legacy%20user:secret%2Fvalue@db.example/app"), user: "" });
   assert.deepEqual(migrated, {

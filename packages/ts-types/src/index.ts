@@ -16,6 +16,7 @@ export type DialectId =
   | "sqlite"
   | "jdbc-generic"
   | "odbc"
+  | "flight-sql"
   | "mongodb"
   | "duckdb"
   | "s3";
