@@ -161,19 +161,19 @@ Simplificações que a liberdade de reescrita permite:
 | HTTP JSON-RPC :41920 | comandos Tauri + `Channel` | baixo | contrato redesenhado por domínio |
 | `ts-types` | `omni-model` + `ts-rs` | baixo | tipos TS gerados na build |
 | `dialect-descriptors`, `autocomplete-engine` | `omni-dialects`, `omni-complete` | baixo | testes atuais como oráculo |
-| Calcite (scope/editability) | `polyglot-sql` | médio | validar cobertura de CTE e editabilidade |
+| Calcite (scope/editability) | `polyglot-sql` | baixo | spike 4: paridade com os testes do sidecar |
 | `metadata-cache`, `adapters-sqlite` | `rusqlite` (bundled) | baixo | mesmo arquivo SQLite, sem migração de dados |
-| keyring (`@napi-rs/keyring`) | `keyring` | baixo-médio | compatibilidade das credenciais salvas a comprovar em spike |
+| keyring (`@napi-rs/keyring`) | `keyring-core` + stores nativos | baixo | spike 1: mesmas entradas no Windows; macOS a repetir |
 | `pg` | `tokio-postgres` | baixo | cursores via `DECLARE`/portais, cancel via `CancelToken` |
 | `mysql2` | `mysql_async` | médio | streaming ok; cancel via `KILL QUERY` em outra conexão |
-| `mssql`/Tedious | `mssql-rs` (oficial Microsoft, sobre `mssql-tds`) | **médio** | API estilo tiberius, cancel com ATTENTION em desenvolvimento ativo (0.5.x, pré-1.0). Reserva: `tiberius-ng`, `mssql-client`. `tiberius` upstream descartado |
+| `mssql`/Tedious | `mssql-rs` (oficial Microsoft, sobre `mssql-tds`) | médio-baixo | spike 2: TLS, streaming e cancel ATTENTION funcionando no SQL Server 2022; pré-1.0 (0.5.x), auth integrada Windows a testar |
 | `oracledb` thin | `oracledb` (oficial Oracle, thin) | **médio** | 26.0.0-beta; versão fixada, fallback JDBC até o GA |
 | `odbc` | `odbc-api` | médio | depende do driver manager da máquina |
 | `adapters-jdbc` | `reqwest` para o sidecar | baixo | |
 | `mongodb` + tradução SQL | crate `mongodb` + `polyglot-sql` | médio | |
 | `@aws-sdk/client-s3` | o que `omni-analysis` já usa | baixo | |
 | `dump.ts` | port direto | baixo | |
-| `mcp-server` + `mcp-bridge` | `rmcp` ≥3.9 | **médio-baixo** | spec 2026-07-28, output schemas e Skills confirmados |
+| `mcp-server` + `mcp-bridge` | `rmcp` ≥3.15 | baixo | spike 3: clientes 2025 e 2026, stdio e HTTP, skills |
 
 ## Verificação na internet (2026-12-15)
 
@@ -193,8 +193,22 @@ Simplificações que a liberdade de reescrita permite:
 | MongoDB | Driver oficial 3.8.x, servidor ≥4.2, MSRV 1.88 ([release notes](https://www.mongodb.com/docs/drivers/rust/current/reference/release-notes/), [upgrade](https://www.mongodb.com/docs/drivers/rust/current/reference/upgrade/)) | Confirmado; checar se algum usuário usa Mongo < 4.2 |
 | Frontend Rust | Leptos 0.8 / Dioxus 0.7; Monaco via `monaco-wasm` (~1,4 MiB gzip); `thaw` sem grid confirmado (fontes na seção de frontend) | Frontend continua React |
 
-Toolchain: `oracledb` exige Rust ≥1.89 (temos 1.98); subir `rust-version` do
-`Cargo.toml` (hoje 1.77.2).
+Toolchain: `oracledb` exige Rust ≥1.89 e `mssql-rs` ≥1.95; o GPUI (fase 8) exige ≥1.100.
+Subir `rust-version` do `Cargo.toml` (hoje 1.77.2).
+
+## Resultados da fase 0 (2026-12-15)
+
+Código em [`spikes/`](../spikes) (um projeto Cargo por spike, fora do
+workspace). Rodados no Windows 11 com Rust 1.98 e os fixtures de
+`docker/test-dbs`.
+
+| Spike | Resultado | Decisão |
+| --- | --- | --- |
+| 1. Keyring | **Passou (Windows).** `keyring` 4.2 (modo `v1`) lê o que `@napi-rs/keyring` 1.3 gravou e vice-versa, no mesmo alvo `connection:<id>.dev.omnisql` do Credential Manager, com acentos e emoji. Teste com credencial própria, apagada no fim. macOS não testado. | Usar `keyring-core` + `windows-native-keyring-store` / `apple-native-keyring-store`, mesmo serviço e slot: sem migração. Repetir no macOS na fase 2. |
+| 2. SQL Server | **Passou com `mssql-rs` 0.5 (Microsoft).** SQL Server 2022 (16.0.4335) com TLS (`encrypt_option = TRUE`); 1 milhão de linhas por streaming em **0,93 s** (`tiberius-ng`: 2,0 s). Cancel cooperativo (`CancelHandle` → ATTENTION) interrompe `WAITFOR 30s` em **1,01 s** e a conexão continua viva; ler as primeiras 1.000 linhas de um resultado de 100 milhões e cancelar leva 15 ms, conexão reutilizável. | `mssql-rs` é o driver; o cancel nativo passa por `inner_mut()` (`mssql-tds`), encapsular no `Driver`. Auth integrada Windows **não testada** (container Linux sem domínio): fica para um SQL Server Windows antes da fase 4. `tiberius-ng` sai do plano. |
+| 3. MCP | **Passou.** Servidor `rmcp` 3.15 (tool com output schema e anotação, instruções, 4 skills SEP-2640 via `SkillCatalog`) respondeu ao SDK TypeScript oficial 2.4: stdio e Streamable HTTP, cliente 2025-era (negociou 2025-11-25) e moderno (2026-07-28); skills lidas com digest verificado; token Bearer errado → 401. | `rmcp` ≥3.15 com `skills-fs`. As skills viram arquivos `SKILL.md` no repositório em vez de strings no código. |
+| 4. `polyglot-sql` | **Passou.** 0.14.8: os 12 casos dos testes do Calcite (escopo de CTE com a query externa inválida, lista explícita, UNION, `SELECT *`, lixo; editabilidade com JOIN, subconsulta, DISTINCT, GROUP BY, janela, aliases, expressões) passam, inclusive `INTERVAL '1 days'` do PostgreSQL **sem** a normalização manual do sidecar. Bônus: com o metadata cache como schema, `SELECT *` expande para as colunas reais com tipos (hoje é TODO). | Calcite sai: tier 2 e editabilidade em processo. A JVM fica só com JDBC. |
+| 5. UI nativa (GPUI) | **Passou no que foi automatizável; acessibilidade parcial.** `gpui-kit` 1.0 (GPUI 0.3.0) **exige Rust ≥1.100** (`std::mem::DropGuard`): não compila no 1.98. Protótipo com editor SQL (tree-sitter) + autocomplete por catálogo + grid de 1 milhão × 40 com células sob demanda: binário release de 42 MB, janela em 4,4 s na primeira execução, **118 MB de working set / 85 MB privados**, estável após 400 giros de roda (6,4 s, janela respondendo). Teclas mortas reais no layout ABNT2 (´a `a ~a ^e ¨u ç ´E ~O) → `á à ã ê ü ç É Õ` exatos. Popup de autocomplete com detalhe e Enter aceitando. UI Automation: editor exposto como `Edit` com `ValuePattern`/`TextPattern` (texto completo legível), grid como `DataGrid` com só as colunas visíveis (virtualização de colunas confirmada). Lacunas: janela e editor sem nome acessível, grid sem `GridPattern` (leitor de tela não anuncia "linha N de 1.000.000"), Ctrl+End no grid não foi ao fim. **Não testado:** IME de idiomas asiáticos, escuta real com NVDA/Narrador, macOS, e comparação lado a lado com o React (o app atual limita a 10 mil linhas). Evidências em `spikes/gpui/evidence/`. | Viável: nenhum eliminatório falhou. Antes da fase 8: teste manual de IME e NVDA, e checar se as lacunas de acessibilidade se resolvem com rótulos nossos ou exigem mudança no `gpui-kit`. Toolchain do projeto sobe para Rust ≥1.100. |
 
 ## Fases
 
@@ -230,6 +244,9 @@ rodando só para elas; ao fim de cada fase o app está lançável.
 7. **Remoção do Node**: `packages/*`, runtime de `resources`,
    `prepare-resources`, workflows, `docs/ARCHITECTURE.md`, `CLAUDE.md`. JVM
    enxuta e sob demanda.
+8. **UI nativa (condicional)**: reescrever a UI em GPUI (`gpui-kit`) sobre os
+   mesmos crates `omni-*`, eliminando o transporte núcleo ↔ UI. Só depois dos
+   testes manuais de IME e leitor de tela do spike 5.
 
 ## Testes
 
