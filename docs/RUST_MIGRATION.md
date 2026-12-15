@@ -31,9 +31,39 @@ performance que não está no DOM. O ganho real vem do núcleo e do transporte
 - Entram **comandos Tauri tipados** por domínio (`connections`, `metadata`,
   `query`, `completion`, `analysis`, `mcp`), e **`tauri::ipc::Channel`** para
   streaming (linhas de consulta, progresso, eventos de aprovação MCP).
-- **Resultados de consulta em Arrow IPC binário** pelo Channel, decodificados no
-  frontend com `apache-arrow`, em vez de JSON. O mesmo `RecordBatch` alimenta o
-  grid e o appender do DuckDB.
+- **Os resultados ficam no núcleo; a UI pede só a janela visível.** O grid
+  virtualizado pede as linhas e colunas do viewport (como o
+  `analysis_query_page` já faz para o DuckDB). O tráfego passa a ser
+  proporcional à tela (~50 linhas), não ao tamanho do resultado. Exportação,
+  import para análise e MCP leem o `RecordBatch` direto no núcleo, sem passar
+  pela UI.
+
+### E se a UI também for Rust? (transporte)
+
+O transporte só some de verdade se a UI rodar **no mesmo processo nativo** do
+núcleo:
+
+| Opção | Transporte núcleo ↔ UI | Situação |
+| --- | --- | --- |
+| Leptos (WASM no webview) | **Continua**: o WASM roda no webview, separado do núcleo nativo; igual ao React | sem ganho |
+| Dioxus desktop (webview) | Estado em Rust nativo; atravessam só as edições de DOM do que está visível ([dioxus-desktop](https://docs.rs/crate/dioxus-desktop/0.7.10/source/README.md)). O Monaco continua JS no webview, com cola via `eval` | mesmo efeito da janela visível no React, com mais risco |
+| UI nativa (GPUI + `gpui-component`) | **Zero**: mesmo processo, mesma memória | `gpui-component` tem tabela virtualizada (linhas e colunas) e editor com tree-sitter e LSP (até ~200 mil linhas); ainda em desenvolvimento, dependência por git, API instável ([repo](https://github.com/longbridge/gpui-component)) |
+| Dioxus Native (Blitz) | Zero | beta, praticamente um mantenedor ([Blitz](https://github.com/DioxusLabs/blitz), [estado do ecossistema](https://github.com/GoldStrikeArch/rust-gui-desktop-ecosystem-state/blob/main/report/data/stack-rows.md)) |
+
+Conclusão: com a janela visível, o volume que atravessa para o React fica do
+mesmo tamanho que o Dioxus desktop atravessaria. A única opção que zera o
+transporte é a UI nativa (GPUI), e ela é atraente para um IDE SQL: o
+autocomplete Rust plugaria direto no editor, sem Monaco. Mas significa
+reescrever toda a UI sobre uma biblioteca pré-1.0. Por isso:
+
+- O núcleo é escrito **sem depender do Tauri** (os crates `omni-*` não importam
+  `tauri`), e a camada Tauri é fina. Uma UI GPUI futura usaria os mesmos crates
+  sem refazer nada.
+- O **spike 5** (fase 0) mede isso com dados em vez de opinião: protótipo GPUI
+  com editor SQL + autocomplete do `omni-complete` + tabela de 1 milhão de
+  linhas, comparado com o React no mesmo cenário. Se ganhar com folga e a API
+  estiver estável o bastante, a UI nativa entra como fase própria depois do
+  núcleo.
 - **Tipos TS gerados das structs Rust com `ts-rs`** na build. Não é trabalho
   extra: substitui o pacote `ts-types` escrito à mão e faz o `typecheck` acusar
   quando o Rust muda um campo. (`tauri-specta` fica de fora porque ainda é RC.)
@@ -149,6 +179,9 @@ rodando só para elas; ao fim de cada fase o app está lançável.
       um 2025-era, com skills.
    4. `polyglot-sql`: cobre os casos atuais de escopo de CTE e editabilidade
       (testes do sidecar como oráculo)?
+   5. UI nativa: protótipo GPUI (`gpui-component`) com editor SQL, autocomplete
+      e tabela de 1 milhão de linhas vs React com janela visível; medir
+      memória, rolagem e latência de digitação.
 1. **Fundação**: workspace Cargo com os crates acima; `omni-analysis` extraído
    do `src-tauri` atual; `omni-model` + `ts-rs`; padrão de comando e `Channel`.
 2. **Conexões e armazenamento**: `omni-store` (SQLite + keyring),
@@ -156,8 +189,8 @@ rodando só para elas; ao fim de cada fase o app está lançável.
 3. **Editor**: `omni-dialects`, `omni-complete`, `omni-sql` (diagnostics, CTE).
    Remove o tier 2 da JVM.
 4. **Consulta**: trait `Driver` + Arrow; SQLite e PostgreSQL primeiro, depois
-   MySQL/MariaDB, SQL Server, ODBC, Oracle, cliente JDBC. Grid em Arrow. Import
-   para análise direto no DuckDB.
+   MySQL/MariaDB, SQL Server, ODBC, Oracle, cliente JDBC. Grid pedindo a janela
+   visível. Import para análise direto no DuckDB.
 5. **MongoDB** e tradução SQL → Mongo.
 6. **MCP** em `rmcp`, sem bridge; aprovação por Channel.
 7. **Remoção do Node**: `packages/*`, runtime de `resources`,
@@ -176,7 +209,7 @@ rodando só para elas; ao fim de cada fase o app está lançável.
 
 - Instalador sem runtime Node; um processo em vez de três no caso comum.
 - Sem porta 41920, token de backend nem bridge MCP.
-- Resultados em Arrow binário: menos CPU e memória do que JSON para muitas linhas.
+- Resultados ficam no núcleo; a UI recebe só a janela visível.
 - Autocomplete de CTE em processo, sem timeout entre processos.
 - Um formato de dados e um toolchain no núcleo.
 
