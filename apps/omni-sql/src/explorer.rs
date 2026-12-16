@@ -54,6 +54,13 @@ fn parse(id: &str) -> Node {
     }
 }
 
+/// Opens generated SQL in a new tab on `conn`.
+fn open_sql(view: WeakEntity<Explorer>, conn: String) -> crate::table_dialogs::OpenSql {
+    Rc::new(move |title, sql, _, cx| {
+        view.update(cx, |_, cx| cx.emit(ExplorerEvent::NewQuery { conn: conn.clone(), title, sql })).ok();
+    })
+}
+
 /// Connections a SQL dump can read from.
 fn dumpable(d: Dialect) -> bool {
     !matches!(d, Dialect::MongoDb | Dialect::S3 | Dialect::DuckDb)
@@ -501,6 +508,13 @@ impl Render for Explorer {
                                     }))
                                 })
                                 .when(dumpable(dialect) && kind == RelationKind::Table, |menu| {
+                                    let (engine, c, s, r) = (engine.clone(), c.clone(), s.clone(), r.clone());
+                                    let open = open_sql(view.clone(), c.clone());
+                                    menu.item(PopupMenuItem::new("Structure…").on_click(move |_, window, cx| {
+                                        crate::table_dialogs::TableDialog::structure(engine.clone(), c.clone(), s.clone(), r.clone(), open.clone(), window, cx);
+                                    }))
+                                })
+                                .when(dumpable(dialect) && kind == RelationKind::Table, |menu| {
                                     let engine = engine.clone();
                                     menu.item(PopupMenuItem::new("Dump…").on_click(move |_, window, cx| {
                                         crate::dump_dialog::DumpDialog::open(engine.clone(), c.clone(), s.clone(), Some(r.clone()), window, cx);
@@ -508,9 +522,14 @@ impl Render for Explorer {
                                 })
                             }
                             Node::Schema(c, s) if engine.connection(&c).is_some_and(|x| dumpable(x.dialect)) => {
-                                let engine = engine.clone();
-                                menu.item(PopupMenuItem::new("Dump schema…").on_click(move |_, window, cx| {
-                                    crate::dump_dialog::DumpDialog::open(engine.clone(), c.clone(), s.clone(), None, window, cx);
+                                let dialect = engine.connection(&c).map_or(Dialect::Postgres, |x| x.dialect);
+                                let (e1, c1, s1) = (engine.clone(), c.clone(), s.clone());
+                                let open = open_sql(view.clone(), c.clone());
+                                menu.item(PopupMenuItem::new("Create table…").on_click(move |_, window, cx| {
+                                    crate::table_dialogs::TableDialog::create(dialect, s.clone(), open.clone(), window, cx);
+                                }))
+                                .item(PopupMenuItem::new("Dump schema…").on_click(move |_, window, cx| {
+                                    crate::dump_dialog::DumpDialog::open(e1.clone(), c1.clone(), s1.clone(), None, window, cx);
                                 }))
                             }
                             _ => menu,

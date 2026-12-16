@@ -20,6 +20,7 @@ mod query_tab;
 mod related;
 mod results;
 mod row_editor;
+mod table_dialogs;
 mod workspace;
 
 use gpui_kit::*;

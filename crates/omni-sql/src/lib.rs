@@ -13,6 +13,7 @@ pub mod mongo_sql;
 pub mod risk;
 mod scope;
 pub mod split;
+pub mod table_ddl;
 pub mod variables;
 
 pub use complete::{complete, Catalog, Completion, CompletionItem, ItemKind};

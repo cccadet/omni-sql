@@ -356,8 +356,8 @@ Funções:
 12. Diálogo de processos em segundo plano. **Feito (2026-12-16):** menu "…" da barra de abas; mostra o JVM do JDBC (PID, parar com confirmação) e o próprio app; atualiza a cada 2 s. Não há mais backend Node para listar.
 13. Diálogo de limite de memória do DuckDB. **Feito (2026-12-16):** botão na barra de status em conexões DuckDB, S3 e MongoDB; 256 MB a 32 GB; salvo em `omni-sql.db` e aplicado ao abrir o motor.
 14. Navegar pela chave estrangeira a partir da grade (`relation.lookup`). **Feito (2026-12-16):** em resultado editável, células de coluna com FK de uma coluna ganham um link; abre a linha relacionada (até 2, avisa se não for única) e "Open as query".
-15. Diálogo de criar tabela (`CREATE TABLE` por dialeto).
-16. Diálogo de estrutura da tabela (colunas e índices, gera o SQL).
+15. Diálogo de criar tabela (`CREATE TABLE` por dialeto). **Feito (2026-12-16):** menu do schema "Create table…"; colunas com tipo e default sugeridos por dialeto, PK, NULL; mostra o SQL e abre numa aba.
+16. Diálogo de estrutura da tabela (colunas e índices, gera o SQL). **Feito (2026-12-16):** menu da tabela "Structure…": abas Columns (com descrição, FK e uma linha de exemplo), Indexes e DDL; "Edit…" gera ALTER TABLE ou os comandos de índice por dialeto e abre numa aba.
 17. Configurações: formatação (caixa, indentação), densidade, notificações,
     versões beta, tabelas vinculadas, comentários de coluna.
 18. Ambientes com cor por ambiente.
