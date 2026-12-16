@@ -258,8 +258,8 @@ services/jvm-sidecar        só JDBC, por stdio
   GPUI, como diz esta arquitetura. O token HTTP não vem mais de
   `OMNI_SQL_MCP_HTTP_TOKEN`: é digitado no painel. Origens extras
   (túneis) existem na API, mas não no painel. No SQLite, colunas sem tipo
-  declarado (`count(*)`, expressões) vêm como texto, no MCP e na grade:
-  limitação do driver, anterior a esta etapa.
+  declarado (`count(*)`, expressões) ganham o tipo dos valores das primeiras
+  1000 linhas, como no app antigo (item 1 de "Lacunas de paridade").
 - Correção encontrada no teste da janela (vale também para a etapa 6): num
   bucket com duas tabelas do mesmo nome (`delta/orders` e `iceberg/orders`),
   toda consulta que carregava as duas falhava (`View with name "orders"
@@ -329,29 +329,56 @@ Desvios e pendências:
 A lista de etapas acima veio do mapeamento de pacotes do `RUST_MIGRATION.md`,
 não das funções que o usuário via. Comparando com os métodos do backend antigo
 (`protocol.ts`) e os componentes React (último estado em `f7525bd~1`), faltam
-no app nativo:
+os itens abaixo. Decidido pelo usuário em 2026-12-16: os itens 1 a 18 entram
+antes do layout (etapa 9a); os itens 19 a 25 ficam para o fim (etapa 12).
+O layout (P1–P9 em [LAYOUT_0.md](LAYOUT_0.md)) deve reservar lugar para o que
+os itens 3 a 18 criarem.
 
-- **Funções:** histórico de consultas na UI (o histórico é importado para o
-  `omni-sql.db`, mas não há painel), variáveis de SQL, biblioteca de comandos
-  SQL, dump/exportação de esquema e dados (`export.dump`), transpilar SQL entre
-  dialetos, diagnósticos no editor (`query.diagnose`), opções de CSV na
-  importação, importar conexões de arquivo, informações de tabela S3, diálogo
-  de processos em segundo plano e de limite de memória.
-- **Idiomas:** o app antigo tinha inglês, português e chinês simplificado; o
-  nativo só tem inglês.
-- **Atualização automática** (`update.check`): depende do empacotamento, que
-  também falta (ver "Remoção do app antigo").
-- **Testes do plano que não rodaram:** MariaDB não tem teste live (o container
-  sobe no `integration-native.sh`, mas nenhum teste o usa); autenticação
-  integrada do Windows no SQL Server (o plano pedia antes da fase 4); keyring
-  no macOS; lacunas de acessibilidade do spike 5 (nome acessível da janela e do
-  editor, `GridPattern` da grade), que ficam junto do teste de NVDA.
-- **Não conferido:** `relation.lookup` e os diálogos de tabela
-  (`TableDialogs.tsx`).
+Drivers (igualar ao app antigo):
 
-Nada disso foi decidido como fora de escopo: falta o usuário priorizar. O
-layout (P1–P9 em [LAYOUT_0.md](LAYOUT_0.md)) deve reservar lugar para o
-histórico, as variáveis e a biblioteca de comandos.
+1. **Feito (2026-12-16):** SQLite: colunas sem tipo declarado (`count(*)`, expressões) ganham o tipo
+   dos valores das primeiras linhas, como o antigo.
+2. **Feito (2026-12-16):** Oracle: cancelar interrompe a consulta no servidor,
+   como o `break()` do `node-oracledb`. O `oracledb` 26.0.0-beta.6 não expõe
+   isso; cópia alterada em `vendor/oracledb` (`[patch.crates-io]`, ver
+   `OMNI_PATCH.md`), aprovada pelo usuário. A interrupção vai na própria
+   conexão; a sessão continua. Chamadas que não a checam (`dbms_session.sleep`)
+   e TLS caem, após 2 s, no caminho anterior (`ALTER SYSTEM CANCEL SQL` e
+   sessão abandonada).
+
+Funções:
+
+3. Painel de histórico de consultas (os dados já estão no `omni-sql.db`). **Feito (2026-12-16):** botão History na barra da aba; busca, copiar, abrir em nova aba, limpar.
+4. Variáveis de SQL (diálogo e substituição antes de executar). **Feito (2026-12-16):** `:nome` fora de strings, comentários e `::`; valores como literal de texto (não em MongoDB).
+5. Biblioteca de comandos SQL. **Feito (2026-12-16):** menu More → Command library; mesmos 17 comandos, busca e categoria, insere no cursor.
+6. Dump de esquema e dados (`export.dump`). **Feito (2026-12-16):** `Engine::dump` em conexão própria, arquivo `.part` renomeado ao final, limite de linhas; menu do explorer (tabela e esquema).
+7. Transpilar SQL entre dialetos (`polyglot-sql`). **Feito (2026-12-16):** junto com o item 8, como no app antigo (`omni_sql::diagnostics`).
+8. Diagnósticos no editor (`query.diagnose`). **Feito (2026-12-16):** funções de outro dialeto sublinhadas ao digitar; erro de sintaxe do banco oferece conversão; Ctrl+. mostra original e resultado antes de substituir.
+9. Opções de CSV na importação. **Feito (2026-12-16):** delimitador (vírgula, ponto e vírgula, tab, outro) com prévia na importação; o mesmo diálogo na exportação da grade.
+10. Importar conexões de arquivo. **Feito (2026-12-16):** menu "…" do explorer: importar (arquivo do omni-sql ou `data-sources.json` do DBeaver, duplicados desmarcados, pastas viram grupos) e exportar (sem senhas). Usuários e senhas do `credentials-config.json` do DBeaver (AES-128-CBC, crates `aes` e `cbc`, aprovadas em 2026-12-16) vão direto para o keyring.
+11. Informações de tabela S3. **Feito (2026-12-16):** menu da tabela S3 → Table info… (formato, local, partições, arquivos, tamanho, linhas, versão, snapshots, colunas, notas).
+12. Diálogo de processos em segundo plano. **Feito (2026-12-16):** menu "…" da barra de abas; mostra o JVM do JDBC (PID, parar com confirmação) e o próprio app; atualiza a cada 2 s. Não há mais backend Node para listar.
+13. Diálogo de limite de memória do DuckDB. **Feito (2026-12-16):** botão na barra de status em conexões DuckDB, S3 e MongoDB; 256 MB a 32 GB; salvo em `omni-sql.db` e aplicado ao abrir o motor.
+14. Navegar pela chave estrangeira a partir da grade (`relation.lookup`). **Feito (2026-12-16):** em resultado editável, células de coluna com FK de uma coluna ganham um link; abre a linha relacionada (até 2, avisa se não for única) e "Open as query".
+15. Diálogo de criar tabela (`CREATE TABLE` por dialeto). **Feito (2026-12-16):** menu do schema "Create table…"; colunas com tipo e default sugeridos por dialeto, PK, NULL; mostra o SQL e abre numa aba.
+16. Diálogo de estrutura da tabela (colunas e índices, gera o SQL). **Feito (2026-12-16):** menu da tabela "Structure…": abas Columns (com descrição, FK e uma linha de exemplo), Indexes e DDL; "Edit…" gera ALTER TABLE ou os comandos de índice por dialeto e abre numa aba.
+17. Configurações: formatação (caixa, indentação), densidade, notificações,
+    versões beta, tabelas vinculadas, comentários de coluna. **Feito (2026-12-16), em parte:** "…" → "Settings…": caixa de palavras-chave, funções, tipos e identificadores e indentação (2, 4 ou tab, aplicados sobre a saída do polyglot com o lexer; o estilo "tabular" do sql-formatter não existe), densidade da grade, comentário da coluna sob o cursor na barra de status, tabelas vinculadas (esconde "Link for S3 joins…" quando desligado). Lê os valores do app anterior. Notificações do sistema (`notify-rust`, aprovada em 2026-12-16): com a janela em segundo plano, avisa e pisca a barra de tarefas quando uma consulta de 10 s ou mais termina ou um cliente MCP pede aprovação. Pendente: versões beta (depende do atualizador, item 23).
+18. Ambientes com cor por ambiente. **Feito (2026-12-16):** development, staging e production (ids fixos) e ambientes próprios, 9 cores; diálogo "Manage environments…" no seletor da conexão (renomear, cor, ordem, remover com contagem de conexões); ponto colorido no explorer, selo e fundo na barra de status. Lê a lista do app anterior; valor antigo em texto livre casa pelo nome.
+
+Para o fim:
+
+19. Idiomas (o antigo tinha inglês, português e chinês simplificado).
+20. Binário MCP só de introspecção, sem a interface, e Dockerfile para o
+    Glama (o antigo tinha `--standalone`).
+21. Quando a versão sair: aviso no app explicando que o cliente MCP precisa
+    ser reconfigurado para `omni-sql mcp`.
+22. ODBC no CI do Linux (driver ODBC do SQLite e `OMNI_SQL_ODBC_CONNECTION`).
+23. Empacotamento, release e atualização automática (`update.check`).
+24. SonarQube (ou outro gate de qualidade/cobertura para Rust).
+25. Testes que não rodaram: MariaDB live; autenticação integrada do Windows
+    no SQL Server; keyring no macOS; lacunas de acessibilidade do spike 5
+    (nome acessível da janela e do editor, `GridPattern` da grade).
 ## Ordem das etapas pendentes
 
 Decidida pelo usuário em 2026-12-16: o layout fica por último, e o teste de
@@ -389,10 +416,12 @@ IME/NVDA vem depois dele.
 8. **Feito (2026-12-16):** MCP com `rmcp` 3.15 dentro do app (ver "MCP").
 9. **Feito (2026-12-16):** remoção de Node, Tauri e React (ver "Remoção do
    app antigo").
+9a. Paridade com o app antigo, itens 1 a 18 de "Lacunas de paridade".
 10. Layout, itens 0 a 3 acima (o item 0 continua sendo um ponto de parada).
 11. Testes manuais de IME e NVDA (item 4 acima). Continua sendo o critério
     eliminatório do spike 5: se o GPUI falhar só em acessibilidade/IME, a
     reserva é o egui, e os crates `omni-*` não mudam.
+12. Itens 19 a 25 de "Lacunas de paridade".
 
 ## Executar
 

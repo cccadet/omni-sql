@@ -33,6 +33,10 @@ pub enum QueryTabEvent {
     Open { title: String, text: String },
     /// A dataset was added to local analysis: reload the DuckDB and S3 tables.
     DatasetsChanged,
+    /// Show the query history.
+    OpenHistory,
+    /// The column comment under the cursor changed (status bar).
+    ColumnComment,
 }
 
 /// Where a result goes in local analysis.
@@ -61,6 +65,14 @@ pub struct QueryTab {
     editable: Option<Result<EditableResult, String>>,
     /// MongoDB tab: run read-only SQL over the collections in DuckDB.
     mongo_sql: bool,
+    /// Last values typed for `:name` variables.
+    var_values: std::collections::HashMap<String, String>,
+    /// Diagnostics shown in the editor, with their conversions.
+    diags: crate::sql_diagnostics::Shared,
+    /// Comment of the column under the cursor, for the status bar.
+    pub column_comment: Option<String>,
+    /// Cursor and text length the comment was computed for.
+    comment_at: Option<(usize, usize)>,
     _table_sub: Option<Subscription>,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
@@ -87,16 +99,27 @@ impl QueryTab {
         let slot: ConnSlot = Arc::new(Mutex::new(conn));
         let editor = cx.new(|cx| EditorState::new(window, cx).language("sql").default_value(sql));
         let provider = Rc::new(SqlCompletion { engine: engine.clone(), conn: slot.clone() });
+        let diags: crate::sql_diagnostics::Shared = Default::default();
+        let convert = {
+            let (engine, slot) = (engine.clone(), slot.clone());
+            Rc::new(crate::sql_diagnostics::ConvertAction {
+                placed: diags.clone(),
+                dialect: Rc::new(move |_| slot.lock().clone().and_then(|id| engine.connection(&id)).map_or(Dialect::Postgres, |c| c.dialect)),
+            })
+        };
         editor.update(cx, |state, cx| {
             state.lsp_mut().completion_provider = Some(provider);
+            state.lsp_mut().code_action_providers.push(convert);
             cx.notify();
         });
-        let sub = cx.subscribe(&editor, |_, _, event: &InputEvent, cx| {
+        let sub = cx.subscribe(&editor, |this: &mut Self, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
+                this.comment_at = None;
+                this.check_sql(None, cx);
                 cx.emit(QueryTabEvent::Changed);
             }
         });
-        Self {
+        let mut this = Self {
             id,
             title,
             engine,
@@ -108,14 +131,65 @@ impl QueryTab {
             table: None,
             editable: None,
             mongo_sql: false,
+            var_values: Default::default(),
+            diags,
+            column_comment: None,
+            comment_at: None,
             _table_sub: None,
             focus: cx.focus_handle(),
             _subs: vec![sub],
-        }
+        };
+        let observe = cx.observe(&this.editor, |this: &mut Self, _, cx| this.update_column_comment(cx));
+        this._subs.push(observe);
+        this.check_sql(None, cx);
+        this
+    }
+
+    /// Dialect diagnostics for the editor text, plus `extra` (a conversion
+    /// offered after the database rejected a statement's syntax).
+    fn check_sql(&mut self, extra: Option<crate::sql_diagnostics::Placed>, cx: &mut Context<Self>) {
+        let text = self.editor.read(cx).value().to_string();
+        let mut placed = if self.connection().is_some() && !self.mongo_sql { crate::sql_diagnostics::check(&text, self.dialect()) } else { vec![] };
+        placed.extend(extra);
+        *self.diags.borrow_mut() = placed.clone();
+        self.editor.update(cx, |e, cx| crate::sql_diagnostics::show(e, &placed, cx));
+    }
+
+    /// After `rs` failed: offer a conversion when the database rejected its syntax.
+    fn check_failure(&mut self, rs: &ResultSet, msg: &str, cx: &mut Context<Self>) {
+        let Some(d) = omni_sql::syntax_error_diagnostic(&rs.sql, self.dialect(), msg) else { return };
+        let text = self.editor.read(cx).value().to_string();
+        let stmt = rs.sql.trim();
+        let Some(start) = text.find(stmt) else { return };
+        let range = start..start + stmt.len();
+        self.check_sql(Some(crate::sql_diagnostics::Placed { range: range.clone(), statement: range, diagnostic: d }), cx);
     }
 
     pub fn connection(&self) -> Option<String> {
         self.conn.lock().clone()
+    }
+
+    /// Looks up the comment of the column under the cursor in the cached catalog.
+    fn update_column_comment(&mut self, cx: &mut Context<Self>) {
+        let editor = self.editor.read(cx);
+        let key = (editor.cursor(), editor.value().len());
+        if self.comment_at == Some(key) {
+            return;
+        }
+        self.comment_at = Some(key);
+        let comment = match self.connection() {
+            Some(conn) if crate::settings::Settings::get(cx).column_comments => {
+                let text = editor.value().to_string();
+                let catalog = self.engine.catalog(&conn);
+                omni_sql::column_at(&text, key.0.min(text.len()), self.dialect(), &catalog)
+                    .and_then(|c| c.description.filter(|d| !d.trim().is_empty()).map(|d| format!("{}: {}", c.name, d.trim())))
+            }
+            _ => None,
+        };
+        if comment != self.column_comment {
+            self.column_comment = comment;
+            cx.emit(QueryTabEvent::ColumnComment);
+        }
     }
 
     pub fn sql(&self, cx: &App) -> String {
@@ -145,6 +219,7 @@ impl QueryTab {
             self.engine.close_session(&old, &self.id);
         }
         *self.conn.lock() = id;
+        self.check_sql(None, cx);
         cx.emit(QueryTabEvent::Changed);
         cx.notify();
     }
@@ -230,7 +305,7 @@ impl QueryTab {
 
     pub fn format(&mut self, _: &FormatSql, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.sql(cx);
-        let formatted = omni_sql::format_sql(&text, self.dialect());
+        let formatted = omni_sql::format_sql_with(&text, self.dialect(), &crate::settings::Settings::get(cx).format);
         if formatted != text {
             self.editor.update(cx, |e, cx| e.replace_all(formatted, window, cx));
         }
@@ -258,15 +333,92 @@ impl QueryTab {
         .detach();
     }
 
+    fn open_commands(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let editor = self.editor.downgrade();
+        let insert: crate::commands::InsertSql = Rc::new(move |sql, window, cx| {
+            editor
+                .update(cx, |e, cx| {
+                    e.insert(sql.to_string(), window, cx);
+                    e.focus(window, cx);
+                })
+                .ok();
+        });
+        crate::commands::CommandLibrary::open(self.dialect(), insert, window, cx);
+    }
+
     fn confirm_and_run(&mut self, sql: String, window: &mut Window, cx: &mut Context<Self>) {
         // A confirmation is already waiting: shortcuts must not stack another.
         if sql.trim().is_empty() || window.has_active_dialog(cx) {
             return;
         }
-        let Some(conn) = self.connection() else {
+        if self.connection().is_none() {
             window.push_notification("Choose a connection for this tab first.", cx);
             return;
-        };
+        }
+        let names = if self.mongo_sql { vec![] } else { omni_sql::variables(&sql, self.dialect()) };
+        if names.is_empty() {
+            self.confirm_risk(sql, window, cx);
+        } else {
+            self.ask_variables(sql, names, window, cx);
+        }
+    }
+
+    /// Asks a value for each `:name`, then runs the SQL with the values in
+    /// place (as quoted text literals). Values are kept for the next run.
+    fn ask_variables(&mut self, sql: String, names: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let inputs: Vec<(String, Entity<InputState>)> = names
+            .into_iter()
+            .map(|name| {
+                let value = self.var_values.get(&name).cloned().unwrap_or_default();
+                let input = cx.new(|cx| InputState::new(window, cx).placeholder(format!("Value for :{name}")).default_value(value));
+                (name, input)
+            })
+            .collect();
+        if let Some((_, first)) = inputs.first() {
+            first.update(cx, |s, cx| s.focus(window, cx));
+        }
+        let this = cx.entity().downgrade();
+        let dialect = self.dialect();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let (this, inputs, sql) = (this.clone(), inputs.clone(), sql.clone());
+            let fields = inputs.iter().map(|(name, input)| {
+                v_flex().gap_1().child(div().text_sm().child(format!(":{name}"))).child(Input::new(input))
+            });
+            dialog
+                .title("Run")
+                .w(px(420.))
+                .child(
+                    v_flex()
+                        .gap_3()
+                        .children(fields)
+                        .child(div().text_xs().child("Each value is sent as a quoted text literal; the database converts it to the column type.")),
+                )
+                .footer(
+                    h_flex()
+                        .gap_2()
+                        .justify_end()
+                        .child(Button::new("vars-cancel").outline().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
+                        .child(Button::new("vars-run").primary().label("Run").on_click(move |_, window, cx| {
+                            let values: std::collections::HashMap<String, String> =
+                                inputs.iter().map(|(n, i)| (n.clone(), i.read(cx).value().to_string())).collect();
+                            if values.values().any(|v| v.trim().is_empty()) {
+                                window.push_notification("Fill in every variable.", cx);
+                                return;
+                            }
+                            window.close_dialog(cx);
+                            let sql = omni_sql::substitute_variables(&sql, dialect, &values);
+                            this.update(cx, |tab, cx| {
+                                tab.var_values.extend(values);
+                                tab.confirm_risk(sql, window, cx);
+                            })
+                            .ok();
+                        })),
+                )
+        });
+    }
+
+    fn confirm_risk(&mut self, sql: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(conn) = self.connection() else { return };
         let risk = omni_sql::analyze_risk(&sql, self.dialect());
         if risk.level() == RiskLevel::None {
             self.start(conn, sql, window, cx);
@@ -331,11 +483,25 @@ impl QueryTab {
         self.table = None;
         self.editable = None;
         cx.notify();
+        let started = std::time::Instant::now();
+        let mut announced = false;
         cx.spawn_in(window, async move |this, cx| {
             while rx.next().await.is_some() {
                 // Coalesce bursts of progress into one repaint.
                 while rx.try_recv().is_ok() {}
-                if this.update_in(cx, |this, window, cx| this.refresh_results(window, cx)).is_err() {
+                let updated = this.update_in(cx, |this, window, cx| {
+                    this.refresh_results(window, cx);
+                    // A long run that finished while the window was in the background.
+                    let results = this.results();
+                    if !announced && !results.is_empty() && !this.running() && started.elapsed() >= crate::notify::LONG_QUERY {
+                        announced = true;
+                        let failed = results.iter().any(|r| matches!(r.state(), ResultState::Failed(_)));
+                        let secs = started.elapsed().as_secs();
+                        let body = format!("{} {} after {secs} s.", this.title, if failed { "failed" } else { "finished" });
+                        crate::notify::desktop("Query finished", &body, window, cx);
+                    }
+                });
+                if updated.is_err() {
                     break;
                 }
             }
@@ -360,6 +526,9 @@ impl QueryTab {
                 self.shown_failure = true;
                 self.selected_result = i;
                 self.table = None;
+                if let ResultState::Failed(msg) = results[i].state() {
+                    self.check_failure(&results[i], &msg, cx);
+                }
             }
         } else if let Some(i) = results.iter().position(|r| r.state() == ResultState::Running)
             && results.get(self.selected_result).is_none_or(|r| r.state().is_finished() && !r.has_columns()) {
@@ -400,8 +569,52 @@ impl QueryTab {
             return;
         }
         let Some(conn) = self.connection() else { return };
-        self.editable = Some(self.engine.editability(&conn, rs));
+        let editable = self.engine.editability(&conn, rs);
+        // Columns of the source table that reference another table's key get a link.
+        if let (Ok(target), Some((_, table))) = (&editable, &self.table) {
+            let keys: Vec<Option<omni_core::ColumnRef>> = target
+                .columns
+                .iter()
+                .map(|c| c.as_ref().and_then(|name| target.table_columns.iter().find(|t| &t.name == name)).and_then(|t| t.foreign_key_to.clone()))
+                .collect();
+            if keys.iter().any(Option::is_some) {
+                let this = cx.entity().downgrade();
+                let open: crate::results::OnRelated = Rc::new(move |row, col, window, cx| {
+                    this.update(cx, |this, cx| this.open_related(row, col, window, cx)).ok();
+                });
+                table.update(cx, |t, cx| {
+                    t.delegate_mut().set_foreign_keys(keys, open);
+                    cx.notify();
+                });
+            }
+        }
+        self.editable = Some(editable);
         cx.notify();
+    }
+
+    /// Shows the row the foreign-key cell (`row`, `col`) points to.
+    fn open_related(&mut self, row: usize, col: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(conn), Some((rs, table))) = (self.connection(), &self.table) else { return };
+        let Some(target) = table.read(cx).delegate().foreign_key(col).cloned() else { return };
+        let value = rs.cell_value(row, col);
+        let title = format!("{}.{} · {} = {}", target.schema, target.table, target.column, value.to_display());
+        let rx = self.engine.lookup_related(&conn, target, value);
+        cx.spawn_in(window, async move |this, cx| {
+            let result = rx.await;
+            this.update_in(cx, |_, window, cx| match result {
+                Ok(Ok((sql, rs))) => {
+                    let tab = cx.entity().downgrade();
+                    let open: crate::related::OpenSql = Rc::new(move |sql, _, cx| {
+                        tab.update(cx, |_, cx| cx.emit(QueryTabEvent::Open { title: "Related".into(), text: sql })).ok();
+                    });
+                    crate::related::show(title, sql, rs, open, window, cx)
+                }
+                Ok(Err(e)) => window.push_notification(format!("{e:#}"), cx),
+                Err(_) => {}
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Row of the selected cell, for the row buttons.
@@ -493,12 +706,17 @@ impl QueryTab {
     fn export_csv(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((rs, _)) = &self.table else { return };
         let rs = rs.clone();
+        let on_done: crate::csv_dialog::OnDelimiter = Rc::new(move |delimiter, window, cx| Self::write_csv(rs.clone(), delimiter, window, cx));
+        crate::csv_dialog::CsvOptions::open(self.engine.clone(), None, on_done, window, cx);
+    }
+
+    fn write_csv(rs: ResultSet, delimiter: String, window: &mut Window, cx: &mut App) {
         let path = cx.prompt_for_new_path(&std::env::current_dir().unwrap_or_default(), Some("result.csv"));
-        cx.spawn_in(window, async move |_, cx| {
+        window.spawn(cx, async move |cx| {
             let Ok(Ok(Some(path))) = path.await else { return };
             let res = (|| -> anyhow::Result<usize> {
                 let file = std::fs::File::create(&path)?;
-                let mut w = arrow::csv::WriterBuilder::new().with_header(true).build(file);
+                let mut w = arrow::csv::WriterBuilder::new().with_header(true).with_delimiter(delimiter.as_bytes()[0]).build(file);
                 let mut n = 0;
                 rs.for_each_batch(|b| {
                     n += b.num_rows();
@@ -645,7 +863,32 @@ impl QueryTab {
                         })),
                 )
             })
+            .child({
+                let view = cx.entity().downgrade();
+                Button::new("more")
+                    .ghost()
+                    .small()
+                    .label("More")
+                    .icon(IconName::ChevronDown)
+                    .dropdown_menu(move |menu, _, _| {
+                        let item = |label: &'static str, f: fn(&mut QueryTab, &mut Window, &mut Context<QueryTab>)| {
+                            let view = view.clone();
+                            PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                                view.update(cx, |this, cx| f(this, window, cx)).ok();
+                            })
+                        };
+                        menu.item(item("Command library…", Self::open_commands))
+                    })
+            })
             .child(div().flex_1())
+            .child(
+                Button::new("history")
+                    .ghost()
+                    .small()
+                    .icon(IconName::Inbox)
+                    .label("History")
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(QueryTabEvent::OpenHistory))),
+            )
             .child(
                 Button::new("connection")
                     .outline()
@@ -714,7 +957,7 @@ impl QueryTab {
                 .text_color(cx.theme().danger)
                 .child(msg)
                 .into_any_element(),
-            (_, Some((_, table))) if rs.has_columns() => DataTable::new(table).stripe(true).small().into_any_element(),
+            (_, Some((_, table))) if rs.has_columns() => DataTable::new(table).stripe(true).with_size(if crate::settings::Settings::get(cx).compact { gpui_kit::component::Size::XSmall } else { gpui_kit::component::Size::Small }).into_any_element(),
             _ => div()
                 .p_3()
                 .text_color(cx.theme().muted_foreground)
@@ -788,6 +1031,7 @@ impl QueryTab {
                         let view = cx.entity().downgrade();
                         // Mongo SQL mode's statement runs in DuckDB, not on the connection.
                         let rerunnable = !(self.mongo_sql && self.dialect() == Dialect::MongoDb);
+                        let linked = crate::settings::Settings::get(cx).linked_tables;
                         el.child(
                             Button::new("to-duckdb")
                                 .ghost()
@@ -806,7 +1050,7 @@ impl QueryTab {
                                         .when(rerunnable, |menu| {
                                             menu.separator()
                                                 .item(item("Copy for S3 joins…", Destination::JoinCopy))
-                                                .item(item("Link for S3 joins…", Destination::JoinLink))
+                                                .when(linked, |menu| menu.item(item("Link for S3 joins…", Destination::JoinLink)))
                                         })
                                 }),
                         )

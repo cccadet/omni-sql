@@ -1,10 +1,13 @@
 //! Oracle through the official thin driver (`oracledb`, pinned beta). The
 //! driver is blocking, so calls run on blocking threads.
 //!
-//! The beta has no public break: cancel asks the server from a second
-//! session (`ALTER SYSTEM CANCEL SQL`, 18c+, needs ALTER SYSTEM) and,
-//! whatever that answers, abandons the busy session; the next call
-//! reconnects. Without the privilege the server finishes the statement.
+//! Cancel sends an interrupt marker on the connection, like node-oracledb's
+//! `break()` (the driver is patched for that, see `vendor/oracledb`): the
+//! statement ends with ORA-01013 and the session stays. If the server has not
+//! stopped within 2 s (TLS, or a call such as `dbms_session.sleep` that does
+//! not check), cancel asks the server from a second session (`ALTER SYSTEM
+//! CANCEL SQL`, needs ALTER SYSTEM) and abandons the busy session; the next
+//! call reconnects.
 
 use std::sync::{Arc, Mutex};
 
@@ -39,7 +42,7 @@ impl Driver for OracleDriver {
         let cfg = ora_config(p)?;
         let c = cfg.clone();
         let (conn, session) = tokio::task::spawn_blocking(move || open(c)).await??;
-        Ok(Box::new(OracleConnection { cfg, live: Some(Live { conn: Arc::new(Mutex::new(conn)), session }) }))
+        Ok(Box::new(OracleConnection { cfg, live: Some(Live::new(conn, session)) }))
     }
 }
 
@@ -47,6 +50,16 @@ struct Live {
     conn: Arc<Mutex<OraConn>>,
     /// `sid, serial#` of the session, for server-side cancel.
     session: String,
+    /// Interrupts the running call (node-oracledb's `break()`); `None`
+    /// under TLS.
+    brk: Option<oracledb::BreakHandle>,
+}
+
+impl Live {
+    fn new(conn: OraConn, session: String) -> Self {
+        let brk = conn.break_handle().ok();
+        Live { conn: Arc::new(Mutex::new(conn)), session, brk }
+    }
 }
 
 pub struct OracleConnection {
@@ -87,7 +100,7 @@ impl OracleConnection {
         if self.live.is_none() {
             let cfg = self.cfg.clone();
             let (conn, session) = tokio::task::spawn_blocking(move || open(cfg)).await??;
-            self.live = Some(Live { conn: Arc::new(Mutex::new(conn)), session });
+            self.live = Some(Live::new(conn, session));
         }
         Ok(self.live.as_ref().expect("just opened"))
     }
@@ -198,6 +211,7 @@ impl Connection for OracleConnection {
         let live = self.live().await?;
         let conn = live.conn.clone();
         let session = live.session.clone();
+        let brk = live.brk.clone();
         let out_c = out.clone();
         let work = tokio::task::spawn_blocking(move || -> Result<()> {
             let c = conn.lock().map_err(|_| anyhow!("oracle connection poisoned"))?;
@@ -224,10 +238,23 @@ impl Connection for OracleConnection {
             }
             Ok(())
         });
+        let mut work = work;
         tokio::select! {
-            r = work => r?,
+            r = &mut work => r?,
             () = cancel.cancelled() => {
-                // Ask the server to stop, then leave the busy session behind.
+                // As the old adapter: interrupt the call on the connection
+                // itself; the server answers ORA-01013 and the session stays.
+                if let Some(brk) = brk {
+                    let sent = tokio::task::spawn_blocking(move || brk.send_break()).await;
+                    if matches!(sent, Ok(Ok(true)))
+                        && tokio::time::timeout(std::time::Duration::from_secs(2), &mut work).await.is_ok()
+                    {
+                        anyhow::bail!("cancelled")
+                    }
+                }
+                // No break (TLS), or a call that does not check for it (like
+                // dbms_session.sleep): ask the server from another
+                // session, then leave the busy session behind.
                 let cfg = self.cfg.clone();
                 let asked = tokio::task::spawn_blocking(move || -> Result<()> {
                     let (side, _) = open(cfg)?;

@@ -23,8 +23,11 @@ tokio-util.workspace = true
 futures.workspace = true
 parking_lot.workspace = true
 tracing.workspace = true
+# System notifications while the window is in the background; approved 2026-12-16.
+notify-rust = "4.19"
 uuid.workspace = true
 arrow.workspace = true
+chrono.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

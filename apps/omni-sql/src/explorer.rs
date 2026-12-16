@@ -3,11 +3,12 @@
 //! expanded, so large catalogs stay cheap.
 
 use std::collections::HashSet;
+use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::list::ListItem;
-use gpui_kit::component::menu::PopupMenuItem;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::tree::{tree, TreeEvent, TreeItem, TreeState};
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _};
 use gpui_kit::*;
@@ -51,6 +52,18 @@ fn parse(id: &str) -> Node {
         ["x", c] => Node::Placeholder(c.to_string()),
         _ => Node::Column,
     }
+}
+
+/// Opens generated SQL in a new tab on `conn`.
+fn open_sql(view: WeakEntity<Explorer>, conn: String) -> crate::table_dialogs::OpenSql {
+    Rc::new(move |title, sql, _, cx| {
+        view.update(cx, |_, cx| cx.emit(ExplorerEvent::NewQuery { conn: conn.clone(), title, sql })).ok();
+    })
+}
+
+/// Connections a SQL dump can read from.
+fn dumpable(d: Dialect) -> bool {
+    !matches!(d, Dialect::MongoDb | Dialect::S3 | Dialect::DuckDb)
 }
 
 fn id(parts: &[&str]) -> SharedString {
@@ -205,22 +218,49 @@ impl Explorer {
     /// Copies a CSV, Parquet or JSON file into the local datasets.
     fn import_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let paths = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some("Import".into()) });
-        let engine = self.engine.clone();
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = paths.await else { return };
-            for path in paths {
-                let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("dataset").to_string();
-                let result = engine.import_file(path.clone(), &name).await;
-                this.update_in(cx, |_, window, cx| match result {
-                    Ok(Ok(d)) => window.push_notification(format!("{} imported: {} rows as {}", path.display(), d.row_count, d.relation_name), cx),
-                    Ok(Err(e)) => window.push_notification(format!("{}: {e:#}", path.display()), cx),
-                    Err(_) => {}
-                })
-                .ok();
-            }
-            this.update_in(cx, |this, window, cx| this.refresh_analysis(window, cx)).ok();
+            this.update_in(cx, |this, window, cx| this.import_paths(paths, window, cx)).ok();
         })
         .detach();
+    }
+
+    /// Imports the files one by one; a CSV first asks for its delimiter.
+    fn import_paths(&mut self, mut paths: Vec<std::path::PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        if paths.is_empty() {
+            self.refresh_analysis(window, cx);
+            return;
+        }
+        let path = paths.remove(0);
+        let csv = path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("csv") || e.eq_ignore_ascii_case("tsv"));
+        let this = cx.entity().downgrade();
+        let engine = self.engine.clone();
+        let preview_path = path.clone();
+        let import = Rc::new(move |delimiter: Option<String>, window: &mut Window, cx: &mut App| {
+            let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("dataset").to_string();
+            let rx = engine.import_file(path.clone(), &name, delimiter);
+            let (this, path, rest) = (this.clone(), path.clone(), paths.clone());
+            window
+                .spawn(cx, async move |cx| {
+                    let result = rx.await;
+                    this.update_in(cx, |this, window, cx| {
+                        match result {
+                            Ok(Ok(d)) => window.push_notification(format!("{} imported: {} rows as {}", path.display(), d.row_count, d.relation_name), cx),
+                            Ok(Err(e)) => window.push_notification(format!("{}: {e:#}", path.display()), cx),
+                            Err(_) => {}
+                        }
+                        this.import_paths(rest, window, cx);
+                    })
+                    .ok();
+                })
+                .detach();
+        });
+        if csv {
+            let on_done: crate::csv_dialog::OnDelimiter = Rc::new(move |d, window, cx| import(Some(d), window, cx));
+            crate::csv_dialog::CsvOptions::open(self.engine.clone(), Some(preview_path), on_done, window, cx);
+        } else {
+            import(None, window, cx);
+        }
     }
 
     fn drop_dataset(&mut self, relation: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -335,6 +375,13 @@ impl Render for Explorer {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.entity().downgrade();
         let menu_view = view.clone();
+        // Environment color of each connection, for its row.
+        let env_colors: std::collections::HashMap<String, crate::environments::EnvColor> = self
+            .engine
+            .connections()
+            .iter()
+            .filter_map(|c| crate::environments::Environments::of(cx, c).map(|e| (c.id.clone(), e.color)))
+            .collect();
         let engine = self.engine.clone();
         v_flex()
             .size_full()
@@ -350,7 +397,23 @@ impl Render for Explorer {
                             .icon(IconName::Plus)
                             .tooltip("New connection")
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(ExplorerEvent::NewConnection))),
-                    ),
+                    )
+                    .child({
+                        let (view, engine) = (cx.entity().downgrade(), self.engine.clone());
+                        Button::new("conn-more").ghost().xsmall().icon(IconName::Ellipsis).tooltip("More").dropdown_menu(move |menu, _, _| {
+                            let (view, e1, e2) = (view.clone(), engine.clone(), engine.clone());
+                            menu.item(PopupMenuItem::new("Import connections…").on_click(move |_, window, cx| {
+                                let view = view.clone();
+                                let done: crate::connection_import::OnImported = Rc::new(move |_, cx| {
+                                    view.update(cx, |this, cx| this.rebuild(cx)).ok();
+                                });
+                                crate::connection_import::ConnectionImport::open(e1.clone(), done, window, cx);
+                            }))
+                            .item(PopupMenuItem::new("Export connections…").on_click(move |_, window, cx| {
+                                crate::connection_import::export(&e2, window, cx);
+                            }))
+                        })
+                    }),
             )
             .child(div().px_2().pb_2().child(Input::new(&self.filter).small().cleanable(true)))
             .child(
@@ -376,7 +439,11 @@ impl Render for Explorer {
                                     .gap_1p5()
                                     .text_sm()
                                     .child(Icon::new(icon).small().text_color(cx.theme().muted_foreground))
-                                    .child(item.label.clone()),
+                                    .child(item.label.clone())
+                                    .children(match &node {
+                                        Node::Connection(c) => env_colors.get(c).map(|color| crate::environments::dot(*color)),
+                                        _ => None,
+                                    }),
                             )
                             .on_click(move |event: &ClickEvent, window, cx| {
                                 let double = event.click_count() >= 2;
@@ -434,6 +501,46 @@ impl Render for Explorer {
                                 }))
                                 .item(PopupMenuItem::new("Copy name").on_click(move |_, _, cx| {
                                     cx.write_to_clipboard(ClipboardItem::new_string(qualified.clone()));
+                                }))
+                                .when(dialect == Dialect::S3 && s != "local", |menu| {
+                                    let (engine, c, s, r) = (engine.clone(), c.clone(), s.clone(), r.clone());
+                                    // The explorer shows "<format> · <uri>" as the table's description.
+                                    let format = engine
+                                        .catalog(&c)
+                                        .schemas
+                                        .iter()
+                                        .find(|x| x.name == s)
+                                        .and_then(|x| x.relations.iter().find(|t| t.name == r))
+                                        .and_then(|t| t.description.clone())
+                                        .and_then(|d| d.split(" · ").next().map(str::to_string))
+                                        .unwrap_or_default();
+                                    menu.item(PopupMenuItem::new("Table info…").on_click(move |_, window, cx| {
+                                        crate::info_dialogs::S3Info::open(engine.clone(), c.clone(), s.clone(), r.clone(), format.clone(), window, cx);
+                                    }))
+                                })
+                                .when(dumpable(dialect) && kind == RelationKind::Table, |menu| {
+                                    let (engine, c, s, r) = (engine.clone(), c.clone(), s.clone(), r.clone());
+                                    let open = open_sql(view.clone(), c.clone());
+                                    menu.item(PopupMenuItem::new("Structure…").on_click(move |_, window, cx| {
+                                        crate::table_dialogs::TableDialog::structure(engine.clone(), c.clone(), s.clone(), r.clone(), open.clone(), window, cx);
+                                    }))
+                                })
+                                .when(dumpable(dialect) && kind == RelationKind::Table, |menu| {
+                                    let engine = engine.clone();
+                                    menu.item(PopupMenuItem::new("Dump…").on_click(move |_, window, cx| {
+                                        crate::dump_dialog::DumpDialog::open(engine.clone(), c.clone(), s.clone(), Some(r.clone()), window, cx);
+                                    }))
+                                })
+                            }
+                            Node::Schema(c, s) if engine.connection(&c).is_some_and(|x| dumpable(x.dialect)) => {
+                                let dialect = engine.connection(&c).map_or(Dialect::Postgres, |x| x.dialect);
+                                let (e1, c1, s1) = (engine.clone(), c.clone(), s.clone());
+                                let open = open_sql(view.clone(), c.clone());
+                                menu.item(PopupMenuItem::new("Create table…").on_click(move |_, window, cx| {
+                                    crate::table_dialogs::TableDialog::create(dialect, s.clone(), open.clone(), window, cx);
+                                }))
+                                .item(PopupMenuItem::new("Dump schema…").on_click(move |_, window, cx| {
+                                    crate::dump_dialog::DumpDialog::open(e1.clone(), c1.clone(), s1.clone(), None, window, cx);
                                 }))
                             }
                             _ => menu,

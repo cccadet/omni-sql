@@ -2,12 +2,14 @@
 //! bar below. Tabs and their SQL are restored from the app database.
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, IconName, Sizable as _, Theme, ThemeMode};
 use futures::StreamExt as _;
 use gpui_kit::*;
 use omni_engine::omni_store::TabRecord;
+use omni_core::Dialect;
 use omni_engine::Engine;
 
 use crate::connection_dialog::ConnectionDialog;
@@ -169,9 +171,28 @@ impl Workspace {
                 cx.notify();
             }
             QueryTabEvent::DatasetsChanged => this.explorer.update(cx, |e, cx| e.refresh_analysis(window, cx)),
+            QueryTabEvent::OpenHistory => this.open_history(window, cx),
+            QueryTabEvent::ColumnComment => cx.notify(),
         });
         self._subs.push(sub);
         self.tabs.push(tab);
+    }
+
+    fn open_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let workspace = cx.entity().downgrade();
+        let engine = self.engine.clone();
+        let open: crate::history::OpenInTab = std::rc::Rc::new(move |sql, conn, window, cx| {
+            workspace
+                .update(cx, |this, cx| {
+                    let conn = conn.filter(|c| this.engine.connection(c).is_some());
+                    let title = this.next_title(cx);
+                    this.add_tab(title, conn, sql, window, cx);
+                    this.focus_active(window, cx);
+                    cx.notify();
+                })
+                .ok();
+        });
+        crate::history::HistoryPanel::open(engine, open, window, cx);
     }
 
     fn next_title(&self, cx: &App) -> String {
@@ -314,12 +335,30 @@ impl Workspace {
                         if mins < 1 { "metadata just synced".to_string() } else { format!("metadata synced {mins} min ago") }
                     })
                     .unwrap_or_else(|| "metadata not loaded".into());
-                let env = c.environment().map(|e| format!(" · {e}")).unwrap_or_default();
-                format!("{} · {}{} · {}", c.label, c.dialect.label(), env, synced)
+                format!("{} · {} · {}", c.label, c.dialect.label(), synced)
             }
             None => "No connection".into(),
         };
-        let production = conn.as_ref().and_then(|c| c.environment()).is_some_and(|e| e.eq_ignore_ascii_case("production"));
+        let comment = self.tabs.get(self.active).and_then(|t| t.read(cx).column_comment.clone());
+        let env = conn.as_ref().and_then(|c| crate::environments::Environments::of(cx, c)).cloned();
+        // Connections that run on the local DuckDB engine show its memory limit.
+        let analysis = conn.as_ref().is_some_and(|c| matches!(c.dialect, Dialect::DuckDb | Dialect::S3 | Dialect::MongoDb));
+        let memory = analysis.then(|| {
+            let engine = self.engine.clone();
+            let view = cx.entity().downgrade();
+            Button::new("memory-limit")
+                .ghost()
+                .xsmall()
+                .label(format!("DuckDB memory {}", crate::info_dialogs::format_mb(self.engine.memory_limit_mb())))
+                .tooltip("Change the DuckDB memory limit")
+                .on_click(move |_, window, cx| {
+                    let view = view.clone();
+                    let saved: std::rc::Rc<dyn Fn(&mut App)> = std::rc::Rc::new(move |cx| {
+                        view.update(cx, |_, cx| cx.notify()).ok();
+                    });
+                    crate::info_dialogs::MemoryLimit::open(engine.clone(), saved, window, cx);
+                })
+        });
         h_flex()
             .px_3()
             .py_1()
@@ -327,9 +366,12 @@ impl Workspace {
             .text_xs()
             .border_t_1()
             .border_color(cx.theme().border)
-            .bg(if production { cx.theme().danger.opacity(0.15) } else { cx.theme().secondary })
+            .bg(env.as_ref().map_or(cx.theme().secondary, |e| e.color.hsla().opacity(0.15)))
             .text_color(cx.theme().muted_foreground)
-            .child(div().flex_1().child(text))
+            .children(env.as_ref().map(crate::environments::badge))
+            .child(div().flex_shrink_0().child(text))
+            .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().children(comment))
+            .children(memory)
             .child(format!("omni-sql {}", env!("CARGO_PKG_VERSION")))
     }
 }
@@ -375,6 +417,23 @@ impl Render for Workspace {
                             .tooltip("MCP server")
                             .on_click(cx.listener(|this, _, window, cx| McpPanel::open(this.mcp.clone(), this.engine.clone(), window, cx))),
                     )
+                    .child({
+                        let engine = self.engine.clone();
+                        let dialect = self.tabs.get(self.active).and_then(|t| t.read(cx).connection()).and_then(|id| self.engine.connection(&id)).map_or(Dialect::Postgres, |c| c.dialect);
+                        Button::new("app-more").ghost().xsmall().icon(IconName::Ellipsis).tooltip("More").dropdown_menu(move |menu, _, _| {
+                            let e = engine.clone();
+                            menu.item(PopupMenuItem::new("Background processes…").on_click(move |_, window, cx| {
+                                crate::info_dialogs::Processes::open(e.clone(), window, cx);
+                            }))
+                            .item(PopupMenuItem::new("Settings…").on_click({
+                                let engine = engine.clone();
+                                move |_, window, cx| {
+                                    let saved: crate::settings::OnSaved = std::rc::Rc::new(|window, _| window.refresh());
+                                    crate::settings::SettingsDialog::open(engine.clone(), dialect, saved, window, cx);
+                                }
+                            }))
+                        })
+                    })
                     .child(
                         Button::new("theme")
                             .ghost()

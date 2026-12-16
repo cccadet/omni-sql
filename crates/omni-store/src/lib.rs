@@ -16,6 +16,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
 pub mod local_storage;
+pub mod transfer;
 pub mod secrets;
 
 const SCHEMA: &str = r#"
@@ -340,6 +341,11 @@ impl Store {
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn clear_history(&self) -> Result<()> {
+        self.db.lock().execute("DELETE FROM history", [])?;
+        Ok(())
     }
 
     // ───────── settings

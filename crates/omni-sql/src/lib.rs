@@ -2,6 +2,7 @@
 //! statement boundaries, completion, safety checks and formatting.
 
 pub mod complete;
+pub mod diagnostics;
 pub mod dialect;
 pub mod edit;
 pub mod editability;
@@ -12,13 +13,17 @@ pub mod mongo_sql;
 pub mod risk;
 mod scope;
 pub mod split;
+pub mod table_ddl;
+pub mod variables;
 
-pub use complete::{complete, Catalog, Completion, CompletionItem, ItemKind};
+pub use complete::{column_at, complete, Catalog, Completion, CompletionItem, ItemKind};
+pub use diagnostics::{function_diagnostics, syntax_error_diagnostic, transpile, Severity, SqlDiagnostic};
 pub use dialect::SqlDialect;
 pub use edit::{edit_sql, EditTarget, RowEdit};
 pub use editability::{analyze_editability, Editability, SourceTable};
-pub use format::format_sql;
+pub use format::{format_sql, format_sql_with, Case, FormatOptions};
 pub use mongo_complete::initial_mongo_query;
 pub use mongo_sql::{mongo_command_sql, mongo_sql_to_native};
 pub use risk::{analyze_risk, check_read_only, RiskAnalysis, RiskKind, RiskLevel};
 pub use split::{split, statement_at, Statement};
+pub use variables::{substitute_variables, variables};

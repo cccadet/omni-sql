@@ -5,13 +5,25 @@
 
 extern crate gpui_kit as gpui;
 
+mod commands;
 mod completion;
+mod dump_dialog;
+mod environments;
+mod sql_diagnostics;
 mod connection_dialog;
+mod connection_import;
+mod csv_dialog;
 mod explorer;
+mod history;
+mod info_dialogs;
+mod notify;
 mod mcp;
 mod query_tab;
+mod related;
 mod results;
 mod row_editor;
+mod settings;
+mod table_dialogs;
 mod workspace;
 
 use gpui_kit::*;
@@ -47,6 +59,8 @@ fn main() {
     gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(move |cx| {
         gpui_kit::init(cx);
         workspace::init(cx);
+        cx.set_global(settings::Settings::load(&engine));
+        cx.set_global(environments::Environments::load(&engine));
         cx.bind_keys([KeyBinding::new("ctrl-q", Quit, None)]);
         cx.on_action(|_: &Quit, cx| cx.quit());
         let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);

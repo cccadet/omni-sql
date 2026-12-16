@@ -155,3 +155,16 @@ fn replace_range_covers_the_partial_word() {
     let r = run("SELECT * FROM us|");
     assert_eq!(r.replace, 14..16);
 }
+
+#[test]
+fn column_under_the_cursor_resolves_through_aliases() {
+    let at = |s: &str| {
+        let cursor = s.find('|').unwrap();
+        omni_sql::column_at(&s.replace('|', ""), cursor, Dialect::Postgres, &catalog()).map(|c| c.data_type)
+    };
+    assert_eq!(at("SELECT o.tot|al FROM orders o").as_deref(), Some("numeric(10,2)"));
+    assert_eq!(at("SELECT em|ail FROM users u JOIN orders o ON o.user_id = u.id").as_deref(), Some("text"));
+    assert_eq!(at("SELECT u.created_at, o.created|_at FROM users u, orders o").as_deref(), Some("timestamp"));
+    assert_eq!(at("SELECT nope| FROM users"), None);
+    assert_eq!(at("SELECT * FROM us|ers"), None);
+}

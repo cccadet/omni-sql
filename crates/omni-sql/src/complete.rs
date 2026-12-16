@@ -776,6 +776,42 @@ pub fn complete(input: &str, cursor: usize, dialect: Dialect, cat: &Catalog) -> 
     Completion { items, replace }
 }
 
+/// The catalog column the name under the cursor refers to (`col`,
+/// `alias.col`), resolved through the statement's scope like completion.
+/// For the status bar's column comment.
+pub fn column_at(input: &str, cursor: usize, dialect: Dialect, cat: &Catalog) -> Option<ColumnMeta> {
+    let d = SqlDialect::get(dialect);
+    let cursor = cursor.min(input.len());
+    let span = span_at(input, cursor, d);
+    let local = &input[span.clone()];
+    let lc = cursor - span.start;
+    let tokens: Vec<Token> = tokenize(local, d).into_iter().filter(|t| !t.is_trivia()).collect();
+    let at = tokens.iter().position(|t| t.start <= lc && lc <= t.end && t.is_name())?;
+    if tokens.get(at + 1).is_some_and(|t| t.is_punct(".") || t.is_punct("(")) {
+        return None;
+    }
+    let tree = Tree::build(&tokens);
+    let r = Resolver { tree: &tree, input: local, dialect, cat, d };
+    let mut block = 0;
+    for (i, b) in tree.blocks.iter().enumerate().skip(1) {
+        if b.range.start <= at && at < b.range.end && b.range.start > tree.blocks[block].range.start {
+            block = i;
+        }
+    }
+    let parts = &tree.blocks[block].parts;
+    let part = parts.iter().rposition(|p| p.range.start <= at).and_then(|i| parts.get(i)).cloned().unwrap_or_default();
+    let in_scope = scope(&r, block, &part);
+    let before: Vec<&Token> = tokens[..at].iter().collect();
+    let path = qualifier_path(&before);
+    let word = Name::of(&tokens[at]);
+    let matches = |s: &InScope| s.columns.iter().find(|c| d.same(&word.text, word.quoted, &c.name)).and_then(|c| c.meta.clone());
+    match path.as_slice() {
+        [] => in_scope.iter().find_map(matches),
+        [q] => in_scope.iter().filter(|s| d.same(&q.text, q.quoted, &s.source.alias.text) || d.same(&s.source.alias.text, s.source.alias.quoted, &q.text)).find_map(matches),
+        _ => None,
+    }
+}
+
 /// Sources in scope at the cursor: the current SELECT's, then outer blocks'
 /// (correlated references), skipping aliases already bound.
 fn scope(r: &Resolver, block: usize, part: &Part) -> Vec<InScope> {

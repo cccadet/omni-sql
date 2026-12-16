@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::{Result, anyhow, bail};
@@ -75,6 +75,22 @@ impl Bridge {
     }
 }
 
+/// Process id of the running JVM (0: none).
+static JVM_PID: AtomicU32 = AtomicU32::new(0);
+/// Stops the running JVM.
+static JVM_KILL: Mutex<Option<oneshot::Sender<()>>> = Mutex::new(None);
+
+/// The JVM sidecar's process id, while it runs.
+pub fn jvm_pid() -> Option<u32> {
+    Some(JVM_PID.load(Ordering::Acquire)).filter(|p| *p != 0)
+}
+
+/// Stops the JVM sidecar: open JDBC connections fail, and the next use
+/// starts a new one.
+pub fn stop_jvm() -> bool {
+    JVM_KILL.lock().ok().and_then(|mut k| k.take()).is_some_and(|k| k.send(()).is_ok())
+}
+
 fn bridge_slot() -> &'static tokio::sync::Mutex<Option<Arc<Bridge>>> {
     static SLOT: OnceLock<tokio::sync::Mutex<Option<Arc<Bridge>>>> = OnceLock::new();
     SLOT.get_or_init(|| tokio::sync::Mutex::new(None))
@@ -132,8 +148,21 @@ async fn spawn_bridge() -> Result<Bridge> {
 
     // Writer: owns stdin and the child. When every sender is gone (the app
     // is closing) stdin closes and the JVM closes its connections and exits.
+    JVM_PID.store(child.id().unwrap_or(0), Ordering::Release);
+    let (kill_tx, mut kill_rx) = oneshot::channel::<()>();
+    if let Ok(mut k) = JVM_KILL.lock() {
+        *k = Some(kill_tx);
+    }
     tokio::spawn(async move {
-        while let Some(line) = rx.recv().await {
+        loop {
+            let line = tokio::select! {
+                line = rx.recv() => line,
+                _ = &mut kill_rx => {
+                    let _ = child.start_kill();
+                    None
+                }
+            };
+            let Some(line) = line else { break };
             if stdin.write_all(line.as_bytes()).await.is_err()
                 || stdin.write_all(b"\n").await.is_err()
                 || stdin.flush().await.is_err()
@@ -162,6 +191,7 @@ async fn spawn_bridge() -> Result<Bridge> {
         // The JVM stopped: fail every waiting request, and mark the bridge
         // dead so the next request starts a new JVM.
         reader_alive.store(false, Ordering::Release);
+        JVM_PID.store(0, Ordering::Release);
         if let Ok(mut p) = reader_pending.lock() {
             for (_, reply) in p.drain() {
                 let _ = reply.send(Err(anyhow!("the JDBC process stopped")));
