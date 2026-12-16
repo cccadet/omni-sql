@@ -254,10 +254,9 @@ IME/NVDA vem depois dele.
    `OMNI_SQL_ODBC_CONNECTION` e, sem ela, é pulado com aviso.
 6. **Feito (2026-12-16):** DuckDB/S3 (ver "Análise local"), com o modo SQL do
    MongoDB. Testes ao vivo: `omni-engine/tests/live_analysis.rs`.
-7. **Feito (2026-12-16), falta o teste ao vivo:** JDBC pela JVM via stdio
-   (ver "JDBC"). Testes do Kotlin (12) passam num contêiner
-   `eclipse-temurin:21-jdk`; o teste ao vivo `jdbc` em
-   `omni-drivers/tests/live.rs` (H2 do fixture) espera o Java 21 no Windows.
+7. **Feito (2026-12-16):** JDBC pela JVM via stdio (ver "JDBC"). Testes do
+   Kotlin (12) num contêiner `eclipse-temurin:21-jdk`; teste ao vivo `jdbc` em
+   `omni-drivers/tests/live.rs` contra o H2 do fixture, com o Temurin 21.
 8. MCP com `rmcp`.
 9. Remoção de Node, Tauri e React.
 10. Layout, itens 0 a 3 acima (o item 0 continua sendo um ponto de parada).
