@@ -122,6 +122,20 @@ impl QueryTab {
         self.editor.read(cx).value().to_string()
     }
 
+    /// The error of the latest run, if it failed.
+    pub fn last_error(&self) -> Option<String> {
+        self.results().into_iter().find_map(|r| match r.state() {
+            ResultState::Failed(msg) => Some(msg.to_string()),
+            _ => None,
+        })
+    }
+
+    /// Replaces the whole SQL (an accepted MCP proposal); undo restores it.
+    pub fn replace_sql(&mut self, sql: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let sql = sql.to_string();
+        self.editor.update(cx, |e, cx| e.replace_all(sql, window, cx));
+    }
+
     pub fn set_connection(&mut self, id: Option<String>, cx: &mut Context<Self>) {
         let old = self.conn.lock().clone();
         if old == id {

@@ -206,6 +206,65 @@ services/jvm-sidecar        só JDBC, por stdio
   Oracle continua possível pela conexão JDBC genérica com o jar da Oracle,
   sem caminho dedicado.
 
+## MCP
+
+- `crates/omni-mcp` (`rmcp` 3.15, `schemars`, `axum`, como no spike 3): o
+  servidor fica dentro do app e as ferramentas chamam o `Engine` direto. O
+  que só a janela sabe (aba ativa, aprovação, proposta de edição) passa pelo
+  trait `Host`, que o app implementa com um canal para a thread da UI. Sem
+  porta 41920, sem `mcp-bridge.ts` e sem `BackendMcpClient`.
+- As 9 ferramentas do servidor antigo, com os mesmos nomes, anotações,
+  output schema (`Json<T>`), limites (SQL 32 KiB, justificativa 8 KiB,
+  resultado 256 KiB, 100 linhas por padrão e no máximo 1.000, aprovação em
+  até 120 s) e erros (`isError` com `{"code","message"}`). As instruções e
+  as 4 skills (agora `crates/omni-mcp/skills/*/SKILL.md`, embutidas no
+  binário e gravadas em `<dados>/omni-sql/mcp-skills` ao abrir o app).
+- Acesso por conexão, como antes: `mcpAccess` (off/read/write) e
+  `mcpApproval` (ask/autoRead/auto), agora no diálogo de conexão. Off some
+  da lista e recusa tudo; Read exige SQL somente leitura antes do diálogo e
+  executa em transação `READ ONLY` com `ROLLBACK` (PostgreSQL, MySQL,
+  MariaDB) ou com o arquivo aberto só para leitura (SQLite); nos outros
+  bancos vale só a verificação do texto, como antes (o SQL Server não tem
+  transação só de leitura, e o driver Oracle confirma cada comando, como o
+  adaptador antigo). SQL destrutivo sempre
+  pede aprovação. Na aprovação o usuário pode trocar a conexão (avisos de
+  produção, de outra conexão e de comando destrutivo); o acesso da conexão
+  escolhida é conferido de novo. Execuções do MCP usam uma sessão própria
+  (`__omni_mcp__`) e entram no histórico.
+- Transportes:
+  - **Local (sempre ligado):** named pipe no Windows, socket Unix nos
+    outros, com nome e token novos a cada execução, gravados em
+    `<dados>/omni-sql/mcp-endpoint.json` (só o usuário lê; apagado ao sair).
+    O cliente MCP configura `omni-sql` com o argumento `mcp`; esse processo
+    só repassa stdin/stdout para o app, então a configuração sobrevive a
+    reinícios e a senha nunca vai para o arquivo do cliente.
+  - **Streamable HTTP (opcional, pelo painel MCP):** `127.0.0.1`, `/mcp`,
+    Bearer com 16+ caracteres sem espaço (não fica salvo), sem sessão,
+    resposta JSON, corpo até 64 KiB, até 16 pedidos simultâneos, Host
+    restrito a loopback (proteção contra DNS rebinding).
+- Painel MCP (botão "MCP" na barra de abas): estado do endpoint local,
+  configuração do cliente para copiar, iniciar/parar HTTP e as últimas
+  chamadas (ferramenta, conexão, resultado, se foi automática; nunca as
+  linhas devolvidas).
+- Testes: `omni-mcp/src/tests.rs` passa por pipe e token reais com o
+  cliente do `rmcp` (ferramentas, schemas, skills, acesso Off/Read/Write,
+  aprovação recusada, troca de conexão, proposta, token errado) e pelo HTTP
+  (401 sem token ou com token errado, 200 com ele, Host estranho recusado).
+  O caminho somente leitura roda ao vivo nos quatro bancos do fixture
+  (`omni-engine/tests/live_edit.rs`): PostgreSQL e MySQL recusam a escrita;
+  SQL Server e Oracle só limitam a leitura.
+- Desvios: o plano citava "binário `omni-sql-mcp`" e "aprovação por
+  Channel" (Tauri); ficou o subcomando `omni-sql mcp` e um canal para o
+  GPUI, como diz esta arquitetura. O token HTTP não vem mais de
+  `OMNI_SQL_MCP_HTTP_TOKEN`: é digitado no painel. Origens extras
+  (túneis) existem na API, mas não no painel. No SQLite, colunas sem tipo
+  declarado (`count(*)`, expressões) vêm como texto, no MCP e na grade:
+  limitação do driver, anterior a esta etapa.
+- Correção encontrada no teste da janela (vale também para a etapa 6): num
+  bucket com duas tabelas do mesmo nome (`delta/orders` e `iceberg/orders``),
+  toda consulta que carregava as duas falhava (`View with name "orders"
+  already exists`), também no app antigo. Agora cada nome repetido ganha o
+  formato (`orders_delta`, `orders_iceberg`); nomes únicos não mudam.
 ## Layout (etapa pendente)
 
 A linha "layout em dock" acima ainda não está feita: o app usa divisões fixas
@@ -257,7 +316,7 @@ IME/NVDA vem depois dele.
 7. **Feito (2026-12-16):** JDBC pela JVM via stdio (ver "JDBC"). Testes do
    Kotlin (12) num contêiner `eclipse-temurin:21-jdk`; teste ao vivo `jdbc` em
    `omni-drivers/tests/live.rs` contra o H2 do fixture, com o Temurin 21.
-8. MCP com `rmcp`.
+8. **Feito (2026-12-16):** MCP com `rmcp` 3.15 dentro do app (ver "MCP").
 9. Remoção de Node, Tauri e React.
 10. Layout, itens 0 a 3 acima (o item 0 continua sendo um ponto de parada).
 11. Testes manuais de IME e NVDA (item 4 acima). Continua sendo o critério

@@ -5,12 +5,14 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, IconName, Sizable as _, Theme, ThemeMode};
+use futures::StreamExt as _;
 use gpui_kit::*;
 use omni_engine::omni_store::TabRecord;
 use omni_engine::Engine;
 
 use crate::connection_dialog::ConnectionDialog;
 use crate::explorer::{Explorer, ExplorerEvent};
+use crate::mcp::{McpPanel, McpService, UiRequest};
 use crate::query_tab::{QueryTab, QueryTabEvent};
 
 actions!(omni, [RunStatement, RunAll, Cancel, Explain, FormatSql, NewTab, CloseTab, ToggleTheme, NextTab]);
@@ -37,6 +39,7 @@ pub struct Workspace {
     active: usize,
     focus: FocusHandle,
     save_pending: bool,
+    mcp: Entity<McpService>,
     _subs: Vec<Subscription>,
 }
 
@@ -54,6 +57,7 @@ impl Workspace {
             active: 0,
             focus: cx.focus_handle(),
             save_pending: false,
+            mcp: Self::start_mcp(&engine, window, cx),
             _subs: vec![sub],
         };
         let saved = engine.store().tabs().unwrap_or_default();
@@ -68,6 +72,83 @@ impl Workspace {
             this.active = saved.iter().position(|t| t.active).unwrap_or(0);
         }
         this
+    }
+
+    /// Starts the MCP server; its requests for the window are answered here.
+    fn start_mcp(engine: &Engine, window: &mut Window, cx: &mut Context<Self>) -> Entity<McpService> {
+        let (service, mut requests, mut calls) = McpService::start(engine);
+        let service = cx.new(|cx| {
+            // Removes the endpoint file, so `omni-sql mcp` says the app is closed.
+            cx.on_app_quit(|s: &mut McpService, _| {
+                s.shutdown();
+                async {}
+            })
+            .detach();
+            service
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            while let Some(request) = requests.next().await {
+                if this.update_in(cx, |this, window, cx| this.answer_mcp(request, window, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        let watched = service.downgrade();
+        cx.spawn(async move |_, cx| {
+            while calls.next().await.is_some() {
+                while calls.try_recv().is_ok() {}
+                if watched.update(cx, |_, cx| cx.notify()).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        service
+    }
+
+    fn answer_mcp(&mut self, request: UiRequest, window: &mut Window, cx: &mut Context<Self>) {
+        let tab = self.tabs.get(self.active).cloned();
+        match request {
+            UiRequest::Active(reply) => {
+                let active = tab
+                    .map(|t| {
+                        let t = t.read(cx);
+                        omni_mcp::ActiveTab {
+                            sql: t.sql(cx),
+                            connection_id: t.connection(),
+                            error: t.last_error().map(|message| omni_mcp::ExecutionError { message, code: None, position: None }),
+                        }
+                    })
+                    .unwrap_or_default();
+                let _ = reply.send(active);
+            }
+            UiRequest::Approve(request, reply) => {
+                let active = tab.and_then(|t| t.read(cx).connection());
+                crate::mcp::open_approval(self.engine.clone(), request, active, reply, window, cx);
+            }
+            UiRequest::Propose(proposal, reply) => {
+                let Some(tab) = tab else {
+                    let _ = reply.send(Err(omni_mcp::ToolError::unavailable("There is no query tab")));
+                    return;
+                };
+                let before = tab.read(cx).sql(cx);
+                let target = tab.downgrade();
+                let apply = move |before: &str, after: &str, window: &mut Window, cx: &mut App| {
+                    target
+                        .update(cx, |t, cx| {
+                            // A proposal made against older text is stale.
+                            if t.sql(cx) != before {
+                                return false;
+                            }
+                            t.replace_sql(after, window, cx);
+                            true
+                        })
+                        .unwrap_or(false)
+                };
+                crate::mcp::open_proposal(proposal, before, reply, apply, window, cx);
+            }
+        }
     }
 
     fn add_tab(&mut self, title: String, conn: Option<String>, sql: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -285,6 +366,14 @@ impl Render for Workspace {
                             .icon(IconName::Plus)
                             .tooltip("New tab (Ctrl+T)")
                             .on_click(cx.listener(|this, _, window, cx| this.new_tab(&NewTab, window, cx))),
+                    )
+                    .child(
+                        Button::new("mcp")
+                            .ghost()
+                            .xsmall()
+                            .label("MCP")
+                            .tooltip("MCP server")
+                            .on_click(cx.listener(|this, _, window, cx| McpPanel::open(this.mcp.clone(), this.engine.clone(), window, cx))),
                     )
                     .child(
                         Button::new("theme")

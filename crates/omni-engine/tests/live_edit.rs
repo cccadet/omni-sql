@@ -76,6 +76,22 @@ fn exercise(mut cfg: ConnectionConfig, password: &str, schema: &str, text_type: 
         ok(&engine, &conn, &format!("insert into {table} (id, name, note) values (2, 'dois', 'x')"));
         futures::executor::block_on(engine.refresh_metadata(&conn)).unwrap().unwrap();
 
+        // MCP's read-only path: reads are bounded, writes are refused by the
+        // database (a read-only transaction), and the session stays usable.
+        let bounded = |sql: &str, read_only: bool| {
+            futures::executor::block_on(engine.run_bounded(&conn, sql, 1, read_only, omni_core::CancellationToken::new())).unwrap()
+        };
+        let rs = bounded(&format!("select id from {table} order by id"), true).unwrap();
+        assert_eq!(rs.row_count(), 2, "limit + 1 rows say more exist");
+        // SQL Server has no read-only transaction and the Oracle driver commits
+        // each statement: there only MCP's text check guards, as before.
+        if !matches!(cfg.dialect, Dialect::SqlServer | Dialect::Oracle) {
+            let refused = bounded(&format!("insert into {table} (id, name) values (3, 'tres')"), true);
+            assert!(refused.is_err(), "{}: a read-only run wrote", cfg.dialect.label());
+            assert_eq!(bounded(&format!("select id from {table} where id = 3"), true).unwrap().row_count(), 0);
+        }
+        assert!(bounded(&format!("update {table} set note = note where id = 1"), false).unwrap().rows_affected().is_some());
+
         let select = format!("select * from {table} order by id");
         let rs = ok(&engine, &conn, &select);
         let target = engine.editability(&conn, &rs).unwrap_or_else(|r| panic!("{}: {r}", cfg.dialect.label()));

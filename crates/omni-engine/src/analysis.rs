@@ -479,6 +479,7 @@ impl S3Connection {
                 catalog: None,
             }));
         }
+        disambiguate(&mut tables);
         Ok(tables)
     }
 
@@ -655,6 +656,32 @@ fn detect_tables(objects: &[&str]) -> Vec<(String, String, S3Format)> {
         .collect()
 }
 
+/// Two tables of one bucket with the same name (`csv/orders.csv` is
+/// `orders.csv`, but `delta/orders` and `iceberg/orders` are both `orders`)
+/// would register the same view and fail every query that loads both. Each
+/// colliding name gets its format (`orders_delta`), then a number if needed.
+fn disambiguate(tables: &mut [S3Table]) {
+    let key = |t: &S3Table| (t.schema.to_lowercase(), t.name.to_lowercase());
+    let mut counts: HashMap<(String, String), usize> = HashMap::new();
+    for t in tables.iter() {
+        *counts.entry(key(t)).or_default() += 1;
+    }
+    let mut taken: HashSet<(String, String)> = tables.iter().filter(|t| counts[&key(t)] == 1).map(key).collect();
+    for t in tables.iter_mut() {
+        if counts[&key(t)] == 1 {
+            continue;
+        }
+        let base = format!("{}_{}", t.name, format!("{:?}", t.format).to_lowercase());
+        let mut name = base.clone();
+        let mut n = 2;
+        while !taken.insert((t.schema.to_lowercase(), name.to_lowercase())) {
+            name = format!("{base}_{n}");
+            n += 1;
+        }
+        t.name = name;
+    }
+}
+
 /// The catalog tables a query names (as `selectReferencedS3Sources`): only
 /// those get registered as views. A query over `local` alone needs none.
 fn referenced_tables<'a>(tables: &'a [S3Table], sql: &str) -> Result<Vec<&'a S3Table>> {
@@ -726,6 +753,23 @@ mod tests {
             ("s3://b/iceberg/orders/metadata/v2.metadata.json", "orders"),
             ("s3://b/parquet/orders.parquet", "orders.parquet"),
         ]);
+    }
+
+    #[test]
+    fn tables_of_one_bucket_get_unique_names() {
+        let table = |schema: &str, name: &str, format| S3Table { schema: schema.into(), name: name.into(), uri: String::new(), format, table: None, catalog: None };
+        let mut tables = vec![
+            table("b", "orders.csv", S3Format::Csv),
+            table("b", "orders", S3Format::Delta),
+            table("b", "Orders", S3Format::Iceberg),
+            table("b", "orders_delta", S3Format::Csv),
+            table("other", "orders", S3Format::Delta),
+        ];
+        disambiguate(&mut tables);
+        let names: Vec<&str> = tables.iter().map(|t| t.name.as_str()).collect();
+        // `orders_delta` already exists, so the Delta table takes the next number;
+        // a name used once per bucket (even if repeated in another) stays.
+        assert_eq!(names, ["orders.csv", "orders_delta_2", "Orders_iceberg", "orders_delta", "orders"]);
     }
 
     #[test]

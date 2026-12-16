@@ -8,6 +8,7 @@ extern crate gpui_kit as gpui;
 mod completion;
 mod connection_dialog;
 mod explorer;
+mod mcp;
 mod query_tab;
 mod results;
 mod row_editor;
@@ -23,6 +24,17 @@ fn main() {
         .with_env_filter(tracing_subscriber::EnvFilter::try_from_env("OMNI_SQL_LOG").unwrap_or_else(|_| "info".into()))
         .with_writer(std::io::stderr)
         .init();
+
+    // `omni-sql mcp`: what MCP clients launch. Bridges stdio to the running
+    // app; it never opens the window or the databases itself.
+    if std::env::args().nth(1).as_deref() == Some("mcp") {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tokio runtime");
+        if let Err(err) = runtime.block_on(omni_mcp::transport::bridge_stdio(&omni_mcp::transport::default_endpoint_file())) {
+            eprintln!("omni-sql mcp: {err:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
 
     let engine = match Engine::open_default() {
         Ok(e) => e,

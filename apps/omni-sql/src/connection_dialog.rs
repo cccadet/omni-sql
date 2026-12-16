@@ -11,7 +11,7 @@ use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, IconName, WindowExt 
 use gpui_kit::*;
 use gpui_kit::component::Disableable as _;
 use gpui_kit::prelude::FluentBuilder as _;
-use omni_core::{ConnectionConfig, Dialect, OptionValue};
+use omni_core::{ConnectionConfig, Dialect, McpAccess, OptionValue};
 use omni_engine::Engine;
 
 type OnSaved = Rc<dyn Fn(String, &mut Window, &mut App)>;
@@ -48,6 +48,9 @@ pub struct ConnectionDialog {
     driver_class: Entity<InputState>,
     encrypt: bool,
     trust_cert: bool,
+    /// `mcpAccess` (off/read/write) and `mcpApproval` (ask/autoRead/auto).
+    mcp_access: &'static str,
+    mcp_approval: &'static str,
     status: Option<(bool, String)>,
     busy: bool,
 }
@@ -123,7 +126,16 @@ impl ConnectionDialog {
             dialect: c.dialect,
             encrypt: c.option_bool("encrypt").unwrap_or(true),
             trust_cert: c.option_bool("trustServerCertificate").unwrap_or(false),
-            existing,
+            mcp_access: match c.mcp_access() {
+                McpAccess::Off => "off",
+                McpAccess::Read => "read",
+                McpAccess::Write => "write",
+            },
+            mcp_approval: match c.option_str("mcpApproval") {
+                Some("autoRead") => "autoRead",
+                Some("auto") => "auto",
+                _ => "ask",
+            },            existing,
             label,
             endpoint,
             user,
@@ -222,6 +234,8 @@ impl ConnectionDialog {
         } else {
             c.options.insert("environment".into(), OptionValue::Text(env));
         }
+        c.options.insert("mcpAccess".into(), OptionValue::Text(self.mcp_access.into()));
+        c.options.insert("mcpApproval".into(), OptionValue::Text(self.mcp_approval.into()));
         if self.dialect == Dialect::SqlServer {
             c.options.insert("encrypt".into(), OptionValue::Bool(self.encrypt));
             c.options.insert("trustServerCertificate".into(), OptionValue::Bool(self.trust_cert));
@@ -296,6 +310,35 @@ impl ConnectionDialog {
             .ok();
         })
         .detach();
+    }
+
+    /// A labelled dropdown over `choices` (value, label) bound to one field.
+    fn choice(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        current: &'static str,
+        choices: &'static [(&'static str, &'static str)],
+        set: fn(&mut Self, &'static str),
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let view = cx.entity().downgrade();
+        let shown = choices.iter().find(|(v, _)| *v == current).map_or(current, |(_, l)| l);
+        v_flex().gap_1().child(div().text_sm().child(label)).child(
+            Button::new(id).outline().label(shown).icon(IconName::ChevronDown).dropdown_menu(move |mut menu, _, _| {
+                for (value, text) in choices {
+                    let view = view.clone();
+                    menu = menu.item(PopupMenuItem::new(*text).checked(*value == current).on_click(move |_, _, cx| {
+                        view.update(cx, |this, cx| {
+                            set(this, value);
+                            cx.notify();
+                        })
+                        .ok();
+                    }));
+                }
+                menu
+            }),
+        )
     }
 
     fn field(label: &str, input: &Entity<InputState>) -> impl IntoElement {
@@ -409,7 +452,31 @@ impl Render for ConnectionDialog {
                 )
             })
             .child(Self::field("Environment (optional)", &self.environment))
-            .children(self.status.as_ref().map(|(ok, msg)| {
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(div().flex_1().child(self.choice(
+                        "mcp-access",
+                        "MCP access",
+                        self.mcp_access,
+                        &[("off", "Off: hidden from MCP clients"), ("read", "Read: read-only SQL"), ("write", "Write: any SQL")],
+                        |this, v| this.mcp_access = v,
+                        cx,
+                    )))
+                    .child(div().flex_1().child(self.choice(
+                        "mcp-approval",
+                        "MCP approval",
+                        self.mcp_approval,
+                        &[("ask", "Ask for every statement"), ("autoRead", "Run reads without asking"), ("auto", "Run without asking (Write access)")],
+                        |this, v| this.mcp_approval = v,
+                        cx,
+                    ))),
+            )
+            .when(self.mcp_approval != "ask", |el| {
+                el.child(div().text_xs().text_color(cx.theme().muted_foreground).child(
+                    "Destructive statements (DROP, TRUNCATE, DELETE or UPDATE without WHERE…) always ask.",
+                ))
+            })            .children(self.status.as_ref().map(|(ok, msg)| {
                 div()
                     .text_sm()
                     .text_color(if *ok { cx.theme().success } else { cx.theme().danger })

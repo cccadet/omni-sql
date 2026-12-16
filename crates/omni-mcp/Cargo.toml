@@ -1,0 +1,33 @@
+[package]
+name = "omni-mcp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "omni-sql MCP server (rmcp): HTTP inside the app and a stdio bridge"
+
+[dependencies]
+omni-core.workspace = true
+omni-engine.workspace = true
+omni-sql.workspace = true
+anyhow.workspace = true
+async-trait.workspace = true
+futures.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+arrow.workspace = true
+tracing.workspace = true
+parking_lot.workspace = true
+uuid.workspace = true
+dirs.workspace = true
+# Plan: rmcp >= 3.15 with skills (spike 3).
+rmcp = { version = "3.15", features = ["server", "macros", "transport-io", "transport-streamable-http-server", "skills-fs", "schemars"] }
+schemars = "1"
+axum = "0.8"
+
+[dev-dependencies]
+rmcp = { version = "3.15", features = ["client", "transport-async-rw"] }
+tokio = { workspace = true }
+

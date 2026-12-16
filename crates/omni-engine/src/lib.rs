@@ -39,6 +39,8 @@ struct ConnEntry {
 
 /// Session used for grid edits, apart from the tabs' own sessions.
 const EDIT_SESSION: &str = "__omni_edit__";
+/// Session for SQL run by MCP clients.
+const MCP_SESSION: &str = "__omni_mcp__";
 
 /// How an editable result maps to its table.
 #[derive(Debug, Clone)]
@@ -467,6 +469,69 @@ impl Engine {
         run
     }
 
+    /// One statement from an MCP client: keeps at most `limit + 1` rows (the
+    /// extra row says more exist). `read_only` runs it inside a read-only
+    /// transaction that is always rolled back on PostgreSQL, MySQL and
+    /// MariaDB, and on a connection opened read-only for SQLite; other
+    /// databases rely on the caller's text check alone.
+    pub fn run_bounded(&self, conn_id: &str, sql: &str, limit: usize, read_only: bool, cancel: CancellationToken) -> oneshot::Receiver<Result<ResultSet>> {
+        let (this, conn_id, sql) = (self.clone(), conn_id.to_string(), sql.to_string());
+        self.spawn(async move {
+            let e = this.entry(&conn_id)?;
+            let mut params = this.params(&e)?;
+            let dialect = params.config.dialect;
+            let rs = ResultSet::with_budget(sql.clone(), 64 << 20, limit.saturating_add(1));
+            let started = Instant::now();
+            let result: Result<()> = if read_only && dialect == Dialect::Sqlite {
+                params.config.options.insert("readOnly".into(), OptionValue::Bool(true));
+                let mut c = this.driver(dialect)?.connect(&params).await?;
+                c.execute(&sql, &rs, &cancel).await
+            } else {
+                let transaction = match (read_only, dialect) {
+                    (true, Dialect::Postgres) => Some("BEGIN TRANSACTION READ ONLY"),
+                    (true, Dialect::MySql | Dialect::MariaDb) => Some("START TRANSACTION READ ONLY"),
+                    _ => None,
+                };
+                let session = e.sessions.lock().entry(MCP_SESSION.into()).or_default().clone();
+                let mut guard = this.ensure(params, &session).await?;
+                let conn = guard.as_mut().unwrap();
+                if let Some(begin) = transaction {
+                    conn.execute(begin, &ResultSet::new(begin), &cancel).await?;
+                }
+                let result = tokio::select! {
+                    r = conn.execute(&sql, &rs, &cancel) => r,
+                    _ = async { cancel.cancelled().await; tokio::time::sleep(std::time::Duration::from_secs(5)).await } => Err(anyhow!("query cancelled")),
+                };
+                let mut drop_session = result.is_err() && cancel.is_cancelled();
+                if transaction.is_some() && conn.execute("ROLLBACK", &ResultSet::new("ROLLBACK"), &CancellationToken::new()).await.is_err() {
+                    drop_session = true;
+                }
+                if drop_session || (result.is_err() && conn.ping().await.is_err()) {
+                    *guard = None;
+                }
+                result
+            };
+            let elapsed = started.elapsed();
+            rs.finish(
+                match &result {
+                    Ok(()) => ResultState::Done,
+                    Err(_) if cancel.is_cancelled() => ResultState::Cancelled,
+                    Err(err) => ResultState::Failed(format!("{err:#}")),
+                },
+                elapsed,
+            );
+            let _ = this.store.add_history(&HistoryEntry {
+                id: 0,
+                connection_id: Some(conn_id.clone()),
+                sql: sql.clone(),
+                executed_at: omni_store::now_ms(),
+                elapsed_ms: elapsed.as_millis() as i64,
+                rows: if rs.has_columns() { Some(rs.row_count() as i64) } else { rs.rows_affected().map(|n| n as i64) },
+                error: result.as_ref().err().map(|e| format!("{e:#}")),
+            });
+            result.map(|()| rs)
+        })
+    }
     // ───────── editing rows
 
     /// Whether the rows of `rs` can be edited in the grid, and how its
