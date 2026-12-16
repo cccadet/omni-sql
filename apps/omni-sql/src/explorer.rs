@@ -8,7 +8,7 @@ use std::rc::Rc;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::list::ListItem;
-use gpui_kit::component::menu::PopupMenuItem;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::tree::{tree, TreeEvent, TreeItem, TreeState};
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _};
 use gpui_kit::*;
@@ -383,7 +383,23 @@ impl Render for Explorer {
                             .icon(IconName::Plus)
                             .tooltip("New connection")
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(ExplorerEvent::NewConnection))),
-                    ),
+                    )
+                    .child({
+                        let (view, engine) = (cx.entity().downgrade(), self.engine.clone());
+                        Button::new("conn-more").ghost().xsmall().icon(IconName::Ellipsis).tooltip("More").dropdown_menu(move |menu, _, _| {
+                            let (view, e1, e2) = (view.clone(), engine.clone(), engine.clone());
+                            menu.item(PopupMenuItem::new("Import connections…").on_click(move |_, window, cx| {
+                                let view = view.clone();
+                                let done: crate::connection_import::OnImported = Rc::new(move |_, cx| {
+                                    view.update(cx, |this, cx| this.rebuild(cx)).ok();
+                                });
+                                crate::connection_import::ConnectionImport::open(e1.clone(), done, window, cx);
+                            }))
+                            .item(PopupMenuItem::new("Export connections…").on_click(move |_, window, cx| {
+                                crate::connection_import::export(&e2, window, cx);
+                            }))
+                        })
+                    }),
             )
             .child(div().px_2().pb_2().child(Input::new(&self.filter).small().cleanable(true)))
             .child(

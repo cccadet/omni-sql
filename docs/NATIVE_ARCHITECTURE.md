@@ -351,7 +351,7 @@ Funções:
 7. Transpilar SQL entre dialetos (`polyglot-sql`). **Feito (2026-12-16):** junto com o item 8, como no app antigo (`omni_sql::diagnostics`).
 8. Diagnósticos no editor (`query.diagnose`). **Feito (2026-12-16):** funções de outro dialeto sublinhadas ao digitar; erro de sintaxe do banco oferece conversão; Ctrl+. mostra original e resultado antes de substituir.
 9. Opções de CSV na importação. **Feito (2026-12-16):** delimitador (vírgula, ponto e vírgula, tab, outro) com prévia na importação; o mesmo diálogo na exportação da grade.
-10. Importar conexões de arquivo.
+10. Importar conexões de arquivo. **Feito (2026-12-16):** menu "…" do explorer: importar (arquivo do omni-sql ou `data-sources.json` do DBeaver, duplicados desmarcados, pastas viram grupos) e exportar (sem senhas). **Pendente:** ler o `credentials-config.json` do DBeaver (AES-128-CBC) precisa das crates `aes` e `cbc` como dependência direta; aguardando decisão.
 11. Informações de tabela S3.
 12. Diálogo de processos em segundo plano.
 13. Diálogo de limite de memória do DuckDB.
