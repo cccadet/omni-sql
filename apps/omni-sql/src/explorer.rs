@@ -484,6 +484,22 @@ impl Render for Explorer {
                                 .item(PopupMenuItem::new("Copy name").on_click(move |_, _, cx| {
                                     cx.write_to_clipboard(ClipboardItem::new_string(qualified.clone()));
                                 }))
+                                .when(dialect == Dialect::S3 && s != "local", |menu| {
+                                    let (engine, c, s, r) = (engine.clone(), c.clone(), s.clone(), r.clone());
+                                    // The explorer shows "<format> · <uri>" as the table's description.
+                                    let format = engine
+                                        .catalog(&c)
+                                        .schemas
+                                        .iter()
+                                        .find(|x| x.name == s)
+                                        .and_then(|x| x.relations.iter().find(|t| t.name == r))
+                                        .and_then(|t| t.description.clone())
+                                        .and_then(|d| d.split(" · ").next().map(str::to_string))
+                                        .unwrap_or_default();
+                                    menu.item(PopupMenuItem::new("Table info…").on_click(move |_, window, cx| {
+                                        crate::info_dialogs::S3Info::open(engine.clone(), c.clone(), s.clone(), r.clone(), format.clone(), window, cx);
+                                    }))
+                                })
                                 .when(dumpable(dialect) && kind == RelationKind::Table, |menu| {
                                     let engine = engine.clone();
                                     menu.item(PopupMenuItem::new("Dump…").on_click(move |_, window, cx| {

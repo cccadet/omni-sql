@@ -352,9 +352,9 @@ Funções:
 8. Diagnósticos no editor (`query.diagnose`). **Feito (2026-12-16):** funções de outro dialeto sublinhadas ao digitar; erro de sintaxe do banco oferece conversão; Ctrl+. mostra original e resultado antes de substituir.
 9. Opções de CSV na importação. **Feito (2026-12-16):** delimitador (vírgula, ponto e vírgula, tab, outro) com prévia na importação; o mesmo diálogo na exportação da grade.
 10. Importar conexões de arquivo. **Feito (2026-12-16):** menu "…" do explorer: importar (arquivo do omni-sql ou `data-sources.json` do DBeaver, duplicados desmarcados, pastas viram grupos) e exportar (sem senhas). **Pendente:** ler o `credentials-config.json` do DBeaver (AES-128-CBC) precisa das crates `aes` e `cbc` como dependência direta; aguardando decisão.
-11. Informações de tabela S3.
-12. Diálogo de processos em segundo plano.
-13. Diálogo de limite de memória do DuckDB.
+11. Informações de tabela S3. **Feito (2026-12-16):** menu da tabela S3 → Table info… (formato, local, partições, arquivos, tamanho, linhas, versão, snapshots, colunas, notas).
+12. Diálogo de processos em segundo plano. **Feito (2026-12-16):** menu "…" da barra de abas; mostra o JVM do JDBC (PID, parar com confirmação) e o próprio app; atualiza a cada 2 s. Não há mais backend Node para listar.
+13. Diálogo de limite de memória do DuckDB. **Feito (2026-12-16):** botão na barra de status em conexões DuckDB, S3 e MongoDB; 256 MB a 32 GB; salvo em `omni-sql.db` e aplicado ao abrir o motor.
 14. Navegar pela chave estrangeira a partir da grade (`relation.lookup`).
 15. Diálogo de criar tabela (`CREATE TABLE` por dialeto).
 16. Diálogo de estrutura da tabela (colunas e índices, gera o SQL).

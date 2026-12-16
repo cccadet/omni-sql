@@ -434,6 +434,40 @@ struct S3Table {
     catalog: Option<usize>,
 }
 
+/// Storage metadata of the S3 table `schema.name` (blocking: lists the bucket).
+pub(crate) fn s3_table_info(
+    data: &DataEngine,
+    params: &ConnectParams,
+    resolve: impl Fn(&str) -> Option<ConnectParams>,
+    schema: &str,
+    name: &str,
+) -> Result<omni_analysis::S3TableInfo> {
+    let settings = S3Settings::from(params, resolve)?;
+    let tables = S3Connection::discover(&settings)?;
+    let t = tables
+        .iter()
+        .find(|t| t.schema == schema && t.name == name)
+        .ok_or_else(|| anyhow!("{schema}.{name} is no longer in the bucket; refresh the connection"))?;
+    data.s3_table_info(omni_analysis::S3TableInfoRequest {
+        operation_id: operation_id(),
+        uri: t.uri.clone(),
+        format: t.format,
+        table_schema: t.table.as_ref().map(|(s, _)| s.clone()),
+        table_name: t.table.as_ref().map(|(_, n)| n.clone()),
+        catalog: t.catalog.and_then(|i| settings.ducklake.get(i)).map(|(_, c)| c.clone()),
+        region: settings.region.clone(),
+        endpoint: settings.endpoint.clone(),
+        access_key_id: settings.access_key_id.clone(),
+        secret_access_key: settings.secret_access_key.clone(),
+    })
+    .map_err(|e| anyhow!(e))
+}
+
+/// The table format's name, for display.
+pub fn s3_format_name(f: S3Format) -> &'static str {
+    format_name(f)
+}
+
 /// An S3 connection: tables found in its buckets (CSV, Parquet, Delta,
 /// Iceberg, DuckLake), queried by DuckDB with the datasets imported or
 /// linked for joins under `local`.

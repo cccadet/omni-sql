@@ -2,12 +2,14 @@
 //! bar below. Tabs and their SQL are restored from the app database.
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, IconName, Sizable as _, Theme, ThemeMode};
 use futures::StreamExt as _;
 use gpui_kit::*;
 use omni_engine::omni_store::TabRecord;
+use omni_core::Dialect;
 use omni_engine::Engine;
 
 use crate::connection_dialog::ConnectionDialog;
@@ -338,6 +340,24 @@ impl Workspace {
             None => "No connection".into(),
         };
         let production = conn.as_ref().and_then(|c| c.environment()).is_some_and(|e| e.eq_ignore_ascii_case("production"));
+        // Connections that run on the local DuckDB engine show its memory limit.
+        let analysis = conn.as_ref().is_some_and(|c| matches!(c.dialect, Dialect::DuckDb | Dialect::S3 | Dialect::MongoDb));
+        let memory = analysis.then(|| {
+            let engine = self.engine.clone();
+            let view = cx.entity().downgrade();
+            Button::new("memory-limit")
+                .ghost()
+                .xsmall()
+                .label(format!("DuckDB memory {}", crate::info_dialogs::format_mb(self.engine.memory_limit_mb())))
+                .tooltip("Change the DuckDB memory limit")
+                .on_click(move |_, window, cx| {
+                    let view = view.clone();
+                    let saved: std::rc::Rc<dyn Fn(&mut App)> = std::rc::Rc::new(move |cx| {
+                        view.update(cx, |_, cx| cx.notify()).ok();
+                    });
+                    crate::info_dialogs::MemoryLimit::open(engine.clone(), saved, window, cx);
+                })
+        });
         h_flex()
             .px_3()
             .py_1()
@@ -348,6 +368,7 @@ impl Workspace {
             .bg(if production { cx.theme().danger.opacity(0.15) } else { cx.theme().secondary })
             .text_color(cx.theme().muted_foreground)
             .child(div().flex_1().child(text))
+            .children(memory)
             .child(format!("omni-sql {}", env!("CARGO_PKG_VERSION")))
     }
 }
@@ -393,6 +414,15 @@ impl Render for Workspace {
                             .tooltip("MCP server")
                             .on_click(cx.listener(|this, _, window, cx| McpPanel::open(this.mcp.clone(), this.engine.clone(), window, cx))),
                     )
+                    .child({
+                        let engine = self.engine.clone();
+                        Button::new("app-more").ghost().xsmall().icon(IconName::Ellipsis).tooltip("More").dropdown_menu(move |menu, _, _| {
+                            let engine = engine.clone();
+                            menu.item(PopupMenuItem::new("Background processes…").on_click(move |_, window, cx| {
+                                crate::info_dialogs::Processes::open(engine.clone(), window, cx);
+                            }))
+                        })
+                    })
                     .child(
                         Button::new("theme")
                             .ghost()

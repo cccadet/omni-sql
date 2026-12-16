@@ -21,7 +21,7 @@ use omni_sql::Catalog;
 use omni_store::{secrets, HistoryEntry, Store};
 use parking_lot::{Mutex, RwLock};
 
-pub use analysis::{JOIN_WORKSPACE, LOCAL_WORKSPACE};
+pub use analysis::{s3_format_name, JOIN_WORKSPACE, LOCAL_WORKSPACE};
 pub use dump::{DumpRequest, DumpSummary};
 pub use omni_analysis;
 pub use omni_store;
@@ -43,6 +43,10 @@ struct ConnEntry {
 const EDIT_SESSION: &str = "__omni_edit__";
 /// Session for SQL run by MCP clients.
 const MCP_SESSION: &str = "__omni_mcp__";
+/// Setting with the DuckDB memory limit (MB) the user chose.
+const MEMORY_LIMIT_SETTING: &str = "analysis.memoryLimitMb";
+/// Memory limits offered for local analysis, in MB.
+pub const MEMORY_LIMIT_OPTIONS_MB: [u32; 8] = [256, 512, 1024, 2048, 4096, 8192, 16384, 32768];
 
 /// How an editable result maps to its table.
 #[derive(Debug, Clone)]
@@ -266,6 +270,13 @@ impl Engine {
             Ok(_) => tokio::task::block_in_place(open)?,
             Err(_) => open()?,
         };
+        // The memory limit chosen in a previous run.
+        if let Some(mb) = self.store.setting::<u32>(MEMORY_LIMIT_SETTING)
+            && mb != data.memory_limit_mb()
+            && let Err(e) = data.set_memory_limit_mb(mb)
+        {
+            tracing::warn!("analysis memory limit {mb} MB not applied: {e}");
+        }
         *slot = Some(data.clone());
         Ok(data)
     }
@@ -679,6 +690,58 @@ impl Engine {
             .await?
             .map_err(|e| anyhow!(e))
         })
+    }
+
+    /// DuckDB's memory limit for local analysis, in MB (the saved choice
+    /// before the engine is opened).
+    pub fn memory_limit_mb(&self) -> u32 {
+        match self.analysis.lock().as_ref() {
+            Some(data) => data.memory_limit_mb(),
+            None => self.store.setting::<u32>(MEMORY_LIMIT_SETTING).unwrap_or(omni_analysis::DEFAULT_MEMORY_LIMIT_MB),
+        }
+    }
+
+    /// Applies and saves a new memory limit; resolves to the limit in effect.
+    pub fn set_memory_limit_mb(&self, mb: u32) -> oneshot::Receiver<Result<u32>> {
+        let this = self.clone();
+        self.spawn(async move {
+            let data = this.analysis()?;
+            let applied = tokio::task::spawn_blocking(move || data.set_memory_limit_mb(mb)).await?.map_err(|e| anyhow!(e))?;
+            this.store.set_setting(MEMORY_LIMIT_SETTING, &applied)?;
+            Ok(applied)
+        })
+    }
+
+    /// Storage metadata (format, files, partitions, versions) of a table of
+    /// an S3 connection.
+    pub fn s3_table_info(&self, conn_id: &str, schema: &str, name: &str) -> oneshot::Receiver<Result<omni_analysis::S3TableInfo>> {
+        let (this, conn_id, schema, name) = (self.clone(), conn_id.to_string(), schema.to_string(), name.to_string());
+        self.spawn(async move {
+            let e = this.entry(&conn_id)?;
+            let params = this.params(&e)?;
+            let data = this.analysis()?;
+            let conns = this.conns.clone();
+            tokio::task::spawn_blocking(move || {
+                let resolve = move |id: &str| conns.read().get(id).cloned().and_then(|e| connect_params(&e).ok());
+                analysis::s3_table_info(&data, &params, resolve, &schema, &name)
+            })
+            .await?
+        })
+    }
+
+    /// The JDBC JVM's process id, while it runs.
+    pub fn jvm_pid(&self) -> Option<u32> {
+        omni_drivers::jdbc::jvm_pid()
+    }
+
+    /// Stops the JDBC JVM; JDBC sessions are dropped and reconnect on next use.
+    pub fn stop_jvm(&self) -> bool {
+        let stopped = omni_drivers::jdbc::stop_jvm();
+        let jdbc: Vec<String> = self.conns.read().values().map(|e| e.config.read().clone()).filter(|c| c.dialect == Dialect::Jdbc).map(|c| c.id).collect();
+        for id in jdbc {
+            self.disconnect(&id);
+        }
+        stopped
     }
 
     /// The first rows of a CSV file read with `delimiter` (`None`: detected).

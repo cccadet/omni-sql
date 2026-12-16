@@ -14,6 +14,7 @@ mod connection_import;
 mod csv_dialog;
 mod explorer;
 mod history;
+mod info_dialogs;
 mod mcp;
 mod query_tab;
 mod results;
