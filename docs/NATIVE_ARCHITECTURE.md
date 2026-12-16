@@ -325,29 +325,52 @@ Desvios e pendências:
 A lista de etapas acima veio do mapeamento de pacotes do `RUST_MIGRATION.md`,
 não das funções que o usuário via. Comparando com os métodos do backend antigo
 (`protocol.ts`) e os componentes React (último estado em `f7525bd~1`), faltam
-no app nativo:
+os itens abaixo. Decidido pelo usuário em 2026-12-16: os itens 1 a 18 entram
+antes do layout (etapa 9a); os itens 19 a 25 ficam para o fim (etapa 12).
+O layout (P1–P9 em [LAYOUT_0.md](LAYOUT_0.md)) deve reservar lugar para o que
+os itens 3 a 18 criarem.
 
-- **Funções:** histórico de consultas na UI (o histórico é importado para o
-  `omni-sql.db`, mas não há painel), variáveis de SQL, biblioteca de comandos
-  SQL, dump/exportação de esquema e dados (`export.dump`), transpilar SQL entre
-  dialetos, diagnósticos no editor (`query.diagnose`), opções de CSV na
-  importação, importar conexões de arquivo, informações de tabela S3, diálogo
-  de processos em segundo plano e de limite de memória.
-- **Idiomas:** o app antigo tinha inglês, português e chinês simplificado; o
-  nativo só tem inglês.
-- **Atualização automática** (`update.check`): depende do empacotamento, que
-  também falta (ver "Remoção do app antigo").
-- **Testes do plano que não rodaram:** MariaDB não tem teste live (o container
-  sobe no `integration-native.sh`, mas nenhum teste o usa); autenticação
-  integrada do Windows no SQL Server (o plano pedia antes da fase 4); keyring
-  no macOS; lacunas de acessibilidade do spike 5 (nome acessível da janela e do
-  editor, `GridPattern` da grade), que ficam junto do teste de NVDA.
-- **Não conferido:** `relation.lookup` e os diálogos de tabela
-  (`TableDialogs.tsx`).
+Drivers (igualar ao app antigo):
 
-Nada disso foi decidido como fora de escopo: falta o usuário priorizar. O
-layout (P1–P9 em [LAYOUT_0.md](LAYOUT_0.md)) deve reservar lugar para o
-histórico, as variáveis e a biblioteca de comandos.
+1. SQLite: colunas sem tipo declarado (`count(*)`, expressões) ganham o tipo
+   dos valores das primeiras linhas, como o antigo.
+2. Oracle: cancelar interrompe a consulta no servidor (o `break()` do
+   `node-oracledb`). O `oracledb` 26.0.0-beta.6 não expõe isso; o usuário
+   aprovou alterar o driver.
+
+Funções:
+
+3. Painel de histórico de consultas (os dados já estão no `omni-sql.db`).
+4. Variáveis de SQL (diálogo e substituição antes de executar).
+5. Biblioteca de comandos SQL.
+6. Dump de esquema e dados (`export.dump`).
+7. Transpilar SQL entre dialetos (`polyglot-sql`).
+8. Diagnósticos no editor (`query.diagnose`).
+9. Opções de CSV na importação.
+10. Importar conexões de arquivo.
+11. Informações de tabela S3.
+12. Diálogo de processos em segundo plano.
+13. Diálogo de limite de memória do DuckDB.
+14. Navegar pela chave estrangeira a partir da grade (`relation.lookup`).
+15. Diálogo de criar tabela (`CREATE TABLE` por dialeto).
+16. Diálogo de estrutura da tabela (colunas e índices, gera o SQL).
+17. Configurações: formatação (caixa, indentação), densidade, notificações,
+    versões beta, tabelas vinculadas, comentários de coluna.
+18. Ambientes com cor por ambiente.
+
+Para o fim:
+
+19. Idiomas (o antigo tinha inglês, português e chinês simplificado).
+20. Binário MCP só de introspecção, sem a interface, e Dockerfile para o
+    Glama (o antigo tinha `--standalone`).
+21. Quando a versão sair: aviso no app explicando que o cliente MCP precisa
+    ser reconfigurado para `omni-sql mcp`.
+22. ODBC no CI do Linux (driver ODBC do SQLite e `OMNI_SQL_ODBC_CONNECTION`).
+23. Empacotamento, release e atualização automática (`update.check`).
+24. SonarQube (ou outro gate de qualidade/cobertura para Rust).
+25. Testes que não rodaram: MariaDB live; autenticação integrada do Windows
+    no SQL Server; keyring no macOS; lacunas de acessibilidade do spike 5
+    (nome acessível da janela e do editor, `GridPattern` da grade).
 ## Ordem das etapas pendentes
 
 Decidida pelo usuário em 2026-12-16: o layout fica por último, e o teste de
@@ -385,10 +408,12 @@ IME/NVDA vem depois dele.
 8. **Feito (2026-12-16):** MCP com `rmcp` 3.15 dentro do app (ver "MCP").
 9. **Feito (2026-12-16):** remoção de Node, Tauri e React (ver "Remoção do
    app antigo").
+9a. Paridade com o app antigo, itens 1 a 18 de "Lacunas de paridade".
 10. Layout, itens 0 a 3 acima (o item 0 continua sendo um ponto de parada).
 11. Testes manuais de IME e NVDA (item 4 acima). Continua sendo o critério
     eliminatório do spike 5: se o GPUI falhar só em acessibilidade/IME, a
     reserva é o egui, e os crates `omni-*` não mudam.
+12. Itens 19 a 25 de "Lacunas de paridade".
 
 ## Executar
 
