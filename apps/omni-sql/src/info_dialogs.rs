@@ -22,7 +22,7 @@ pub fn format_bytes(bytes: u64) -> String {
 }
 
 pub fn format_mb(mb: u32) -> String {
-    if mb >= 1024 && mb % 1024 == 0 { format!("{} GB", mb / 1024) } else { format!("{mb} MB") }
+    if mb >= 1024 && mb.is_multiple_of(1024) { format!("{} GB", mb / 1024) } else { format!("{mb} MB") }
 }
 
 // ───────────────────────── S3 table info

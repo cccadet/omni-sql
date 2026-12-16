@@ -15,6 +15,9 @@ use omni_engine::Engine;
 use omni_sql::{Case, FormatOptions};
 use serde::de::DeserializeOwned;
 
+/// Runs after a settings dialog saved.
+pub type OnSaved = Rc<dyn Fn(&mut Window, &mut App)>;
+
 const FORMAT: &str = "format";
 const DENSITY: &str = "density";
 const COLUMN_COMMENTS: &str = "columnComments";
@@ -74,11 +77,11 @@ pub struct SettingsDialog {
     draft: Settings,
     section: Section,
     dialect: Dialect,
-    on_saved: Rc<dyn Fn(&mut Window, &mut App)>,
+    on_saved: OnSaved,
 }
 
 impl SettingsDialog {
-    pub fn open(engine: Engine, dialect: Dialect, on_saved: Rc<dyn Fn(&mut Window, &mut App)>, window: &mut Window, cx: &mut App) {
+    pub fn open(engine: Engine, dialect: Dialect, on_saved: OnSaved, window: &mut Window, cx: &mut App) {
         let draft = Settings::get(cx).clone();
         let view = cx.new(|_| Self { engine, draft, section: Section::General, dialect, on_saved });
         window.open_dialog(cx, move |dialog, _, _| dialog.title("Settings").w(px(760.)).child(view.clone()));

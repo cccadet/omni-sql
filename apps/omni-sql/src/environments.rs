@@ -3,7 +3,6 @@
 //! `environment` option; development, staging and production are built in
 //! and keep their ids, so the production checks keep working.
 
-use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
@@ -14,6 +13,8 @@ use gpui_kit::*;
 use omni_core::ConnectionConfig;
 use omni_engine::Engine;
 use serde::{Deserialize, Serialize};
+
+use crate::settings::OnSaved;
 
 const SETTING: &str = "environments";
 const MAX: usize = 50;
@@ -160,11 +161,11 @@ struct Row {
 pub struct EnvironmentsDialog {
     engine: Engine,
     rows: Vec<Row>,
-    on_saved: Rc<dyn Fn(&mut Window, &mut App)>,
+    on_saved: OnSaved,
 }
 
 impl EnvironmentsDialog {
-    pub fn open(engine: Engine, on_saved: Rc<dyn Fn(&mut Window, &mut App)>, window: &mut Window, cx: &mut App) {
+    pub fn open(engine: Engine, on_saved: OnSaved, window: &mut Window, cx: &mut App) {
         let list = Environments::get(cx).to_vec();
         let view = cx.new(|cx| {
             let rows = list.iter().map(|e| Row { id: e.id.clone(), name: cx.new(|cx| InputState::new(window, cx).default_value(e.name())), color: e.color }).collect();
@@ -273,7 +274,7 @@ impl Render for EnvironmentsDialog {
 mod tests {
     use super::*;
 
-    #[test]
+    #[::core::prelude::v1::test]
     fn reads_the_old_apps_list_and_drops_bad_entries() {
         let raw = r#"[{"id":"development","color":"green"},{"id":"env-1","name":"  QA  ","color":"teal"},{"id":"env-1","name":"dup","color":"red"},{"id":"env-2","color":"blue"}]"#;
         let list = clean(serde_json::from_str(raw).unwrap());

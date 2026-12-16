@@ -428,7 +428,7 @@ impl Render for Workspace {
                             .item(PopupMenuItem::new("Settings…").on_click({
                                 let engine = engine.clone();
                                 move |_, window, cx| {
-                                    let saved: std::rc::Rc<dyn Fn(&mut Window, &mut App)> = std::rc::Rc::new(|window, _| window.refresh());
+                                    let saved: crate::settings::OnSaved = std::rc::Rc::new(|window, _| window.refresh());
                                     crate::settings::SettingsDialog::open(engine.clone(), dialect, saved, window, cx);
                                 }
                             }))

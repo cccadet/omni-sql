@@ -370,7 +370,7 @@ impl ConnectionDialog {
                 let (view, engine) = (view.clone(), engine.clone());
                 menu.separator().item(PopupMenuItem::new("Manage environments…").on_click(move |_, window, cx| {
                     let view = view.clone();
-                    let saved: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new(move |window, cx| {
+                    let saved: crate::settings::OnSaved = Rc::new(move |window, cx| {
                         view.update(cx, |_, cx| cx.notify()).ok();
                         window.refresh();
                     });

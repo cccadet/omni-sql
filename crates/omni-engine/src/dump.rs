@@ -150,7 +150,7 @@ impl Engine {
                     }
                     if req.structure {
                         let ddl = conn.definition(DefinitionKind::Table, &req.schema, table).await?;
-                        write!(writer.lock().out, "{}\n", statement_end(&ddl))?;
+                        writeln!(writer.lock().out, "{}", statement_end(&ddl))?;
                     }
                     if !req.data {
                         continue;
