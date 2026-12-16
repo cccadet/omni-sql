@@ -1,21 +1,21 @@
 # MCP integration
 
 omni-sql includes a local MCP server that lets compatible AI clients work with
-the SQL tab you have open. It uses STDIO by default and talks only to the
-authenticated backend on `127.0.0.1:41920`. Streamable HTTP is opt-in and
-listens on loopback only.
+the SQL tab you have open. The server runs inside the app. Clients reach it
+through `omni-sql mcp` over STDIO (the default), or through an opt-in Streamable
+HTTP listener on loopback.
 
-The server is built on the official MCP TypeScript SDK v2 and speaks the
-2026-07-28 revision of the protocol (stateless, discovered with
-`server/discover`) as well as the 2025 revisions (`2025-11-25` back to
-`2024-11-05`) that most clients still use, on both transports. It reports its
-release version and short usage instructions to every client.
+The server is built on the official MCP Rust SDK (`rmcp`) and speaks the
+2026-07-28 revision of the protocol as well as the 2025 revisions that most
+clients still use. It reports its release version and short usage instructions
+to every client.
 
 ![Review an SQL edit proposed through MCP before applying it](images/mcp-sql-proposal.png)
 
 ```text
-AI client ──MCP (STDIO or HTTP)──▶ local MCP server ──▶ backend ──▶ active desktop tab
-                                                         edits and execution require approval
+AI client ──STDIO──▶ omni-sql mcp ──local pipe + per-run token──▶ omni-sql app ──▶ active tab
+AI client ──HTTP 127.0.0.1:41922/mcp + Bearer token─────────────▶ omni-sql app
+                                                    edits and execution require approval
 ```
 
 ## Tools
@@ -34,14 +34,17 @@ AI client ──MCP (STDIO or HTTP)──▶ local MCP server ──▶ backend 
 
 Every tool declares an output schema, so clients receive typed
 `structuredContent`, and annotations: only `proposeSqlEdit` and `executeSql`
-are not read-only, and only `executeSql` is marked destructive.
+are not read-only, and only `executeSql` is marked destructive. A failed call
+returns `isError` with `{"code", "message"}` (`invalid`, `rejected`,
+`unavailable`, `timeout`, `stale`, `backend_error`).
 
 ### Skills
 
 Clients that support the MCP Skills extension (`io.modelcontextprotocol/skills`,
 for example Claude Code and VS Code) also get four skills that teach complete
-workflows with these tools. They are plain instructions bundled with the server;
-clients list their names and load a skill only when they use it.
+workflows with these tools. They are plain instructions bundled with the app
+(`crates/omni-mcp/skills`); clients list their names and load a skill only when
+they use it.
 
 | Skill | Workflow |
 | --- | --- |
@@ -65,9 +68,9 @@ exactly as on the active tab.
 
 For `executeSql` the id is only a suggestion: the approval dialog preselects it
 (or the active connection) and you can run the SQL on another connection
-instead. The dialog shows the environment, warns when the target is not the
-active connection or is a production environment, and disables **Run** when the
-chosen connection is read-only and the SQL is not.
+instead. The dialog warns when the target is not the active connection, is a
+production environment, or the SQL is destructive, and disables **Run** when
+the chosen connection is read-only and the SQL is not.
 
 There are no tools to read stored credentials, connection endpoints, files, the
 shell or processes. SQL, schema names, metadata and permitted results returned
@@ -76,39 +79,36 @@ that exposure is acceptable.
 
 ## Per-connection access
 
-Each connection has an **MCP access** setting (`options.mcpAccess`):
+Each connection has an **MCP access** setting in the connection dialog
+(`options.mcpAccess`):
 
 | Level | Effect |
 | --- | --- |
 | Off | No tool answers for a tab on this connection, not even `getActiveSql`; the connection is left out of `listConnections` and cannot be targeted by `connectionId` |
-| Read-only (default) | Schema, indexes and plans. `executeSql` accepts one `SELECT`, `WITH`, `VALUES`, `TABLE`, `SHOW`, `DESCRIBE` or `EXPLAIN` (without `ANALYZE`); on MongoDB only `find` and `aggregate` without `$out`/`$merge` |
-| Read and write | Any SQL, always with desktop approval |
+| Read (default) | Schema, indexes and plans. `executeSql` accepts only read-only SQL (`SELECT`, `WITH`, `VALUES`, `TABLE`, `SHOW`, `DESCRIBE`, `EXPLAIN` without `ANALYZE`) |
+| Write | Any SQL, with desktop approval unless the approval mode below allows it |
 
-Connections without an explicit choice are read-only; unknown connections are
-treated as Off. The desktop refuses disallowed SQL before showing the approval
-dialog, and the backend checks again, so an approval never widens a
-connection's permission. Changes apply from the next request.
+Connections without an explicit choice are read-only. Disallowed SQL is refused
+before the approval dialog, and the chosen connection is checked again after
+you approve, so an approval never widens a connection's permission.
 
 Read-only mode rejects statements that write, lock rows or change the session
-anywhere in the text (`INSERT`, a `DELETE` inside a CTE, `SELECT INTO`,
-`FOR UPDATE`, `CALL`, `EXEC`, `SET`, …), ignoring strings, comments and quoted
-identifiers. Side-effecting functions cannot be detected from text, so on
-PostgreSQL, MySQL and MariaDB the statement also runs inside a read-only
-transaction that is always rolled back, and on SQLite it runs on a connection
-opened read-only. SQL Server, Oracle, JDBC and ODBC rely on
-the text check alone; use a least-privilege database user anyway.
+anywhere in the text, ignoring strings, comments and quoted identifiers.
+Side-effecting functions cannot be detected from text, so on PostgreSQL, MySQL
+and MariaDB the statement also runs inside a read-only transaction that is
+always rolled back, and on SQLite it runs on a connection opened read-only.
+SQL Server, Oracle, JDBC and ODBC rely on the text check alone; use a
+least-privilege database user anyway.
 
 ## Approvals
 
 `executeSql` can change data and structure. An approval is bound to the request
-and to the connection chosen in the dialog, cannot be replayed and expires with
-the request (120 s). Rejecting, cancelling the request, or the chosen
-connection being removed or losing MCP access before you approve starts no SQL.
-The proposed SQL is shown with the editor's syntax colors. Cancellation (the client
-closing or abandoning the request) and timeouts reach the adapter when it
-supports cancellation; cancelling does not undo statements already committed.
-Over HTTP the endpoint keeps no sessions, so a separate `notifications/cancelled`
-message cannot target an earlier call: clients cancel by closing the request.
+and to the connection chosen in the dialog and expires with the request
+(120 s): the dialog closes by itself and the client receives `timeout`.
+Rejecting, closing the dialog or the client cancelling the request starts no
+SQL. Cancellation after the SQL started reaches the driver when it supports
+cancellation; it does not undo statements already committed. Over HTTP the
+endpoint keeps no sessions, so clients cancel by closing the request.
 
 ### Approval modes
 
@@ -117,55 +117,43 @@ Each connection with MCP access also has an **MCP approval** setting
 
 | Mode | Effect |
 | --- | --- |
-| Always ask (default) | Every `executeSql` shows the approval dialog |
-| Auto-approve SELECT | SQL that passes the read-only check runs without the dialog, through the read-only path described above; anything else asks |
-| Full permission | Any SQL the access level allows runs without the dialog; requires Read and write access |
+| Ask for every statement (default) | Every `executeSql` shows the approval dialog |
+| Run reads without asking | SQL that passes the read-only check runs without the dialog, through the read-only path described above; anything else asks |
+| Run without asking | Any SQL the access level allows runs without the dialog; requires Write access (with Read access it behaves as the previous mode) |
 
 Destructive SQL (`DROP`, `TRUNCATE`, `DELETE`/`UPDATE` without `WHERE`, MongoDB
-deletes and updates) always shows the dialog, whatever the mode. With Read-only
-access, Full permission behaves as Auto-approve SELECT. The backend re-reads the
-saved mode for every auto-approved run and refuses it when the mode no longer
-allows it. Auto-approved runs appear in the MCP history like any other call.
+deletes and updates without a filter) always shows the dialog, whatever the
+mode. Auto-approved runs appear in the MCP history marked as such.
 
-While omni-sql is in the background, approval requests show a desktop
-notification (Settings → General → Desktop notifications). The MCP panel shows
-desktop availability, pending requests, active HTTP requests and a history of tool
-calls (timing and outcome, never returned rows). A pending approval does not
-block read tools.
+The **MCP** button in the tab bar opens the MCP panel: the local endpoint's
+state, the client configuration, the HTTP listener and the recent tool calls
+(tool, connection, outcome and timing, never the rows returned). A pending
+approval does not block read tools.
 
 ## Connecting a client (STDIO)
 
-1. Start omni-sql and wait for **MCP** to show as ready in the status bar.
-2. Open the **MCP** status item and copy the generated `command` and `args`.
-   In development, build the server first with
-   `pnpm --filter @omni-sql/mcp-server build`.
-3. Paste them into your client exactly as generated. `command` is the Node
-   runtime, `args[0]` the MCP server entry point and `args[1]` a temporary
-   runtime descriptor. Do not add a working directory or reorder arguments.
+1. Start omni-sql.
+2. Open the **MCP** panel and copy the configuration. It is the omni-sql
+   executable with the single argument `mcp`.
+3. Paste it into your client. It keeps working after omni-sql restarts or
+   updates in place, and holds no token or password.
 
-In installed builds `args[0]` is a stable loader (`mcp-launcher-cache/server.mjs`
-in the app data folder). Each time omni-sql starts it copies the bundled server
-next to it and points the loader at that copy, so the client picks up the new
-server after an update without copying the configuration again; reconnect the
-client (for example `/mcp` → reconnect) to restart it. Older server copies are
-replaced by a redirect to the loader, so configurations copied before the loader
-existed keep working and start the current server. The Node runtime path changes
-only when an update ships a new Node version; older Node copies are kept.
-
-The descriptor holds a capability for the current run only: do not open, copy or
-share its contents. It is regenerated on every start, so copy a fresh
-configuration after restarting omni-sql. Never paste tokens, passwords or
-connection strings into a client configuration.
+`omni-sql mcp` does not open a window or any database: it passes the client's
+messages to the running app through a local named pipe (Windows) or Unix
+socket, using a token created for each run of the app and kept in
+`mcp-endpoint.json` in the app's data folder (readable only by you). When the
+app is not running, the client gets a message saying so; start the app and
+reconnect the client.
 
 **Codex** (`~/.codex/config.toml`):
 
 ```toml
 [mcp_servers.omni_sql]
-command = "<command>"
-args = ["<args[0]>", "<args[1]>"]
+command = "<path to omni-sql>"
+args = ["mcp"]
 ```
 
-or `codex mcp add omni-sql -- "<command>" "<args[0]>" "<args[1]>"`.
+or `codex mcp add omni-sql -- "<path to omni-sql>" mcp`.
 See [Codex MCP](https://developers.openai.com/codex/extend/mcp).
 
 **Claude Desktop** (**Settings → Developer → Edit Config**):
@@ -174,8 +162,8 @@ See [Codex MCP](https://developers.openai.com/codex/extend/mcp).
 {
   "mcpServers": {
     "omni-sql": {
-      "command": "<command>",
-      "args": ["<args[0]>", "<args[1]>"]
+      "command": "<path to omni-sql>",
+      "args": ["mcp"]
     }
   }
 }
@@ -183,85 +171,42 @@ See [Codex MCP](https://developers.openai.com/codex/extend/mcp).
 
 Merge into an existing `mcpServers` object rather than adding a second one, and
 double each backslash in Windows paths. Restart Claude Desktop completely; the
-server should appear as **Running** under **Connectors** (otherwise check the
-developer logs).
+server should appear as **Running** under **Connectors**.
 
 **ChatGPT Desktop:** in its apps/connectors settings choose **STDIO** and paste
-the command and arguments. ChatGPT in the browser cannot reach a local STDIO
+the command and argument. ChatGPT in the browser cannot reach a local STDIO
 server; it needs a remote HTTPS integration, which is outside this feature.
 
 ## Streamable HTTP
 
-In the desktop, open **MCP → Configuration → HTTP**, enter a token of at least
-16 characters and a port (default 41922), and choose **Start HTTP**. Configure
-the client with the displayed endpoint (`http://127.0.0.1:41922/mcp`) and an
-`Authorization: Bearer <token>` header. The token is not persisted or included
-in copied configurations. **Stop HTTP** ends the requests in progress; closing omni-sql
-stops the listener. `http://127.0.0.1:41920/mcp` is the internal bridge and does
-not speak MCP.
+In the **MCP** panel enter a port (default 41922) and a token of at least 16
+characters without spaces, and choose **Start HTTP**. Configure the client
+with the displayed endpoint (`http://127.0.0.1:41922/mcp`) and an
+`Authorization: Bearer <token>` header. The token is not saved; **Stop HTTP**
+ends the requests in progress, and closing omni-sql stops the listener.
 
-By default the listener accepts local hosts only and rejects requests with an
-external `Origin`. To put it behind a tunnel, add the tunnel's HTTPS origin to
-the allowed origins.
+The listener binds `127.0.0.1` only and accepts only loopback `Host` headers
+(protection against DNS rebinding). It is stateless: no sessions, request
+bodies up to 64 KiB, JSON responses, and at most 16 requests at once (`503`
+beyond that). Wrong or missing tokens get `401`.
 
-A standalone launcher is also available:
+## Differences from the previous (Node) server
 
-```bash
-OMNI_SQL_MCP_HTTP_TOKEN='<separate secret>' \
-  node dist/index.js '<descriptor>' --transport streamable-http
-```
-
-`OMNI_SQL_MCP_HTTP_TOKEN` authenticates HTTP clients; never reuse the
-descriptor's token. Non-loopback hosts are rejected. The endpoint is stateless:
-it creates no sessions (a session id a client kept from an earlier run is
-ignored), accepts only `POST`, and serves at most 16 requests at once,
-answering `503` beyond that. Requests from 2025-era clients are answered as a
-one-event SSE stream, which those clients must accept.
-
-A secure tunnel must be the only public boundary: it terminates HTTPS and public
-authentication, injects `Authorization: Bearer <OMNI_SQL_MCP_HTTP_TOKEN>`
-upstream without exposing it, and forwards to `http://127.0.0.1:41922/mcp`
-preserving `POST`, the `Mcp-Protocol-Version`, `Mcp-Method`, `Mcp-Name`,
-`Accept` and `Content-Type` headers, and SSE/chunked streaming without
-buffering.
-
-## Standalone mode
-
-`node dist/index.js --standalone` (or `OMNI_SQL_MCP_STANDALONE=1`) starts the
-server without a runtime descriptor. It exists so registries and catalogs such
-as Glama can build the server and run MCP introspection (`initialize`,
-`tools/list`) without the desktop app. It is not a way to use omni-sql:
-
-- It lists the same nine tools with the same input/output schemas and
-  annotations as the desktop-launched server.
-- Every tool call returns an `unavailable` error ("omni-sql desktop is not
-  running") without making any request; there is no endpoint, token,
-  credential or database access in this mode.
-- It runs only over STDIO. Passing a descriptor (argument or
-  `OMNI_SQL_MCP_DESCRIPTOR`) or selecting Streamable HTTP is rejected, so it
-  cannot be combined with the normal mode by accident.
-
-Without `--standalone`, the descriptor is still required and the desktop path
-is unchanged.
-
-[`packages/mcp-server/Dockerfile`](../packages/mcp-server/Dockerfile) builds
-this mode with pnpm 11.17.0 and Node 22 and ships only the bundled server. Build
-it from the repository root:
-
-```bash
-docker build -f packages/mcp-server/Dockerfile -t omni-sql-mcp .
-```
-
-```bash
-docker run -i --rm omni-sql-mcp
-```
+- The client configuration no longer changes on every run: it is the app's
+  executable and `mcp`, with no runtime descriptor.
+- HTTP is started only from the panel; there is no `OMNI_SQL_MCP_HTTP_TOKEN`
+  launcher, and allowed origins for tunnels are not offered in the panel yet.
+- There is no standalone introspection mode (the Node `--standalone` and its
+  Dockerfile, used by registries such as Glama).
+- No desktop notification for approvals while the window is in the background,
+  and the approval dialog shows the SQL as plain text, not syntax-colored.
 
 ## Verifying the setup
 
-1. Open a connected SQL tab and confirm **MCP** is ready in the status bar.
+1. Open a connected SQL tab.
 2. From the client, list the nine tools and call `getActiveSql`.
 3. Call `proposeSqlEdit` with, for example,
    `{"sql": "SELECT id, name FROM customers ORDER BY name;", "rationale": "Make the columns and order explicit."}`.
-   The desktop shows a diff without changing the tab.
+   The desktop shows the current and proposed SQL without changing the tab.
 4. Apply or reject it and check the result returned to the client. If the tab
    changes while the dialog is open, the proposal is rejected as stale.

@@ -6,20 +6,23 @@
 
 - Check host, port, database, user, password and TLS settings with the
   database vendor's own client first.
-- Read the error in the UI and the logs (on Windows,
-  `%LOCALAPPDATA%\dev.omnisql\logs`). Diagnostics deliberately omit sensitive
-  driver details.
-- Generic JDBC needs a readable driver JAR, the exact driver class name, a
-  compatible JDBC URL and a running sidecar. `driver-missing`, credential,
-  network and SQL-state errors identify the usual causes.
+- Read the error in the app. The app logs to stderr (level from
+  `OMNI_SQL_LOG`, for example `OMNI_SQL_LOG=debug`); on Windows the window has
+  no console, so redirect it: `omni-sql.exe 2> omni-sql.log`. Diagnostics
+  deliberately omit passwords.
+- Generic JDBC needs Java 21+, a readable driver JAR, the exact driver class
+  name and a compatible JDBC URL. `driver-missing`, credential, network and
+  SQL-state errors identify the usual causes.
 - ODBC needs a 64-bit driver for the target database; the driver manager alone
-  is not enough.
+  is not enough. On Linux install `libodbc2` (or `unixodbc`).
 
-### Linux: the editor stays on "Loading..."
+### JDBC: Java or the bridge jar is not found
 
-The backend could not start. On v0.21.0 this happened when `libodbc.so.2` was
-missing; install `libodbc2` (`sudo apt install libodbc2`) or upgrade. Current
-packages depend on it, and a missing ODBC library only affects ODBC connections.
+The app looks for Java in the bundled `runtime/jre`, `OMNI_SQL_JAVA_HOME`,
+`JAVA_HOME`, the usual install folders and `PATH`, and needs Java 21 or newer.
+The jar is found through `OMNI_SQL_JDBC_JAR`, beside the executable, or in
+`services/jvm-sidecar/build/libs` of a checkout. Other databases do not use
+Java.
 
 ### Analytical import rejected a value
 
@@ -28,16 +31,19 @@ source SQL; see [type fidelity](LOCAL-ANALYSIS.md#type-fidelity).
 
 ### MCP client cannot connect
 
-Copy a fresh configuration from the **MCP** status bar item after each start:
-runtime paths change every run. See [MCP.md](MCP.md#verifying-the-setup).
+The client runs `omni-sql mcp`, which only works while the omni-sql window is
+open; start the app, then reconnect the client. The configuration (the
+executable path and `mcp`) does not change between runs; copy it from the
+**MCP** panel. See [MCP.md](MCP.md).
 
 ## Development
 
 ### Build prerequisites
 
-Confirm Node `>=22`, pnpm `11.17.0`, Rust stable, Tauri CLI 2 and JDK 21, plus
-the platform packages in [BUILDING.md](BUILDING.md#host-dependencies). Re-run
-`pnpm install --frozen-lockfile` after switching branches.
+Confirm the Rust toolchain from `rust-toolchain.toml` and the platform packages
+in [BUILDING.md](BUILDING.md#host-dependencies). A build that suddenly takes
+many minutes is usually DuckDB being rebuilt because the cargo flags or feature
+set changed; keep using the same command (for example `--workspace`).
 
 ### Gradle `PKIX path building failed`
 
@@ -51,25 +57,8 @@ $env:JAVA_OPTS='-Djavax.net.ssl.trustStoreType=Windows-ROOT'
 
 On other platforms, follow your organization's JDK trust-store procedure.
 
-### Sidecar missing or unavailable
-
-Without `services/jvm-sidecar/build/libs/omni-sql-sidecar.jar` the app still
-starts, but CTE column completion and JDBC are unavailable. Build it with the
-wrapper's `jar` task and restart Tauri. Do not start it with `gradlew run`
-while using Tauri; the Gradle daemon can hold the port.
-
-Health checks need the per-run token: `GET http://127.0.0.1:41921/health` with
-`Authorization: Bearer <token>`. Standalone startup requires
-`OMNI_SQL_AUTH_TOKEN`; Tauri supplies it automatically. Keep tokens out of logs.
-
 ### Ports
 
-The backend uses `127.0.0.1:41920`, the sidecar `41921` and optional MCP HTTP
-`41922`. Tauri refuses to reuse an occupied port: stop the old omni-sql process
-instead of attaching to an unknown service.
-
-### Missing release resources
-
-If a release build reports missing resources, run `pnpm prepare:resources` and
-`pnpm validate:resources` on the target host; another host's native runtime
-cannot be reused.
+The app opens no port of its own. Only the optional MCP HTTP listener uses one
+(`127.0.0.1:41922` by default, chosen in the MCP panel); if it is taken, pick
+another port there.

@@ -1,12 +1,10 @@
 # Test databases
 
-Docker fixtures with fictional data for adapter smoke tests and integration
-tests. This folder is a pnpm workspace package, so tests use the current
-`packages/adapters-*` sources without a rebuild.
+Docker fixtures with fictional data for the live tests of the native app.
 
-For the full, evidence-producing run use `pnpm test:integration` from the
-repository root (see [Testing](../../docs/TESTING.md)). The commands below are
-for investigating one path by hand.
+For the full, evidence-producing run use `bash scripts/integration-native.sh`
+from the repository root (see [Testing](../../docs/TESTING.md)). The commands
+below are for investigating one path by hand.
 
 ## Services
 
@@ -23,94 +21,56 @@ for investigating one path by hand.
 
 Using the Oracle image means accepting the Oracle license; it is the slowest to
 become healthy. H2 has no native adapter and is reached through generic JDBC:
-on start, the container copies its driver to `./drivers/h2.jar` for the
-host-side JVM sidecar.
+on start, the container copies its driver to `./drivers/h2.jar`, which the
+JDBC live test loads.
 
 Every relational database gets the same schema: `customers`, `products`,
 `orders` and `order_items` with PKs/FKs, the `order_summary` view, a
 `get_customer_total(customer_id)` function (not on H2) and indexes on
 `orders.customer_id` and `order_items.order_id`.
 
-## Smoke tests
+## Live tests
 
 ```bash
-pnpm install                 # once, at the repository root
 cd docker/test-dbs
-docker compose up -d
-docker compose ps            # wait until healthy
-pnpm exec tsx --test ./smoke-test.ts
+docker compose up -d --wait postgres mysql mariadb mssql oracle h2 mongo minio
+docker compose run --rm mssql-init
+docker compose run --rm h2-init
+docker compose run --rm minio-fixtures
+cd ../..
+(cd services/jvm-sidecar && ./gradlew jar)     # for the JDBC test
+OMNI_SQL_LIVE=1 cargo test --workspace --test live              # one driver: add its name, e.g. `postgres`
+OMNI_SQL_LIVE=1 cargo test --workspace --test live_edit
+OMNI_SQL_LIVE=1 cargo test --workspace --test live_analysis
 ```
 
-The smoke test drives the real PostgreSQL, MySQL, SQL Server and Oracle adapters
-through connection, introspection, schemas, tables, columns with PK/FK,
-functions, queries (joins, aggregates, CASE, correlated subquery), explain,
-indexes, view/function definitions and close. Run one database with
-`--test-name-pattern=PostgreSQL` (or `MySQL`, `'SQL Server'`, `'Oracle XE'`).
+The tests keep secrets in a temporary keyring file and use their own tables or
+read-only queries. `docker compose down -v` removes the containers and data;
+use it to recreate a database initialized with bad data. Ports 5432, 3306,
+3307, 1433, 1521, 9092, 27017 and 9000 must be free.
 
-`docker compose down -v` removes the containers and data; use it to recreate a
-database initialized with bad data. Ports 5432, 3306, 3307, 1433, 1521, 9092,
-27017 and 9000 must be free.
-
-## Integration tests
-
-From this folder, with the containers up:
-
-```bash
-pnpm test:integration          # backend JSON-RPC suite with all databases
-pnpm test:integration:mongo    # MongoDB only (native and SQL)
-pnpm test:integration:h2       # H2/JDBC only
-```
-
-Tests isolate SQLite and the keyring in a temporary folder. The MongoDB SQL path
-needs Rust and downloads DuckDB's community Mongo extension. Point at another
-MongoDB with `OMNI_SQL_TEST_MONGO_URI` (no credentials in the URI),
-`OMNI_SQL_TEST_MONGO_ADMIN_USER` and `OMNI_SQL_TEST_MONGO_ADMIN_PASSWORD`.
-
-H2 needs the JVM sidecar on port 41921 with the test token:
-
-```bash
-cd services/jvm-sidecar && ./gradlew jar
-OMNI_SQL_AUTH_TOKEN=integration-auth-token java -jar build/libs/omni-sql-sidecar.jar
-```
-
-Six cases are skipped by design for JDBC (`query.explain`, native CREATE TABLE,
-`metadata.listFunctions`, `metadata.listIndexes` and both `metadata.getDefinition`).
+ODBC: on Windows the live test uses the "SQL Server" ODBC driver that ships
+with Windows against the `mssql` fixture; elsewhere set
+`OMNI_SQL_ODBC_CONNECTION` to a connection string, or the test says it was
+skipped.
 
 ## S3
 
 MinIO fixtures write CSV, Parquet, Delta and Iceberg to bucket `omni-test` and
-CSV to `omni-extra`:
-
-```bash
-docker compose up --build -d minio minio-fixtures
-docker compose logs minio-fixtures   # wait for "S3 fixtures ready"
-
-# from apps/desktop/src-tauri
-OMNI_SQL_RUN_S3_INTEGRATION=1 \
-AWS_ACCESS_KEY_ID=omni_test AWS_SECRET_ACCESS_KEY=omni_test_secret \
-AWS_DEFAULT_REGION=us-east-1 \
-cargo test --lib data_engine::tests -- --nocapture
-```
-
-If pulling MinIO fails with 401, add `-f docker-compose.yml -f docker-compose.s3-moto.yml`
-to use the S3-compatible Moto server with the same buckets and credentials.
+CSV to `omni-extra` (`docker compose logs minio-fixtures` shows
+"S3 fixtures ready"). If pulling MinIO fails with 401, add
+`-f docker-compose.yml -f docker-compose.s3-moto.yml` to use the S3-compatible
+Moto server with the same buckets and credentials.
 
 In the app, create an **S3** connection with buckets `s3://omni-test` and
 `s3://omni-extra`, region `us-east-1`, endpoint `http://127.0.0.1:9000` and the
-credentials above. Test URIs: `s3://omni-test/csv/orders.csv`,
-`s3://omni-test/parquet/orders.parquet`, `s3://omni-test/delta/orders`,
-`s3://omni-test/iceberg/orders/metadata/current.metadata.json` and
-`s3://omni-extra/csv/customers.csv`.
+credentials above. Tables found: `orders.csv`, `orders.parquet`,
+`orders_delta` and `orders_iceberg` (two tables named `orders` get their format
+as a suffix) in `omni-test`, and `customers.csv` in `omni-extra`.
 
-## Seed connections into the app
+## Connections in the app
 
-With the backend running:
-
-```bash
-pnpm -w run seed:test-connections            # all dialects
-pnpm -w run seed:test-connections -- pg mysql
-```
-
-Override passwords with `OMNI_SQL_TEST_PG_PASSWORD`, `OMNI_SQL_TEST_MYSQL_PASSWORD`,
-`OMNI_SQL_TEST_MSSQL_PASSWORD` and `OMNI_SQL_TEST_ORACLE_PASSWORD`, and the
-backend URL with `OMNI_SQL_BACKEND_URL`.
+Create them in the connection dialog with the addresses and users above (for
+example PostgreSQL `127.0.0.1:5432/omni_test`). To keep them away from your own
+data, start the app with a temporary `OMNI_SQL_DB` and
+`OMNI_SQL_DEV_KEYRING_FILE` (see [Development](../../docs/DEVELOPMENT.md)).

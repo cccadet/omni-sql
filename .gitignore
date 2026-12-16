@@ -2,7 +2,6 @@ node_modules
 dist
 build
 .target
-.alpha-tauri
 .turbo
 .cache
 .parcel-cache
@@ -22,16 +21,9 @@ artifacts/
 .cursorrules
 node
 .cache/omni-sql-runtimes/
-apps/desktop/src-tauri/resources/backend/
-apps/desktop/src-tauri/resources/mcp-server/
-apps/desktop/src-tauri/resources/runtime/node/
-apps/desktop/src-tauri/resources/runtime/jre/
-apps/desktop/src-tauri/resources/sidecar/
-apps/desktop/src-tauri/resources/licenses/
 
-# Tauri / Rust
-apps/desktop/src-tauri/target
-apps/desktop/src-tauri/gen
+# Rust
+/target/
 **/*.rs.bk
 
 # JVM sidecar
@@ -49,7 +41,6 @@ Thumbs.db
 layout_transpilar.png
 layout2.png
 docs/images/tela_settings_formater.png
-apps/desktop/src-tauri/resultados.csv
 .windsurf/
 skills-lock.json
 .claude/

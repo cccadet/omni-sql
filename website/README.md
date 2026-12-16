@@ -45,8 +45,7 @@ on later visits to `/`. Direct `/pt/` links remain Portuguese. When storage is
 blocked, explicit language links and browser detection still work, but choices
 cannot persist. The demo screenshot and linked guides retain their source language.
 
-Run the language-routing checks with `node --test scripts/website-language.test.mjs`
-and lint with `pnpm exec eslint website/language.js scripts/website-language.test.mjs`.
+Run the language-routing checks with `node --test scripts/website-language.test.mjs`.
 
 ## Feature sections
 

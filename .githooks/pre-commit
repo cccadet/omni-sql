@@ -1,2 +1,3 @@
 #!/bin/sh
-pnpm precommit
+# Light: whitespace errors in what is staged. The full checks run on push.
+exec git diff --cached --check

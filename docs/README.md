@@ -17,7 +17,7 @@ also read fine here on GitHub.
 | [MCP integration](MCP.md) | Connecting AI clients, permissions and security model |
 | [Database support](DATABASE-SUPPORT.md) | Supported databases, generic JDBC and ODBC limits |
 | [Keyboard shortcuts](SHORTCUTS.md) | Editor, workspace and results grid |
-| [Troubleshooting](TROUBLESHOOTING.md) | Connection, sidecar, port and build problems |
+| [Troubleshooting](TROUBLESHOOTING.md) | Connection, JDBC, MCP and build problems |
 | [Tutorial: database + CSV](demo/README.md) | Reproducible local-analysis example |
 | [Tutorial: MongoDB com SQL](TUTORIAL-MONGODB-SQL.md) | MongoDB walkthrough (in Portuguese) |
 
@@ -26,14 +26,14 @@ also read fine here on GitHub.
 | Guide | What it covers |
 | --- | --- |
 | [Development](DEVELOPMENT.md) | Local setup, dev workflows and the docs site |
-| [Architecture](ARCHITECTURE.md) | Processes, components and the local analysis engine |
-| [Testing and release gates](TESTING.md) | Hooks, coverage, CI and integration evidence |
-| [Building and releasing](BUILDING.md) | Packaging resources, installers and the release workflow |
+| [Architecture](ARCHITECTURE.md) | Crates, components and the local analysis engine |
+| [Testing and CI](TESTING.md) | Hooks, CI, live database tests and evidence |
+| [Building and releasing](BUILDING.md) | Building the native app; release rules |
 | [Release notes](releases/) | One file per version; [template](releases/TEMPLATE.md) |
 
 Project conventions for contributors and coding agents live in
 [CLAUDE.md](../CLAUDE.md). Other READMEs cover the
-[JVM sidecar](../services/jvm-sidecar/README.md),
+[JDBC bridge](../services/jvm-sidecar/README.md),
 [test databases](../docker/test-dbs/README.md),
 [website](../website/README.md) and
 [WinGet manifests](../distribution/winget/README.md).

@@ -3,6 +3,7 @@ version: 2
 # Weekly grouped version updates. Security updates are raised separately by
 # Dependabot alerts and are not limited by these groups or schedules.
 updates:
+  # npm: only the documentation site (apps/docs) and the website.
   - package-ecosystem: npm
     directory: /
     schedule:
@@ -14,7 +15,7 @@ updates:
         update-types: [minor, patch]
 
   - package-ecosystem: cargo
-    directory: /apps/desktop/src-tauri
+    directory: /
     schedule:
       interval: weekly
       day: monday

@@ -261,7 +261,7 @@ services/jvm-sidecar        só JDBC, por stdio
   declarado (`count(*)`, expressões) vêm como texto, no MCP e na grade:
   limitação do driver, anterior a esta etapa.
 - Correção encontrada no teste da janela (vale também para a etapa 6): num
-  bucket com duas tabelas do mesmo nome (`delta/orders` e `iceberg/orders``),
+  bucket com duas tabelas do mesmo nome (`delta/orders` e `iceberg/orders`),
   toda consulta que carregava as duas falhava (`View with name "orders"
   already exists`), também no app antigo. Agora cada nome repetido ganha o
   formato (`orders_delta`, `orders_iceberg`); nomes únicos não mudam.
@@ -282,6 +282,42 @@ A linha "layout em dock" acima ainda não está feita: o app usa divisões fixas
    grade, diálogos), com capturas de tela.
 4. Testes manuais de acessibilidade e IME (NVDA), com o usuário.
 
+## Remoção do app antigo
+
+Saíram `apps/desktop` (Tauri + React), `packages/*` (backend Node, adaptadores,
+servidor MCP em Node, protocolo), as configurações de TypeScript/ESLint/Sonar,
+os scripts de cobertura, recursos e release, os testes de integração em
+TypeScript de `docker/test-dbs` e `docker/odbc-test`, e os workflows de
+release, preflight e winget. Ficam: `apps/docs` e `website` (o site de
+documentação é a única parte em Node; `package.json` e `pnpm-workspace.yaml`
+agora só servem a ele), `services/jvm-sidecar` (só JDBC), `spikes` e os
+manifestos antigos em `distribution/winget`.
+
+- **CI** (`.github/workflows/ci.yml`): clippy `-D warnings` e testes do
+  workspace no Windows; testes dos crates de núcleo no Linux; testes e jar do
+  Kotlin; no `main`, `scripts/integration-native.sh` sobe as fixtures, roda os
+  testes live (`OMNI_SQL_LIVE=1`) e grava evidência em `artifacts/integration`.
+- **Hooks:** pre-commit só `git diff --cached --check`; pre-push roda clippy e
+  `cargo test --workspace` em branches e mantém a exigência de notas para tags
+  `v*`.
+- Documentação reescrita para o app nativo: `CLAUDE.md`, `ARCHITECTURE.md`,
+  `BUILDING.md`, `DEVELOPMENT.md`, `MCP.md`, `TESTING.md`,
+  `TROUBLESHOOTING.md`, os READMEs de `docker/test-dbs` e da JVM.
+
+Desvios e pendências:
+
+- **Empacotamento e release do app nativo não estão no plano.** Instalador,
+  updater, winget e a JRE + jar embutidos eram feitos pelo Tauri e foram
+  removidos com ele; falta uma etapa para isso. Até lá não há release.
+- `pnpm-lock.yaml` ainda lista os pacotes removidos. Precisa de `pnpm install`
+  numa máquina com Node (esta não tem); até lá o `pages.yml` com
+  `--frozen-lockfile` falha. O site de docs não foi construído aqui.
+- O SonarCloud e o gate de cobertura (TypeScript) saíram; não há gate de
+  cobertura para Rust.
+- No CI, o ODBC live só roda no Linux com `OMNI_SQL_ODBC_CONNECTION`; senão o
+  teste informa que pulou. Os workflows novos ainda não rodaram no GitHub.
+- O README e as páginas de usuário (instalação, atalhos, editor) ainda
+  descrevem o app publicado (Tauri); serão revistas depois do layout.
 ## Ordem das etapas pendentes
 
 Decidida pelo usuário em 2026-12-16: o layout fica por último, e o teste de
@@ -317,7 +353,8 @@ IME/NVDA vem depois dele.
    Kotlin (12) num contêiner `eclipse-temurin:21-jdk`; teste ao vivo `jdbc` em
    `omni-drivers/tests/live.rs` contra o H2 do fixture, com o Temurin 21.
 8. **Feito (2026-12-16):** MCP com `rmcp` 3.15 dentro do app (ver "MCP").
-9. Remoção de Node, Tauri e React.
+9. **Feito (2026-12-16):** remoção de Node, Tauri e React (ver "Remoção do
+   app antigo").
 10. Layout, itens 0 a 3 acima (o item 0 continua sendo um ponto de parada).
 11. Testes manuais de IME e NVDA (item 4 acima). Continua sendo o critério
     eliminatório do spike 5: se o GPUI falhar só em acessibilidade/IME, a

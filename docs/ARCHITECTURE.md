@@ -1,66 +1,55 @@
 # Architecture
 
-omni-sql is a local desktop application. Several processes cooperate over
-loopback; the browser Vite mode exists only for frontend development.
+omni-sql is a native desktop application in Rust: one process with a GPUI
+interface (`gpui-kit`) and a Tokio core. A JVM starts only for JDBC
+connections. The design decisions, the per-feature details and the history of
+the migration from the previous Tauri/React/Node app are in
+[NATIVE_ARCHITECTURE.md](NATIVE_ARCHITECTURE.md) and
+[RUST_MIGRATION.md](RUST_MIGRATION.md) (Portuguese).
 
 ```mermaid
 flowchart LR
-  Shell[Rust Tauri shell] --> UI[React 19 + Fluent UI v9 + Monaco]
-  Shell --> API[Node backend\n127.0.0.1:41920]
-  UI -->|HTTP JSON-RPC| API
-  UI -->|Tauri analysis commands| DuckDB[(Rust / DuckDB\nlocal.duckdb)]
-  API -->|bounded authenticated NDJSON stream| DuckDB
-  DuckDB -->|registered remote scans| S3[(S3 objects)]
-  Client[MCP client] -->|STDIO or authenticated HTTP :41922/mcp| MCP[Local MCP server]
-  MCP -->|authenticated internal bridge| API
-  API -->|SQL edits and execution require approval| UI
-  API --> Cache[(SQLite metadata cache)]
-  API --> Keyring[OS keyring]
-  API --> Native[Native adapters\npg / mysql2 / mssql / oracledb / ODBC]
-  API --> Mongo[Native MongoDB driver]
-  API -->|JDBC, CTE scope| JVM[Kotlin JVM sidecar\n127.0.0.1:41921]
-  Native --> DB[(Databases)]
-  Mongo --> DB
+  UI[GPUI window\napps/omni-sql] -->|futures and events| Engine[omni-engine\nTokio runtime]
+  Engine --> Drivers[omni-drivers\nPostgres, MySQL/MariaDB, SQL Server,\nOracle, SQLite, ODBC, MongoDB]
+  Engine -->|stdio JSON lines, on demand| JVM[JVM\nservices/jvm-sidecar\nJDBC only]
+  Engine --> Analysis[omni-analysis\nDuckDB local.duckdb, S3, DuckLake]
+  Engine --> Store[(omni-store\nomni-sql.db + OS keyring)]
+  Engine --> SQL[omni-sql\nlexer, completion, polyglot-sql]
+  Client[MCP client] -->|stdio: omni-sql mcp| Pipe[local pipe / socket\nper-run token]
+  Client -->|optional HTTP 127.0.0.1:41922/mcp\nBearer token| MCP
+  Pipe --> MCP[omni-mcp\nrmcp server]
+  MCP --> Engine
+  MCP -->|approval, active tab, proposed edits| UI
+  Drivers --> DB[(Databases)]
   JVM --> DB
+  Analysis --> S3[(S3 objects)]
 ```
 
 ## Components
 
-- **Tauri shell (Rust):** spawns and health-checks the Node backend and the
-  optional JVM sidecar with per-run auth tokens, owns the window, and exposes
-  restricted file-picker and local-analysis commands.
-- **Frontend:** React 19, Fluent UI v9 and Monaco. Talks to the backend through
-  the JSON-RPC contract in `packages/backend/src/protocol.ts`.
-- **Node backend:** owns connections, adapters (behind the `adapters-core`
-  registry and caching wrapper), metadata sync, autocomplete orchestration,
-  MongoDB SQL translation and the MCP bridge.
-- **Metadata cache:** SQLite via `node:sqlite`. Passwords use the OS keyring;
-  a file fallback exists only for development and must be enabled explicitly.
-- **Native adapters:** PostgreSQL (`pg`), MySQL/MariaDB (`mysql2/promise`),
-  SQL Server (`mssql`/Tedious), Oracle (`oracledb` thin mode), SQLite
-  (built-in `node:sqlite`) and experimental ODBC (`odbc`). MongoDB uses the native `mongodb` driver; see [MONGODB.md](MONGODB.md).
-- **JVM sidecar:** Kotlin + Apache Calcite. Resolves CTE output columns for
-  tier-2 autocomplete and loads user-supplied JDBC drivers. See its
-  [README](../services/jvm-sidecar/README.md).
-- **MCP server:** STDIO by default, optional authenticated, stateless Streamable
-  HTTP on `41922`; MCP SDK v2, protocol 2026-07-28 plus 2025-era clients, with
-  bundled skills. It forwards to the backend's separate `/mcp` bridge. See [MCP.md](MCP.md).
-- **Analytical engine:** Rust + embedded DuckDB in `apps/desktop/src-tauri/src/data_engine.rs`.
+| Crate | Role |
+| --- | --- |
+| `crates/omni-core` | Domain types, connection configuration, the `Driver`/`Connection` traits and `ResultSet` (Arrow batches kept in the core; the grid reads only visible cells). |
+| `crates/omni-drivers` | One driver per database: `tokio-postgres`, `mysql_async`, `mssql-rs`, Oracle's `oracledb` (thin), `rusqlite`, `odbc-api`, the official `mongodb` driver (with SQL translation), and JDBC through the JVM. |
+| `crates/omni-sql` | Dialects, lexer, contextual completion, and `polyglot-sql` for CTE scope, diagnostics, editability, risk analysis and formatting. |
+| `crates/omni-store` | `omni-sql.db` (SQLite): connections, tabs, history, settings, metadata cache; secrets in the OS keyring; import of the previous app's data. |
+| `crates/omni-analysis` | Embedded DuckDB (`local.duckdb`): imports, exports, S3, Delta, Iceberg and DuckLake, linked sources. |
+| `crates/omni-engine` | The facade the UI uses: Tokio runtime, open sessions, execution and cancellation, metadata sync, grid edits, analysis. |
+| `crates/omni-mcp` | The MCP server (`rmcp`): tools, skills, local endpoint and Streamable HTTP. See [MCP.md](MCP.md). |
+| `apps/omni-sql` | The window (`omni-sql` binary): explorer, query tabs, results grid, dialogs, MCP panel; `omni-sql mcp` is the stdio bridge for MCP clients. |
+| `services/jvm-sidecar` | Kotlin, JDBC only, over stdin/stdout; started on first use. See its [README](../services/jvm-sidecar/README.md). |
 
 ## Autocomplete
 
-Completion is two-tier. Tier 1 is the lexer and contextual engine driven by
-`dialect-descriptors` plus cached metadata. For CTEs, the backend asks the
-sidecar (`/scope/resolve`, 250 ms timeout) for output column names. A missing,
-slow or failing sidecar falls back to tier 1; completion requests never fail
-because of it.
+Completion runs in process on each keystroke: the lexer and contextual engine
+use the dialect and the cached catalog; CTE output columns come from
+`polyglot-sql`. There is no second tier and no timeout between processes.
 
 ## Local analysis engine
 
-Rust owns local datasets, analytical queries, file import/export and S3 scans;
-Node stays the owner of relational connections and streams source rows to Rust
-as bounded, typed NDJSON. The engine serializes work behind a mutex with one
-active operation plus interruption/status APIs.
+DuckDB owns local datasets, analytical queries, file import/export and S3
+scans. Query results are Arrow, so a result becomes a DuckDB table without a
+text round trip.
 
 Design rules:
 
@@ -75,8 +64,8 @@ Design rules:
 - Engine-generated SQL always escapes identifiers; the editor may omit quotes.
 
 Lifetimes: durable datasets and their registry live in `local.duckdb` in the
-Tauri app data directory (private permissions on Unix). Federated datasets,
-result pages and staging files are temporary.
+app data folder (private permissions on Unix). Federated datasets, result pages
+and staging files are temporary.
 
 Security: the local connection uses restricted configuration. S3 uses separate
 reader connections that install and load extensions and register sources, then
@@ -85,17 +74,13 @@ before running editor SQL. S3 editor SQL must use registered sources; direct
 file-reader functions and URI literals are rejected. S3 credentials never enter
 provenance or logs.
 
-Resources: 512 MB DuckDB memory limit, two threads, a 10,000-row / 16 MiB
-preview ceiling, a 4 GiB per-dataset budget and a 32 MiB reservoir sample
-budget. These are not a process-wide memory or disk guarantee.
+Resources: 512 MB DuckDB memory limit, two threads, a 4 GiB per-dataset budget
+and a 32 MiB reservoir sample budget. These are not a process-wide memory or
+disk guarantee.
 
 Known gaps, tracked as validation work rather than confirmed defects:
 
 - Real-source type-fidelity matrix for MariaDB and a modern ODBC driver.
 - Offline extension installation failures and broader S3 credential cases.
 - Forced-crash cleanup and cancellation of remote S3 scans.
-- Combined Node/Rust memory, peak temporary disk and low-disk behavior.
-
-Typed NDJSON stays until a benchmark shows Arrow IPC is faster end to end
-including driver conversion; moving relational adapters to Rust requires
-measured benefit and behavioral parity.
+- Peak temporary disk and low-disk behavior.

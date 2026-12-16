@@ -2,7 +2,7 @@
 resolver = "3"
 members = ["crates/*", "apps/omni-sql"]
 default-members = ["apps/omni-sql"]
-exclude = ["spikes", "apps/desktop"]
+exclude = ["spikes"]
 
 [workspace.package]
 version = "0.29.0"

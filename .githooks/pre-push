@@ -1,7 +1,6 @@
 #!/bin/sh
 # Release tags only check their notes (CI already ran the full gate for the
-# commit), pushes to main run verify:push, and any other branch gets the light
-# check. Bypass in an emergency: git push --no-verify
+# commit); branches run clippy and the tests. Bypass in an emergency: git push --no-verify
 set -eu
 full=0
 branch=0
@@ -23,8 +22,9 @@ while read -r local_ref local_sha remote_ref remote_sha; do
   esac
 done
 [ "$branch" -eq 0 ] && exit 0
-if [ "$full" -eq 1 ]; then
-  pnpm verify:push
-else
-  pnpm typecheck && pnpm lint && pnpm test:fast
-fi
+# The same gate for main and other branches: clippy and the workspace tests
+# (the database integration runs in CI on main).
+: "$full"
+export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace

@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Live tests of the native app against the docker/test-dbs fixtures, with
+# evidence (versions, commit, logs, results) in artifacts/integration.
+# Fixed fixture ports (see docker/test-dbs/README.md): stop other copies first.
+set -euo pipefail
+
+artifact_dir="${OMNI_SQL_INTEGRATION_ARTIFACT_DIR:-$PWD/artifacts/integration}"
+mkdir -p "$artifact_dir"
+compose=(docker compose -p "omni-sql-native-$$" -f docker/test-dbs/docker-compose.yml)
+
+cleanup() {
+  "${compose[@]}" logs --no-color > "$artifact_dir/database.log" 2>&1 || true
+  "${compose[@]}" down -v > /dev/null 2>&1 || true
+}
+trap cleanup EXIT
+
+{
+  echo "commit: $(git rev-parse HEAD)"
+  echo "working tree:"; git status --short
+  rustc --version; cargo --version
+  java -version 2>&1
+  docker --version; docker compose version
+} > "$artifact_dir/run.txt"
+
+"${compose[@]}" up -d --build --wait postgres mysql mariadb mssql oracle h2 mongo minio
+"${compose[@]}" run --rm mssql-init
+"${compose[@]}" run --rm h2-init
+"${compose[@]}" run --rm minio-fixtures
+for container in $("${compose[@]}" ps -q); do
+  docker inspect --format '{{.Name}} image={{.Config.Image}} image_id={{.Image}}' "$container" >> "$artifact_dir/run.txt"
+done
+
+# JDBC runs through the jar built from services/jvm-sidecar.
+(cd services/jvm-sidecar && ./gradlew --no-daemon jar)
+
+# ODBC needs a driver: on Linux the live test runs only when
+# OMNI_SQL_ODBC_CONNECTION is set, and says so when it is skipped.
+OMNI_SQL_LIVE=1 cargo test -p omni-drivers -p omni-engine -p omni-mcp --tests -- --nocapture 2>&1 \
+  | tee "$artifact_dir/cargo-test.log"
+grep -E "^test result|skipp" "$artifact_dir/cargo-test.log" > "$artifact_dir/summary.txt" || true

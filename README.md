@@ -6,7 +6,6 @@
 <p align="center"><strong>Runs locally · No account required · No separate runtime or database client to install</strong></p>
 <p align="center">
   <a href="https://github.com/cccadet/omni-sql/actions/workflows/ci.yml"><img src="https://github.com/cccadet/omni-sql/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status" /></a>
-  <a href="https://sonarcloud.io/summary/new_code?id=cccadet_omni-sql"><img src="https://sonarcloud.io/api/project_badges/measure?project=cccadet_omni-sql&metric=alert_status" alt="Quality gate status" /></a>
   <a href="https://github.com/cccadet/omni-sql/releases/latest"><img src="https://img.shields.io/github/v/release/cccadet/omni-sql" alt="Latest release" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT license" /></a>
   <a href="https://glama.ai/mcp/servers/cccadet/omni-sql"><img src="https://glama.ai/mcp/servers/cccadet/omni-sql/badges/score.svg" alt="cccadet/omni-sql MCP server on Glama" /></a>
@@ -90,6 +89,10 @@ limitations: [Database support](docs/DATABASE-SUPPORT.md).
 
 Download your package from the **[latest release](https://github.com/cccadet/omni-sql/releases/latest)**.
 
+The published releases are the previous app (Tauri, React and Node). This branch
+holds its native rewrite in Rust, which has no installer yet; to try it, build it
+from source ([Building](docs/BUILDING.md)).
+
 | Platform | Package |
 | --- | --- |
 | Windows 10/11 x64 | `.exe` installer or `x64-portable.zip` |
@@ -144,7 +147,7 @@ installation, getting started, the SQL editor, connections, local analysis,
 MongoDB, MCP, shortcuts, troubleshooting and contributor guides. The same pages
 are in [docs/](docs/README.md).
 
-Built with Tauri, React, Fluent UI, Monaco Editor, TypeScript, Rust, and Kotlin.
+Built with Rust and GPUI (gpui-kit), DuckDB, and Kotlin for JDBC.
 The interface is available in English, Portuguese and Simplified Chinese.
 
 ## Contributing
