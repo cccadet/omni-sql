@@ -342,6 +342,11 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    pub fn clear_history(&self) -> Result<()> {
+        self.db.lock().execute("DELETE FROM history", [])?;
+        Ok(())
+    }
+
     // ───────── settings
 
     pub fn setting<T: DeserializeOwned>(&self, key: &str) -> Option<T> {

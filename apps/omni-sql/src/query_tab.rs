@@ -33,6 +33,8 @@ pub enum QueryTabEvent {
     Open { title: String, text: String },
     /// A dataset was added to local analysis: reload the DuckDB and S3 tables.
     DatasetsChanged,
+    /// Show the query history.
+    OpenHistory,
 }
 
 /// Where a result goes in local analysis.
@@ -61,6 +63,8 @@ pub struct QueryTab {
     editable: Option<Result<EditableResult, String>>,
     /// MongoDB tab: run read-only SQL over the collections in DuckDB.
     mongo_sql: bool,
+    /// Last values typed for `:name` variables.
+    var_values: std::collections::HashMap<String, String>,
     _table_sub: Option<Subscription>,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
@@ -108,6 +112,7 @@ impl QueryTab {
             table: None,
             editable: None,
             mongo_sql: false,
+            var_values: Default::default(),
             _table_sub: None,
             focus: cx.focus_handle(),
             _subs: vec![sub],
@@ -258,15 +263,92 @@ impl QueryTab {
         .detach();
     }
 
+    fn open_commands(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let editor = self.editor.downgrade();
+        let insert: crate::commands::InsertSql = Rc::new(move |sql, window, cx| {
+            editor
+                .update(cx, |e, cx| {
+                    e.insert(sql.to_string(), window, cx);
+                    e.focus(window, cx);
+                })
+                .ok();
+        });
+        crate::commands::CommandLibrary::open(self.dialect(), insert, window, cx);
+    }
+
     fn confirm_and_run(&mut self, sql: String, window: &mut Window, cx: &mut Context<Self>) {
         // A confirmation is already waiting: shortcuts must not stack another.
         if sql.trim().is_empty() || window.has_active_dialog(cx) {
             return;
         }
-        let Some(conn) = self.connection() else {
+        if self.connection().is_none() {
             window.push_notification("Choose a connection for this tab first.", cx);
             return;
-        };
+        }
+        let names = if self.mongo_sql { vec![] } else { omni_sql::variables(&sql, self.dialect()) };
+        if names.is_empty() {
+            self.confirm_risk(sql, window, cx);
+        } else {
+            self.ask_variables(sql, names, window, cx);
+        }
+    }
+
+    /// Asks a value for each `:name`, then runs the SQL with the values in
+    /// place (as quoted text literals). Values are kept for the next run.
+    fn ask_variables(&mut self, sql: String, names: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let inputs: Vec<(String, Entity<InputState>)> = names
+            .into_iter()
+            .map(|name| {
+                let value = self.var_values.get(&name).cloned().unwrap_or_default();
+                let input = cx.new(|cx| InputState::new(window, cx).placeholder(format!("Value for :{name}")).default_value(value));
+                (name, input)
+            })
+            .collect();
+        if let Some((_, first)) = inputs.first() {
+            first.update(cx, |s, cx| s.focus(window, cx));
+        }
+        let this = cx.entity().downgrade();
+        let dialect = self.dialect();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let (this, inputs, sql) = (this.clone(), inputs.clone(), sql.clone());
+            let fields = inputs.iter().map(|(name, input)| {
+                v_flex().gap_1().child(div().text_sm().child(format!(":{name}"))).child(Input::new(input))
+            });
+            dialog
+                .title("Run")
+                .w(px(420.))
+                .child(
+                    v_flex()
+                        .gap_3()
+                        .children(fields)
+                        .child(div().text_xs().child("Each value is sent as a quoted text literal; the database converts it to the column type.")),
+                )
+                .footer(
+                    h_flex()
+                        .gap_2()
+                        .justify_end()
+                        .child(Button::new("vars-cancel").outline().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
+                        .child(Button::new("vars-run").primary().label("Run").on_click(move |_, window, cx| {
+                            let values: std::collections::HashMap<String, String> =
+                                inputs.iter().map(|(n, i)| (n.clone(), i.read(cx).value().to_string())).collect();
+                            if values.values().any(|v| v.trim().is_empty()) {
+                                window.push_notification("Fill in every variable.", cx);
+                                return;
+                            }
+                            window.close_dialog(cx);
+                            let sql = omni_sql::substitute_variables(&sql, dialect, &values);
+                            this.update(cx, |tab, cx| {
+                                tab.var_values.extend(values);
+                                tab.confirm_risk(sql, window, cx);
+                            })
+                            .ok();
+                        })),
+                )
+        });
+    }
+
+    fn confirm_risk(&mut self, sql: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(conn) = self.connection() else { return };
         let risk = omni_sql::analyze_risk(&sql, self.dialect());
         if risk.level() == RiskLevel::None {
             self.start(conn, sql, window, cx);
@@ -645,7 +727,32 @@ impl QueryTab {
                         })),
                 )
             })
+            .child({
+                let view = cx.entity().downgrade();
+                Button::new("more")
+                    .ghost()
+                    .small()
+                    .label("More")
+                    .icon(IconName::ChevronDown)
+                    .dropdown_menu(move |menu, _, _| {
+                        let item = |label: &'static str, f: fn(&mut QueryTab, &mut Window, &mut Context<QueryTab>)| {
+                            let view = view.clone();
+                            PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                                view.update(cx, |this, cx| f(this, window, cx)).ok();
+                            })
+                        };
+                        menu.item(item("Command library…", Self::open_commands))
+                    })
+            })
             .child(div().flex_1())
+            .child(
+                Button::new("history")
+                    .ghost()
+                    .small()
+                    .icon(IconName::Inbox)
+                    .label("History")
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(QueryTabEvent::OpenHistory))),
+            )
             .child(
                 Button::new("connection")
                     .outline()

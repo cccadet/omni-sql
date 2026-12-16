@@ -12,6 +12,7 @@ pub mod mongo_sql;
 pub mod risk;
 mod scope;
 pub mod split;
+pub mod variables;
 
 pub use complete::{complete, Catalog, Completion, CompletionItem, ItemKind};
 pub use dialect::SqlDialect;
@@ -22,3 +23,4 @@ pub use mongo_complete::initial_mongo_query;
 pub use mongo_sql::{mongo_command_sql, mongo_sql_to_native};
 pub use risk::{analyze_risk, check_read_only, RiskAnalysis, RiskKind, RiskLevel};
 pub use split::{split, statement_at, Statement};
+pub use variables::{substitute_variables, variables};

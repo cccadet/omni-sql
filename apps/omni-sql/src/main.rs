@@ -5,9 +5,11 @@
 
 extern crate gpui_kit as gpui;
 
+mod commands;
 mod completion;
 mod connection_dialog;
 mod explorer;
+mod history;
 mod mcp;
 mod query_tab;
 mod results;

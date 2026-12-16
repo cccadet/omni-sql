@@ -169,9 +169,27 @@ impl Workspace {
                 cx.notify();
             }
             QueryTabEvent::DatasetsChanged => this.explorer.update(cx, |e, cx| e.refresh_analysis(window, cx)),
+            QueryTabEvent::OpenHistory => this.open_history(window, cx),
         });
         self._subs.push(sub);
         self.tabs.push(tab);
+    }
+
+    fn open_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let workspace = cx.entity().downgrade();
+        let engine = self.engine.clone();
+        let open: crate::history::OpenInTab = std::rc::Rc::new(move |sql, conn, window, cx| {
+            workspace
+                .update(cx, |this, cx| {
+                    let conn = conn.filter(|c| this.engine.connection(c).is_some());
+                    let title = this.next_title(cx);
+                    this.add_tab(title, conn, sql, window, cx);
+                    this.focus_active(window, cx);
+                    cx.notify();
+                })
+                .ok();
+        });
+        crate::history::HistoryPanel::open(engine, open, window, cx);
     }
 
     fn next_title(&self, cx: &App) -> String {

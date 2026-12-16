@@ -25,6 +25,7 @@ parking_lot.workspace = true
 tracing.workspace = true
 uuid.workspace = true
 arrow.workspace = true
+chrono.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
