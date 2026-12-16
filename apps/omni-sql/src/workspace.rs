@@ -87,6 +87,7 @@ impl Workspace {
                 this.add_tab(title.clone(), conn, text.clone(), window, cx);
                 cx.notify();
             }
+            QueryTabEvent::DatasetsChanged => this.explorer.update(cx, |e, cx| e.refresh_analysis(window, cx)),
         });
         self._subs.push(sub);
         self.tabs.push(tab);

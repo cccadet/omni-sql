@@ -16,6 +16,7 @@ omni-drivers = { path = "crates/omni-drivers" }
 omni-sql = { path = "crates/omni-sql" }
 omni-store = { path = "crates/omni-store" }
 omni-engine = { path = "crates/omni-engine" }
+omni-analysis = { path = "crates/omni-analysis" }
 
 anyhow = "1"
 async-trait = "0.1"

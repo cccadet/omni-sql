@@ -1,4 +1,11 @@
-use duckdb::{appender_params_from_iter, types::Value, Connection, InterruptHandle};
+//! Local analysis: DuckDB datasets imported from query results, source
+//! connections, files and S3; queries over S3 catalogs with linked source
+//! tables; DuckLake; and MongoDB's read-only SQL mode. Moved from the previous
+//! app's Tauri shell. Source rows arrive as Arrow batches through [`Sources`],
+//! which the app implements over its open connections.
+
+use arrow::{datatypes::SchemaRef, record_batch::RecordBatch};
+use duckdb::{types::Value, Connection, InterruptHandle};
 
 mod linked;
 mod s3_info;
@@ -9,14 +16,34 @@ use serde_json::Value as JsonValue;
 use std::{
     collections::{HashMap, HashSet},
     fs::File,
-    io::{BufRead, BufReader, Read, Seek},
+    io::{Read, Seek},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU32, Ordering},
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
     },
     time::{SystemTime, UNIX_EPOCH},
 };
+
+/// One source query's rows. Dropping it stops the source query.
+pub struct SourceStream {
+    pub schema: SchemaRef,
+    pub batches: Box<dyn Iterator<Item = Result<RecordBatch, String>> + Send>,
+}
+
+/// What the engine needs from the app's database connections. Calls block;
+/// the engine already runs on a thread of its own.
+pub trait Sources: Send + Sync {
+    /// Runs `sql` on a saved connection and yields its rows as they arrive.
+    fn stream(&self, connection_id: &str, sql: &str) -> Result<SourceStream, String>;
+    /// Stops what a stream of this connection is running (Cancel).
+    fn cancel(&self, connection_id: &str);
+    /// MongoDB SQL mode: the filtered documents a query reads, when its shape
+    /// lets the filter run in MongoDB; `None` otherwise.
+    fn mongo_source(&self, connection_id: &str, sql: &str, explain: bool) -> Result<Option<MongoSqlSource>, String>;
+    /// MongoDB SQL mode otherwise: what DuckDB's mongo extension connects with.
+    fn mongo_credentials(&self, connection_id: &str) -> Result<MongoCredentials, String>;
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -29,21 +56,24 @@ pub struct MongoQueryRequest {
     pub explain: bool,
 }
 
-#[derive(Deserialize)]
-struct MongoCredentials {
-    endpoint: String,
-    user: String,
-    password: Option<String>,
+#[derive(Debug, Clone, Deserialize)]
+pub struct MongoCredentials {
+    pub endpoint: String,
+    pub user: String,
+    pub password: Option<String>,
 }
 
-#[derive(Deserialize)]
+/// Documents of the collection a MongoDB SQL query reads, filtered in
+/// MongoDB; DuckDB runs `sql` over them as `__omni_mongo_source`.
+#[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct MongoSqlSource {
-    sql: String,
-    documents: Vec<JsonValue>,
-    structure: JsonValue,
-    row_count: usize,
-    native_plan: Option<String>,
+pub struct MongoSqlSource {
+    pub sql: String,
+    pub documents: Vec<JsonValue>,
+    /// DuckDB `read_json` columns structure.
+    pub structure: JsonValue,
+    pub row_count: usize,
+    pub native_plan: Option<String>,
 }
 
 /// DuckDB memory budget per connection; larger sorts, joins and windows spill to disk.
@@ -54,7 +84,6 @@ const DEFAULT_MEMORY_LIMIT: &str = "512MB";
 const DEFAULT_THREADS: u8 = 2;
 const MAX_SNAPSHOT_ROWS: usize = 10_000;
 const MAX_SNAPSHOT_BYTES: usize = 32 * 1024 * 1024;
-const MAX_CELL_BYTES: usize = 4 * 1024 * 1024;
 const MAX_PREVIEW_ROWS: usize = 10_000;
 const MAX_PREVIEW_BYTES: usize = 16 * 1024 * 1024;
 const MAX_DATASETS: usize = 16;
@@ -65,26 +94,17 @@ const MAX_DATASET_BYTES: usize = 4 * 1024 * 1024 * 1024;
 /// the spill directory, so a few million wide rows exceed a 4GB cap well before the dataset budget.
 const MAX_TEMP_DIRECTORY_SIZE: &str = "32GB";
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ImportColumn {
-    pub name: String,
-    pub data_type: String,
-    pub nullable: bool,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+/// A result already in memory (the grid's), imported as it is.
 pub struct ImportResultRequest {
     pub operation_id: String,
     pub workspace_id: String,
     pub name: String,
-    pub columns: Vec<ImportColumn>,
-    pub rows: Vec<Vec<JsonValue>>,
+    pub schema: SchemaRef,
+    pub batches: Vec<RecordBatch>,
+    /// The result was cut short: the dataset is marked truncated.
     pub rows_more_available: bool,
     pub source_connection_id: Option<String>,
     pub source_sql: Option<String>,
-    #[serde(default)]
     pub selection: ImportSelection,
 }
 
@@ -199,8 +219,6 @@ pub struct SourceImportRequest {
     pub connection_id: String,
     pub sql: String,
     pub selection: ImportSelection,
-    #[serde(default = "default_batch_size")]
-    pub batch_size: usize,
 }
 
 #[derive(Debug, Deserialize)]
@@ -212,17 +230,6 @@ pub struct SourceLinkRequest {
     pub sql: String,
     /// Source dialect, for identifier quoting in the SQL sent to it.
     pub dialect: String,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-enum StreamMessage {
-    Batch {
-        columns: Vec<ImportColumn>,
-        rows: Vec<Vec<JsonValue>>,
-    },
-    Complete,
-    Error { error: String },
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -378,7 +385,7 @@ fn ducklake_relation(schema: Option<&str>, table: Option<&str>) -> Result<String
     Ok(format!("{}.{}", quote_identifier(schema), quote_identifier(table)))
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum DuckLakeCatalog {
     Postgres {
@@ -468,11 +475,10 @@ fn open_s3_reader(uri: &str, format: S3Format, region: &str, endpoint: Option<&s
     if region.len() > 128 || !region.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
         return Err("invalid S3 region".to_string());
     }
-    if let Some(endpoint) = endpoint {
-        if endpoint.len() > 255 || endpoint.chars().any(|c| c.is_control() || c == '\'' || c == ';') {
+    if let Some(endpoint) = endpoint
+        && (endpoint.len() > 255 || endpoint.chars().any(|c| c.is_control() || c == '\'' || c == ';')) {
             return Err("invalid S3 endpoint".to_string());
         }
-    }
     let remote = Connection::open_in_memory()
         .map_err(|error| format!("failed to open S3 reader: {error}"))?;
     remote.execute_batch(&format!("SET memory_limit = '{DEFAULT_MEMORY_LIMIT}'; SET threads = {DEFAULT_THREADS};"))
@@ -575,14 +581,13 @@ fn compact_s3_listing(files: Vec<String>, max_entries: usize) -> S3Listing {
             if !rest.contains('/') && rest.to_ascii_lowercase().ends_with(".json") {
                 delta.entry(root.to_string()).and_modify(|kept| if file < kept { *kept = file.clone() }).or_insert_with(|| file.clone());
             }
-        } else if let Some((root, rest)) = file.rsplit_once("/metadata/") {
-            if !rest.contains('/') && rest.to_ascii_lowercase().ends_with(".metadata.json") {
+        } else if let Some((root, rest)) = file.rsplit_once("/metadata/")
+            && !rest.contains('/') && rest.to_ascii_lowercase().ends_with(".metadata.json") {
                 let current = |uri: &str| uri.contains("current.metadata.json");
                 iceberg.entry(root.to_string())
                     .and_modify(|kept| if current(file) || (!current(kept) && file > kept) { *kept = file.clone() })
                     .or_insert_with(|| file.clone());
             }
-        }
     }
     let roots: BTreeSet<&str> = delta.keys().chain(iceberg.keys()).map(String::as_str).collect();
     // Checks each ancestor directory, so cost grows with path depth rather than table count.
@@ -665,8 +670,6 @@ struct TempDirectory(PathBuf);
 struct SourceCancellation {
     operation_id: String,
     connection_id: String,
-    backend_token: String,
-    backend_port: u16,
 }
 
 struct SourceCancellationGuard<'a> {
@@ -691,11 +694,10 @@ impl Drop for RemoteInterruptGuard<'_> {
 
 impl Drop for TempDirectory {
     fn drop(&mut self) {
-        if let Err(error) = std::fs::remove_dir_all(&self.0) {
-            if error.kind() != std::io::ErrorKind::NotFound {
-                log::warn!("failed to clean analytical temporary directory: {error}");
+        if let Err(error) = std::fs::remove_dir_all(&self.0)
+            && error.kind() != std::io::ErrorKind::NotFound {
+                tracing::warn!("failed to clean analytical temporary directory: {error}");
             }
-        }
     }
 }
 
@@ -711,6 +713,7 @@ pub struct DataEngine {
     current_operation: Mutex<Option<String>>,
     operation_status: Mutex<Option<OperationStatus>>,
     source_cancellation: Mutex<Option<SourceCancellation>>,
+    sources: OnceLock<Arc<dyn Sources>>,
     cancel_requested: AtomicBool,
     linked_cache: linked::LinkedCache,
     // Declared last so the DuckDB connection is dropped before spill cleanup.
@@ -818,6 +821,7 @@ impl DataEngine {
             current_operation: Mutex::new(None),
             operation_status: Mutex::new(None),
             source_cancellation: Mutex::new(None),
+            sources: OnceLock::new(),
             cancel_requested: AtomicBool::new(false),
             linked_cache: Mutex::new(HashMap::new()),
             _temp_directory: temp_directory,
@@ -832,118 +836,61 @@ impl DataEngine {
             .map_err(|error| format!("DuckDB smoke query failed: {error}"))
     }
 
-    pub fn import_result(&self, request: ImportResultRequest) -> Result<DatasetRef, String> {
-        let operation_id = request.operation_id.clone();
-        self.run_operation(operation_id, || self.import_result_inner(request))
+    /// The app's connections, where source rows come from. Set once at startup.
+    pub fn set_sources(&self, sources: Arc<dyn Sources>) {
+        let _ = self.sources.set(sources);
     }
 
-    fn import_result_inner(&self, request: ImportResultRequest) -> Result<DatasetRef, String> {
-        validate_import(&request)?;
-        let selected_rows = select_rows(&request.rows, &request.selection)?;
-        let approximate_bytes = serde_json::to_vec(&selected_rows)
-            .map_err(|error| format!("failed to measure snapshot: {error}"))?
-            .len();
-        if approximate_bytes > MAX_SNAPSHOT_BYTES {
-            return Err(format!(
-                "snapshot exceeds the {} byte analytical import limit",
-                MAX_SNAPSHOT_BYTES
-            ));
-        }
+    fn sources(&self) -> Result<Arc<dyn Sources>, String> {
+        self.sources.get().cloned().ok_or_else(|| "source connections are unavailable".to_string())
+    }
 
-        let id = random_id()?;
-        let columns = normalize_columns(&request.columns)?;
-        let mut inner = self.lock()?;
-        ensure_dataset_capacity(&inner)?;
-        let relation_name = available_relation_name(&inner, &request.name, None);
-        let create_sql = format!(
-            "CREATE {}TABLE {} ({})",
-            if request.workspace_id == "federated" { "TEMP " } else { "" },
-            quote_identifier(&relation_name),
-            columns
-                .iter()
-                .map(|column| format!("{} {}", quote_identifier(&column.name), column.data_type))
-                .collect::<Vec<_>>()
-                .join(", ")
-        );
+    /// Runs `sql` on a source connection; Cancel reaches it while `read` runs.
+    fn with_source_stream<T>(
+        &self,
+        operation_id: &str,
+        connection_id: &str,
+        sql: &str,
+        read: impl FnOnce(SourceStream) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let sources = self.sources()?;
+        *self.source_cancellation.lock().map_err(|_| "source cancellation lock is poisoned")? = Some(SourceCancellation {
+            operation_id: operation_id.to_string(),
+            connection_id: connection_id.to_string(),
+        });
+        let _guard = SourceCancellationGuard { slot: &self.source_cancellation };
+        read(sources.stream(connection_id, sql)?)
+    }
 
-        let transaction = inner
-            .connection
-            .transaction()
-            .map_err(|error| format!("failed to start snapshot import: {error}"))?;
-        transaction
-            .execute_batch(&create_sql)
-            .map_err(|error| format!("failed to create analytical dataset: {error}"))?;
-        {
-            let mut appender = transaction
-                .appender(&relation_name)
-                .map_err(|error| format!("failed to open dataset appender: {error}"))?;
-            for (row_index, row) in selected_rows.iter().enumerate() {
-                let values = row
-                    .iter()
-                    .zip(columns.iter())
-                    .enumerate()
-                    .map(|(column_index, (value, column))| {
-                        json_to_duckdb(value, &column.data_type).map_err(|error| {
-                            format!(
-                                "row {}, column {}: {error}",
-                                row_index + 1,
-                                column_index + 1
-                            )
-                        })
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                appender
-                    .append_row(appender_params_from_iter(values.iter()))
-                    .map_err(|error| {
-                        format!("row {}: snapshot append failed: {error}", row_index + 1)
-                    })?;
-            }
-            appender
-                .flush()
-                .map_err(|error| format!("snapshot flush failed: {error}"))?;
-        }
-        let dataset = DatasetRef {
-            id: id.clone(),
-            workspace_id: request.workspace_id,
-            name: request.name,
-            relation_name,
-            columns,
-            row_count: selected_rows.len(),
-            approximate_bytes,
-            created_at_ms: now_ms()?,
-            coverage: match &request.selection {
-                ImportSelection::Full if request.rows_more_available => DatasetCoverage::Truncated,
-                ImportSelection::Full => DatasetCoverage::Complete,
-                ImportSelection::FirstN { .. } | ImportSelection::Reservoir { .. } => {
-                    DatasetCoverage::Sampled
-                }
-            },
-            selection: request.selection.clone(),
-            retained_target: selection_target(&request.selection),
-            scanned_rows: request.rows.len(),
-            source_total: (!request.rows_more_available).then_some(request.rows.len()),
-            source_connection_id: request.source_connection_id,
-            source_sql: request.source_sql,
-            source_uri: None,
-            source_started_at_ms: None,
-            source_finished_at_ms: None,
-            linked: false,
-            source_dialect: None,
-        };
-        if dataset.workspace_id != "federated" { persist_dataset(&transaction, &dataset)?; }
-        transaction.commit().map_err(|error| format!("snapshot commit failed: {error}"))?;
-        inner.datasets.insert(id, dataset.clone());
-        Ok(dataset)
+    /// Imports a result the app already holds, straight from its Arrow batches.
+    pub fn import_result(&self, request: ImportResultRequest) -> Result<DatasetRef, String> {
+        let operation_id = request.operation_id.clone();
+        self.run_operation(operation_id, || {
+            validate_workspace_id(&request.workspace_id)?;
+            validate_dataset_name(&request.name)?;
+            validate_selection(&request.selection)?;
+            self.import_batches(ImportBatches {
+                workspace_id: request.workspace_id,
+                name: request.name,
+                schema: request.schema,
+                batches: Box::new(request.batches.into_iter().map(Ok)),
+                selection: request.selection,
+                truncated: request.rows_more_available,
+                source_connection_id: request.source_connection_id,
+                source_sql: request.source_sql,
+                source_uri: None,
+                source_started_at_ms: None,
+                what: "result",
+            })
+        })
     }
 
     /// Registers a linked source table: its columns only, read from an empty
     /// result. A placeholder table keeps rename/drop/clear uniform; queries in
     /// the local DuckDB tab refuse it (see `ensure_workspace_relations`).
-    pub fn link_source(&self, request: SourceLinkRequest, backend_token: &str, backend_port: u16) -> Result<DatasetRef, String> {
+    pub fn link_source(&self, request: SourceLinkRequest) -> Result<DatasetRef, String> {
         self.run_operation(request.operation_id.clone(), || {
-            if request.name.trim().is_empty() || request.name.len() > 128 {
-                return Err("dataset name must contain between 1 and 128 characters".to_string());
-            }
+            validate_dataset_name(&request.name)?;
             let source_sql = request.sql.trim().trim_end_matches(';').trim_end();
             if request.connection_id.is_empty() || source_sql.is_empty() {
                 return Err("source connection and SQL are required".to_string());
@@ -951,32 +898,13 @@ impl DataEngine {
             if request.dialect.is_empty() || request.dialect.len() > 32 || !request.dialect.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
                 return Err("invalid source dialect".to_string());
             }
-            let response = reqwest::blocking::Client::builder()
-                .connect_timeout(std::time::Duration::from_secs(5))
-                .timeout(std::time::Duration::from_secs(120))
-                .build()
-                .map_err(|error| format!("failed to create analytical stream client: {error}"))?
-                .post(format!("http://127.0.0.1:{backend_port}/analysis/stream"))
-                .bearer_auth(backend_token)
-                .json(&serde_json::json!({
-                    "connectionId": request.connection_id,
-                    "sql": format!("SELECT * FROM ({source_sql}) omni_src WHERE 1 = 0"),
-                    "batchSize": 1,
-                }))
-                .send()
+            let probe = format!("SELECT * FROM ({source_sql}) omni_src WHERE 1 = 0");
+            let schema = self.with_source_stream(&request.operation_id, &request.connection_id, &probe, |stream| Ok(stream.schema))
                 .map_err(|error| format!("failed to read linked table columns: {error}"))?;
-            if !response.status().is_success() {
-                let status = response.status();
-                let detail = response.json::<serde_json::Value>().ok()
-                    .and_then(|body| body.get("error").and_then(|value| value.as_str()).map(str::to_owned));
-                return Err(detail.unwrap_or_else(|| format!("linked table columns failed with HTTP {status}")));
+            if schema.fields().is_empty() {
+                return Err("linked table returned no columns".to_string());
             }
-            let source_columns = match read_stream_message(&mut BufReader::new(response))? {
-                Some(StreamMessage::Batch { columns, .. }) => columns,
-                Some(StreamMessage::Error { error }) => return Err(format!("linked table columns failed: {error}")),
-                _ => return Err("linked table returned no columns".to_string()),
-            };
-            let columns = normalize_columns(&source_columns)?;
+            let columns = normalize_arrow_columns(schema.fields())?;
             let mut inner = self.lock()?;
             ensure_dataset_capacity(&inner)?;
             let relation_name = available_relation_name(&inner, &request.name, None);
@@ -1013,230 +941,164 @@ impl DataEngine {
         })
     }
 
-    pub fn import_source(
-        &self,
-        request: SourceImportRequest,
-        backend_token: &str,
-        backend_port: u16,
-    ) -> Result<DatasetRef, String> {
+    /// Runs `sql` on a source connection and streams its rows into a dataset,
+    /// without holding the whole result anywhere.
+    pub fn import_source(&self, request: SourceImportRequest) -> Result<DatasetRef, String> {
         let operation_id = request.operation_id.clone();
         self.run_operation(operation_id.clone(), || {
-            *self.source_cancellation.lock()
-                .map_err(|_| "source cancellation lock is poisoned".to_string())? = Some(SourceCancellation {
-                    operation_id: operation_id.clone(),
-                    connection_id: request.connection_id.clone(),
-                    backend_token: backend_token.to_string(),
-                    backend_port,
-                });
-            let result = self.import_source_inner(request, backend_token, backend_port);
-            if let Ok(mut cancellation) = self.source_cancellation.lock() {
-                if cancellation.as_ref().is_some_and(|value| value.operation_id == operation_id) {
-                    *cancellation = None;
-                }
+            validate_workspace_id(&request.workspace_id)?;
+            validate_dataset_name(&request.name)?;
+            if request.connection_id.is_empty() || request.sql.trim().is_empty() {
+                return Err("source connection and SQL are required".to_string());
             }
-            result
+            validate_selection(&request.selection)?;
+            let started_at_ms = now_ms()?;
+            self.with_source_stream(&operation_id, &request.connection_id, &request.sql, |stream| {
+                self.import_batches(ImportBatches {
+                    workspace_id: request.workspace_id,
+                    name: request.name,
+                    schema: stream.schema,
+                    batches: stream.batches,
+                    selection: request.selection,
+                    truncated: false,
+                    source_connection_id: Some(request.connection_id.clone()),
+                    source_sql: Some(request.sql.clone()),
+                    source_uri: None,
+                    source_started_at_ms: Some(started_at_ms),
+                    what: "source",
+                })
+            })
         })
     }
 
-    fn import_source_inner(
-        &self,
-        request: SourceImportRequest,
-        backend_token: &str,
-        backend_port: u16,
-    ) -> Result<DatasetRef, String> {
-        validate_workspace_id(&request.workspace_id)?;
-        if request.name.trim().is_empty() || request.name.len() > 128 {
-            return Err("dataset name must contain between 1 and 128 characters".to_string());
+    /// Creates a dataset from Arrow batches (a result, a source stream or a
+    /// file), keeping all rows, the first N or a repeatable reservoir sample.
+    fn import_batches(&self, mut import: ImportBatches) -> Result<DatasetRef, String> {
+        let what = import.what;
+        if import.schema.fields().is_empty() || import.schema.fields().len() > 1024 {
+            return Err(format!("analytical {what} must contain between 1 and 1024 columns"));
         }
-        if request.connection_id.is_empty() || request.sql.trim().is_empty() {
-            return Err("source connection and SQL are required".to_string());
-        }
-        if request.batch_size == 0 || request.batch_size > 10_000 {
-            return Err("batch size must be between 1 and 10000".to_string());
-        }
-        validate_selection(&request.selection)?;
-
-        let source_started_at_ms = now_ms()?;
-        let response = reqwest::blocking::Client::builder()
-            .connect_timeout(std::time::Duration::from_secs(5))
-            .timeout(std::time::Duration::from_secs(60 * 60))
-            .build()
-            .map_err(|error| format!("failed to create analytical stream client: {error}"))?
-            .post(format!("http://127.0.0.1:{backend_port}/analysis/stream"))
-            .bearer_auth(backend_token)
-            .json(&serde_json::json!({
-                "connectionId": request.connection_id,
-                "sql": request.sql,
-                "batchSize": request.batch_size,
-            }))
-            .send()
-            .map_err(|error| format!("failed to start analytical source stream: {error}"))?;
-        if !response.status().is_success() {
-            let status = response.status();
-            let detail = response.json::<serde_json::Value>().ok()
-                .and_then(|body| body.get("error").and_then(|value| value.as_str()).map(str::to_owned));
-            return Err(detail.unwrap_or_else(|| format!("analytical source stream failed with HTTP {status}")));
-        }
-
-        let mut reader = BufReader::new(response);
-        let (source_columns, first_rows) = match read_stream_message(&mut reader)? {
-            Some(StreamMessage::Batch { columns, rows }) => (columns, rows),
-            Some(StreamMessage::Complete) | None => {
-                return Err("analytical source returned no schema".to_string())
-            }
-            Some(StreamMessage::Error { error }) => {
-                return Err(format!("analytical source failed: {error}"))
-            }
-        };
-        let columns = normalize_columns(&source_columns)?;
+        let columns = normalize_arrow_columns(import.schema.fields())?;
         let id = random_id()?;
         let mut inner = self.lock()?;
         ensure_dataset_capacity(&inner)?;
-        let relation_name = available_relation_name(&inner, &request.name, None);
+        let relation_name = available_relation_name(&inner, &import.name, None);
         let create_sql = format!(
             "CREATE {}TABLE {} ({})",
-            if request.workspace_id == "federated" { "TEMP " } else { "" },
+            if import.workspace_id == "federated" { "TEMP " } else { "" },
             quote_identifier(&relation_name),
-            columns
-                .iter()
-                .map(|column| format!("{} {}", quote_identifier(&column.name), column.data_type))
-                .collect::<Vec<_>>()
-                .join(", ")
+            columns.iter().map(|column| format!("{} {}", quote_identifier(&column.name), column.data_type)).collect::<Vec<_>>().join(", ")
         );
-
         let transaction = inner.connection.transaction()
-            .map_err(|error| format!("failed to start source import: {error}"))?;
+            .map_err(|error| format!("failed to start analytical {what} import: {error}"))?;
         transaction.execute_batch(&create_sql)
-            .map_err(|error| format!("failed to create analytical dataset: {error}"))?;
-
+            .map_err(|error| format!("failed to create {what} dataset: {error}"))?;
         let mut row_count = 0_usize;
         let mut approximate_bytes = 0_usize;
         let mut scanned_bytes = 0_usize;
         let mut scanned_rows = 0_usize;
-        let mut reservoir = Vec::<Vec<JsonValue>>::new();
-        let mut random_state = match &request.selection {
-            ImportSelection::Reservoir { seed, .. } => (*seed).max(1),
-            _ => 1,
-        };
-        let mut stream_complete = false;
         {
             let mut appender = transaction.appender(&relation_name)
-                .map_err(|error| format!("failed to open source dataset appender: {error}"))?;
-            let mut pending_rows = Some(first_rows);
-            loop {
+                .map_err(|error| format!("failed to open {what} dataset appender: {error}"))?;
+            let mut reservoir = Vec::new();
+            let mut random_state = match &import.selection {
+                ImportSelection::Reservoir { seed, .. } => (*seed).max(1),
+                _ => 1,
+            };
+            'batches: for batch_result in import.batches.by_ref() {
+                let batch = conform_batch(batch_result?)?;
                 if self.cancel_requested.load(Ordering::Acquire) {
-                    return Err("analytical source import cancelled".to_string());
+                    return Err(format!("analytical {what} import cancelled"));
                 }
-                let rows = if let Some(rows) = pending_rows.take() {
-                    rows
-                } else {
-                    match read_stream_message(&mut reader)? {
-                        Some(StreamMessage::Batch { columns: next_columns, rows }) => {
-                            if !same_schema(&source_columns, &next_columns) {
-                                return Err("analytical source schema changed during ingestion".to_string());
-                            }
-                            rows
-                        }
-                        Some(StreamMessage::Complete) => {
-                            stream_complete = true;
-                            break;
-                        }
-                        Some(StreamMessage::Error { error }) => {
-                            return Err(format!("analytical source failed: {error}"));
-                        }
-                        None => break,
+                if batch.num_columns() != columns.len() {
+                    return Err(format!("analytical {what} schema changed during ingestion"));
+                }
+                scanned_rows = scanned_rows.saturating_add(batch.num_rows());
+                scanned_bytes = scanned_bytes.saturating_add(batch.get_array_memory_size());
+                match &import.selection {
+                    ImportSelection::Full => {
+                        approximate_bytes = approximate_bytes.saturating_add(batch.get_array_memory_size());
+                        row_count += batch.num_rows();
+                        appender.append_record_batch(batch)
+                            .map_err(|error| format!("failed to append analytical {what} batch: {error}"))?;
                     }
-                };
-
-                for row in rows {
-                    scanned_rows += 1;
-                    validate_stream_row(&row, columns.len(), scanned_rows)?;
-                    let row_bytes = measure_row(&row)?;
-                    scanned_bytes = scanned_bytes.saturating_add(row_bytes);
-                    match &request.selection {
-                        ImportSelection::Full => {
-                            approximate_bytes = approximate_bytes.saturating_add(row_bytes);
-                            append_row(&mut appender, &row, &columns, scanned_rows)?;
-                            row_count += 1;
-                        }
-                        ImportSelection::FirstN { rows: limit } => {
-                            if row_count < *limit {
-                                approximate_bytes = approximate_bytes.saturating_add(row_bytes);
-                                append_row(&mut appender, &row, &columns, scanned_rows)?;
-                                row_count += 1;
-                            }
-                            if row_count == *limit {
-                                stream_complete = true;
-                                break;
-                            }
-                        }
-                        ImportSelection::Reservoir { rows: limit, .. } => {
-                            if reservoir.len() < *limit {
-                                approximate_bytes = sample_bytes(approximate_bytes, 0, retained_row_bytes(&row), MAX_SAMPLE_BYTES)?;
-                                reservoir.push(row);
+                    ImportSelection::FirstN { rows: limit } => {
+                        let remaining = limit.saturating_sub(row_count);
+                        if remaining == 0 { break 'batches; }
+                        let retained = batch.slice(0, remaining.min(batch.num_rows()));
+                        // Only the rows taken count as read: the rest of the batch is never looked at.
+                        scanned_rows -= batch.num_rows() - retained.num_rows();
+                        approximate_bytes = approximate_bytes.saturating_add(retained.get_array_memory_size());
+                        row_count += retained.num_rows();
+                        appender.append_record_batch(retained)
+                            .map_err(|error| format!("failed to append analytical {what} sample: {error}"))?;
+                        if row_count == *limit { break 'batches; }
+                    }
+                    ImportSelection::Reservoir { rows: limit, .. } => {
+                        for index in 0..batch.num_rows() {
+                            let seen = scanned_rows - batch.num_rows() + index + 1;
+                            let selected = if reservoir.len() < *limit {
+                                reservoir.len()
                             } else {
                                 random_state ^= random_state << 13;
                                 random_state ^= random_state >> 7;
                                 random_state ^= random_state << 17;
-                                let selected = (random_state % scanned_rows as u64) as usize;
-                                if selected < *limit {
-                                    approximate_bytes = sample_bytes(approximate_bytes, retained_row_bytes(&reservoir[selected]), retained_row_bytes(&row), MAX_SAMPLE_BYTES)?;
-                                    reservoir[selected] = row;
-                                }
+                                (random_state % seen as u64) as usize
+                            };
+                            if selected < *limit {
+                                // Bound the copy and replacement peak before allocating the selected row.
+                                sample_bytes(approximate_bytes, 0, arrow_row_copy_bound(&batch, index), MAX_SAMPLE_BYTES)?;
+                                let one = compact_arrow_row(&batch, index)?;
+                                let removed = reservoir.get(selected).map_or(0, |row: &RecordBatch| row.get_array_memory_size());
+                                approximate_bytes = sample_bytes(approximate_bytes, removed, one.get_array_memory_size(), MAX_SAMPLE_BYTES)?;
+                                if selected == reservoir.len() { reservoir.push(one); }
+                                else { reservoir[selected] = one; }
                             }
                         }
                     }
-                    if approximate_bytes > MAX_DATASET_BYTES {
-                        return Err(format!("analytical source exceeds the {MAX_DATASET_BYTES} byte dataset budget"));
-                    }
                 }
-                self.update_progress(scanned_rows, match &request.selection {
+                if approximate_bytes > MAX_DATASET_BYTES {
+                    return Err(format!("analytical {what} exceeds the {MAX_DATASET_BYTES} byte dataset budget"));
+                }
+                self.update_progress(scanned_rows, match &import.selection {
                     ImportSelection::Reservoir { .. } => reservoir.len(),
                     _ => row_count,
                 }, scanned_bytes);
-                if matches!(&request.selection, ImportSelection::FirstN { rows: limit } if row_count == *limit) {
-                    break;
+            }
+            if matches!(&import.selection, ImportSelection::Reservoir { .. }) {
+                for row in reservoir {
+                    appender.append_record_batch(row)
+                        .map_err(|error| format!("failed to append analytical {what} reservoir: {error}"))?;
+                    row_count += 1;
                 }
             }
-            if !stream_complete {
-                return Err("analytical source stream ended before completion".to_string());
-            }
-            if matches!(&request.selection, ImportSelection::Reservoir { .. }) {
-                for (index, row) in reservoir.iter().enumerate() {
-                    append_row(&mut appender, row, &columns, index + 1)?;
-                }
-                row_count = reservoir.len();
-            }
-            appender.flush()
-                .map_err(|error| format!("source dataset flush failed: {error}"))?;
+            appender.flush().map_err(|error| format!("{what} dataset flush failed: {error}"))?;
         }
+        let sampled = !matches!(import.selection, ImportSelection::Full);
         let dataset = DatasetRef {
             id: id.clone(),
-            workspace_id: request.workspace_id,
-            name: request.name,
+            workspace_id: import.workspace_id,
+            name: import.name,
             relation_name,
             columns,
             row_count,
             approximate_bytes,
             created_at_ms: now_ms()?,
-            coverage: match &request.selection {
-                ImportSelection::Full => DatasetCoverage::Complete,
-                ImportSelection::FirstN { .. } | ImportSelection::Reservoir { .. } => DatasetCoverage::Sampled,
-            },
-            selection: request.selection.clone(),
-            retained_target: selection_target(&request.selection),
+            coverage: if sampled { DatasetCoverage::Sampled } else if import.truncated { DatasetCoverage::Truncated } else { DatasetCoverage::Complete },
+            selection: import.selection.clone(),
+            retained_target: selection_target(&import.selection),
             scanned_rows,
-            source_total: matches!(&request.selection, ImportSelection::Full | ImportSelection::Reservoir { .. }).then_some(scanned_rows),
-            source_connection_id: Some(request.connection_id),
-            source_sql: Some(request.sql),
-            source_uri: None,
-            source_started_at_ms: Some(source_started_at_ms),
-            source_finished_at_ms: Some(now_ms()?),
+            source_total: (!import.truncated && !matches!(import.selection, ImportSelection::FirstN { .. })).then_some(scanned_rows),
+            source_connection_id: import.source_connection_id,
+            source_sql: import.source_sql,
+            source_uri: import.source_uri,
+            source_started_at_ms: import.source_started_at_ms,
+            source_finished_at_ms: match import.source_started_at_ms { Some(_) => Some(now_ms()?), None => None },
             linked: false,
             source_dialect: None,
         };
         if dataset.workspace_id != "federated" { persist_dataset(&transaction, &dataset)?; }
-        transaction.commit().map_err(|error| format!("source dataset commit failed: {error}"))?;
+        transaction.commit().map_err(|error| format!("{what} dataset commit failed: {error}"))?;
         inner.datasets.insert(id, dataset.clone());
         Ok(dataset)
     }
@@ -1420,57 +1282,59 @@ impl DataEngine {
         self.run_operation(operation_id, || self.import_s3_inner(request))
     }
 
-    pub fn query_mongo(&self, request: MongoQueryRequest, token: &str, backend_port: u16) -> Result<AnalysisQueryResult, String> {
+    pub fn query_mongo(&self, request: MongoQueryRequest) -> Result<AnalysisQueryResult, String> {
+        if request.limit == 0 || request.limit > MAX_PREVIEW_ROWS {
+            return Err(format!("preview limit must be between 1 and {MAX_PREVIEW_ROWS}"));
+        }
+        let (limit, explain) = (request.limit, request.explain);
+        self.with_mongo(request, |remote, sql, source| match source {
+            Some(source) => query_mongo_snapshot(remote, source, limit, explain),
+            None if explain => {
+                let mut statement = remote.prepare(&format!("EXPLAIN {sql}")).map_err(|error| mongo_sql_query_error(sql, &error.to_string()))?;
+                let rows = statement.query_map([], |row| Ok(vec![JsonValue::String(row.get::<_, String>(0)?), JsonValue::String(row.get::<_, String>(1)?)]))
+                    .map_err(|_| "Unable to explain MongoDB SQL query")?;
+                Ok(AnalysisQueryResult { columns: vec![QueryColumn { name: "key".into(), data_type: "VARCHAR".into(), nullable: false }, QueryColumn { name: "plan".into(), data_type: "VARCHAR".into(), nullable: false }], rows: rows.collect::<Result<Vec<_>, _>>().map_err(|_| "Unable to read MongoDB SQL plan")?, rows_more_available: false, linked_fetches: Vec::new() })
+            }
+            // The preview wraps the submitted statement in SELECT and enforces row and byte limits.
+            None => Self::query_preview(remote, sql, limit).map_err(|error| mongo_sql_query_error(sql, &error)),
+        })
+    }
+
+    /// MongoDB SQL mode for the grid: every row, as Arrow batches.
+    pub fn query_mongo_arrow(&self, request: MongoQueryRequest, on_batch: &mut dyn FnMut(RecordBatch) -> bool) -> Result<SchemaRef, String> {
+        self.with_mongo(request, |remote, sql, source| {
+            let sql = match &source {
+                Some(source) => load_mongo_snapshot(remote, source)?,
+                None => sql,
+            };
+            stream_query(remote, sql, on_batch).map_err(|error| mongo_sql_query_error(sql, &error))
+        })
+    }
+
+    /// Runs MongoDB SQL mode's `query` on a DuckDB reader: over the filtered
+    /// documents the connection returns, or else over DuckDB's mongo
+    /// extension attached read-only.
+    fn with_mongo<T>(
+        &self,
+        request: MongoQueryRequest,
+        query: impl FnOnce(&Connection, &str, Option<MongoSqlSource>) -> Result<T, String>,
+    ) -> Result<T, String> {
         self.run_operation(request.operation_id.clone(), || {
             let sql = validate_mongo_sql(&request.sql)?;
-            if request.limit == 0 || request.limit > MAX_PREVIEW_ROWS {
-                return Err(format!("preview limit must be between 1 and {MAX_PREVIEW_ROWS}"));
-            }
+            let sources = self.sources()?;
             *self.source_cancellation.lock().map_err(|_| "source cancellation lock is poisoned")? = Some(SourceCancellation {
                 operation_id: request.operation_id.clone(), connection_id: request.connection_id.clone(),
-                backend_token: token.to_string(), backend_port,
             });
             let _source_guard = SourceCancellationGuard { slot: &self.source_cancellation };
-            let mut source_response = reqwest::blocking::Client::builder()
-                .connect_timeout(std::time::Duration::from_secs(10))
-                .timeout(std::time::Duration::from_secs(70)).build()
-                .map_err(|_| "Failed to create MongoDB SQL source client")?
-                .post(format!("http://127.0.0.1:{backend_port}/rpc"))
-                .bearer_auth(token)
-                .json(&serde_json::json!({ "jsonrpc": "2.0", "id": request.operation_id,
-                    "method": "query.mongoSqlSource", "params": { "connectionId": request.connection_id, "sql": sql, "explain": request.explain } }))
-                .send().and_then(|response| response.error_for_status())
-                .map_err(|_| "Unable to read filtered MongoDB SQL source")?;
-            let mut body = Vec::new();
-            (&mut source_response).take((MAX_SNAPSHOT_BYTES + 1) as u64).read_to_end(&mut body)
-                .map_err(|_| "Unable to read filtered MongoDB SQL source")?;
-            if body.len() > MAX_SNAPSHOT_BYTES { return Err("MongoDB SQL source response exceeds 32 MiB".into()); }
-            let response: JsonValue = serde_json::from_slice(&body).map_err(|_| "Invalid MongoDB SQL source response")?;
-            if let Some(error) = response.get("error") {
-                return Err(error.get("message").and_then(JsonValue::as_str).unwrap_or("MongoDB SQL source failed").to_string());
-            }
-            if self.cancel_requested.load(Ordering::Acquire) { return Err("analytical operation cancelled".into()); }
-            let source = response.get("result").and_then(|result| result.get("source"))
-                .ok_or("MongoDB SQL source response is unavailable")?;
-            if !source.is_null() {
-                let source: MongoSqlSource = serde_json::from_value(source.clone()).map_err(|_| "Invalid MongoDB SQL source")?;
+            if let Some(source) = sources.mongo_source(&request.connection_id, sql, request.explain)? {
+                if self.cancel_requested.load(Ordering::Acquire) { return Err("analytical operation cancelled".into()); }
                 let remote = Connection::open_in_memory().map_err(|_| "Unable to open MongoDB SQL engine")?;
                 let _guard = self.arm_remote_interrupt(&remote)?;
                 remote.execute_batch(&format!("SET memory_limit = '{}'", self.memory_limit()))
                     .map_err(|_| "Unable to configure MongoDB SQL engine")?;
-                return query_mongo_snapshot(&remote, source, request.limit, request.explain);
+                return query(&remote, sql, Some(source));
             }
-            let response: JsonValue = reqwest::blocking::Client::builder()
-                .timeout(std::time::Duration::from_secs(10)).build()
-                .map_err(|_| "Failed to create MongoDB credential client")?
-                .post(format!("http://127.0.0.1:{backend_port}/rpc"))
-                .bearer_auth(token)
-                .json(&serde_json::json!({ "jsonrpc": "2.0", "id": request.operation_id,
-                    "method": "connection.mongoCredentials", "params": { "connectionId": request.connection_id } }))
-                .send().and_then(|response| response.error_for_status()).and_then(|response| response.json())
-                .map_err(|_| "Unable to read saved MongoDB connection")?;
-            let credentials: MongoCredentials = serde_json::from_value(response.get("result").cloned().unwrap_or(JsonValue::Null))
-                .map_err(|_| "Saved MongoDB connection is unavailable")?;
+            let credentials = sources.mongo_credentials(&request.connection_id)?;
             let uri = mongo_connection_uri(&credentials)?;
             let remote = Connection::open_in_memory().map_err(|_| "Unable to open MongoDB SQL engine")?;
             let _guard = self.arm_remote_interrupt(&remote)?;
@@ -1481,18 +1345,31 @@ impl DataEngine {
                 .map_err(|_| "Unable to connect MongoDB SQL engine. Check URI, credentials, TLS and database permissions.")?;
             remote.execute_batch("SET mongo_enable_direct_scan = false; SET autoload_known_extensions = false; SET autoinstall_known_extensions = false; SET disabled_filesystems = 'LocalFileSystem'; SET lock_configuration = true;")
                 .map_err(|_| "Unable to enforce MongoDB SQL read-only restrictions")?;
-            // The preview wraps the submitted statement in SELECT and enforces row and byte limits.
-            if request.explain {
-                let mut statement = remote.prepare(&format!("EXPLAIN {sql}")).map_err(|error| mongo_sql_query_error(sql, &error.to_string()))?;
-                let rows = statement.query_map([], |row| Ok(vec![JsonValue::String(row.get::<_, String>(0)?), JsonValue::String(row.get::<_, String>(1)?)]))
-                    .map_err(|_| "Unable to explain MongoDB SQL query")?;
-                return Ok(AnalysisQueryResult { columns: vec![QueryColumn { name: "key".into(), data_type: "VARCHAR".into(), nullable: false }, QueryColumn { name: "plan".into(), data_type: "VARCHAR".into(), nullable: false }], rows: rows.collect::<Result<Vec<_>, _>>().map_err(|_| "Unable to read MongoDB SQL plan")?, rows_more_available: false, linked_fetches: Vec::new() });
-            }
-            Self::query_preview(&remote, sql, request.limit)
-                .map_err(|error| mongo_sql_query_error(sql, &error))
+            query(&remote, sql, None)
         })
     }
 
+    /// A read-only query of a workspace's datasets for the grid: every row,
+    /// as Arrow batches; `on_batch` returning false stops it.
+    pub fn query_arrow(&self, operation_id: &str, workspace_id: &str, sql: &str, on_batch: &mut dyn FnMut(RecordBatch) -> bool) -> Result<SchemaRef, String> {
+        self.run_operation(operation_id.to_string(), || {
+            validate_workspace_id(workspace_id)?;
+            let sql = validate_read_only_sql(sql)?;
+            let inner = self.lock()?;
+            ensure_workspace_relations(&inner, workspace_id, sql)?;
+            stream_query(&inner.connection, sql, on_batch)
+        })
+    }
+
+    /// An S3 catalog query for the grid: every row, as Arrow batches.
+    pub fn query_s3_catalog_arrow(&self, request: S3CatalogQueryRequest, on_batch: &mut dyn FnMut(RecordBatch) -> bool) -> Result<(SchemaRef, Vec<LinkedFetch>), String> {
+        let operation_id = request.operation_id.clone();
+        self.run_operation(operation_id, || {
+            self.with_s3_catalog(&request, |remote, sql, linked_fetches| {
+                stream_query(remote, sql, on_batch).map(|schema| (schema, linked_fetches))
+            })
+        })
+    }
     pub fn query_s3(&self, request: S3QueryRequest) -> Result<AnalysisQueryResult, String> {
         let operation_id = request.operation_id.clone();
         self.run_operation(operation_id, || {
@@ -1519,14 +1396,13 @@ impl DataEngine {
         })
     }
 
-    pub fn query_s3_catalog(&self, request: S3CatalogQueryRequest, backend: Option<(&str, u16)>) -> Result<AnalysisQueryResult, String> {
+    pub fn query_s3_catalog(&self, request: S3CatalogQueryRequest) -> Result<AnalysisQueryResult, String> {
         let operation_id = request.operation_id.clone();
         self.run_operation(operation_id, || {
             if request.limit == 0 || request.limit > MAX_PREVIEW_ROWS {
                 return Err(format!("preview limit must be between 1 and {MAX_PREVIEW_ROWS}"));
             }
-            let backend = backend.map(|(token, port)| linked::Backend { token, port });
-            self.with_s3_catalog(&request, backend.as_ref(), |remote, sql, linked_fetches| {
+            self.with_s3_catalog(&request, |remote, sql, linked_fetches| {
                 let mut result = Self::query_preview(remote, sql, request.limit)?;
                 result.linked_fetches = linked_fetches;
                 Ok(result)
@@ -1534,13 +1410,12 @@ impl DataEngine {
         })
     }
 
-    pub fn import_s3_catalog(&self, request: S3CatalogImportRequest, backend: Option<(&str, u16)>) -> Result<DatasetRef, String> {
+    pub fn import_s3_catalog(&self, request: S3CatalogImportRequest) -> Result<DatasetRef, String> {
         let operation_id = request.query.operation_id.clone();
         self.run_operation(operation_id, || {
             validate_selection(&request.selection)?;
             let temporary_path = self._temp_directory.0.join(format!("{}.parquet", random_id()?));
-            let backend = backend.map(|(token, port)| linked::Backend { token, port });
-            let staged = self.with_s3_catalog(&request.query, backend.as_ref(), |remote, sql, _| {
+            let staged = self.with_s3_catalog(&request.query, |remote, sql, _| {
                 let mut statement = remote.prepare(sql).map_err(|error| format!("invalid S3 query: {error}"))?;
                 let mut batches = statement.stream_arrow([]).map_err(|error| format!("S3 query failed: {error}"))?;
                 let file = File::create_new(&temporary_path).map_err(|error| format!("failed to stage S3 query: {error}"))?;
@@ -1581,7 +1456,6 @@ impl DataEngine {
     fn with_s3_catalog<T>(
         &self,
         request: &S3CatalogQueryRequest,
-        backend: Option<&linked::Backend<'_>>,
         query: impl FnOnce(&Connection, &str, Vec<LinkedFetch>) -> Result<T, String>,
     ) -> Result<T, String> {
             validate_workspace_id(&request.workspace_id)?;
@@ -1737,7 +1611,7 @@ impl DataEngine {
                         .map_err(|error| format!("failed to alias local dataset for S3 join: {error}"))?;
                 }
             }
-            let linked_fetches = self.materialize_linked(&remote, sql, &linked_datasets, &request.operation_id, backend, request.refresh_linked)?;
+            let linked_fetches = self.materialize_linked(&remote, sql, &linked_datasets, &request.operation_id, request.refresh_linked)?;
             // Staging local tables already set the spill directory and may have used it.
             restrict_remote_reader(&remote, (!local_datasets_staged).then_some(spill.0.as_path()), &self.memory_limit())?;
             query(&remote, sql, linked_fetches)
@@ -1798,139 +1672,27 @@ impl DataEngine {
 
     fn import_file_with_origin(&self, request: FileImportRequest, source_uri: Option<String>) -> Result<DatasetRef, String> {
         validate_workspace_id(&request.workspace_id)?;
-        if request.name.trim().is_empty() || request.name.len() > 128 {
-            return Err("dataset name must contain between 1 and 128 characters".to_string());
-        }
+        validate_dataset_name(&request.name)?;
         validate_selection(&request.selection)?;
         validate_import_path(&request.path, request.format)?;
         let delimiter = validate_csv_delimiter(request.delimiter.as_deref(), matches!(request.format, FileFormat::Csv))?;
         if matches!(request.format, FileFormat::Json) {
             return self.import_json_file_inner(request);
         }
-        let (schema, mut batches) = open_file_batches(&request.path, request.format, delimiter)?;
-        if schema.fields().is_empty() || schema.fields().len() > 1024 {
-            return Err("analytical file must contain between 1 and 1024 columns".to_string());
-        }
-        let columns = normalize_arrow_columns(schema.fields())?;
-        let id = random_id()?;
-        let mut inner = self.lock()?;
-        ensure_dataset_capacity(&inner)?;
-        let relation_name = available_relation_name(&inner, &request.name, None);
-        let create_sql = format!(
-            "CREATE {}TABLE {} ({})",
-            if request.workspace_id == "federated" { "TEMP " } else { "" },
-            quote_identifier(&relation_name),
-            columns.iter().map(|column| format!("{} {}", quote_identifier(&column.name), column.data_type)).collect::<Vec<_>>().join(", ")
-        );
-        let transaction = inner.connection.transaction()
-            .map_err(|error| format!("failed to start analytical file import: {error}"))?;
-        transaction.execute_batch(&create_sql)
-            .map_err(|error| format!("failed to create file dataset: {error}"))?;
-        let mut row_count = 0_usize;
-        let mut approximate_bytes = 0_usize;
-        let mut scanned_bytes = 0_usize;
-        let mut scanned_rows = 0_usize;
-        {
-            let mut appender = transaction.appender(&relation_name)
-                .map_err(|error| format!("failed to open file dataset appender: {error}"))?;
-            let mut reservoir = Vec::new();
-            let mut random_state = match &request.selection {
-                ImportSelection::Reservoir { seed, .. } => (*seed).max(1),
-                _ => 1,
-            };
-            'batches: for batch_result in batches.by_ref() {
-                let batch = batch_result?;
-                if self.cancel_requested.load(Ordering::Acquire) {
-                    return Err("analytical file import cancelled".to_string());
-                }
-                scanned_rows = scanned_rows.saturating_add(batch.num_rows());
-                scanned_bytes = scanned_bytes.saturating_add(batch.get_array_memory_size());
-                match &request.selection {
-                    ImportSelection::Full => {
-                        approximate_bytes = approximate_bytes.saturating_add(batch.get_array_memory_size());
-                        row_count += batch.num_rows();
-                        appender.append_record_batch(batch)
-                            .map_err(|error| format!("failed to append analytical file batch: {error}"))?;
-                    }
-                    ImportSelection::FirstN { rows: limit } => {
-                        let remaining = limit.saturating_sub(row_count);
-                        if remaining == 0 { break 'batches; }
-                        let retained = batch.slice(0, remaining.min(batch.num_rows()));
-                        approximate_bytes = approximate_bytes.saturating_add(retained.get_array_memory_size());
-                        row_count += retained.num_rows();
-                        appender.append_record_batch(retained)
-                            .map_err(|error| format!("failed to append analytical file sample: {error}"))?;
-                        if row_count == *limit { break 'batches; }
-                    }
-                    ImportSelection::Reservoir { rows: limit, .. } => {
-                        for index in 0..batch.num_rows() {
-                            let seen = scanned_rows - batch.num_rows() + index + 1;
-                            let selected = if reservoir.len() < *limit {
-                                reservoir.len()
-                            } else {
-                                random_state ^= random_state << 13;
-                                random_state ^= random_state >> 7;
-                                random_state ^= random_state << 17;
-                                (random_state % seen as u64) as usize
-                            };
-                            if selected < *limit {
-                                // Bound the copy and replacement peak before allocating the selected row.
-                                sample_bytes(approximate_bytes, 0, arrow_row_copy_bound(&batch, index), MAX_SAMPLE_BYTES)?;
-                                let one = compact_arrow_row(&batch, index)?;
-                                let removed = reservoir.get(selected).map_or(0, |row: &arrow::record_batch::RecordBatch| row.get_array_memory_size());
-                                approximate_bytes = sample_bytes(approximate_bytes, removed, one.get_array_memory_size(), MAX_SAMPLE_BYTES)?;
-                                if selected == reservoir.len() { reservoir.push(one); }
-                                else { reservoir[selected] = one; }
-                            }
-                        }
-                    }
-                }
-                if approximate_bytes > MAX_DATASET_BYTES {
-                    return Err(format!("analytical file exceeds the {MAX_DATASET_BYTES} byte dataset budget"));
-                }
-                self.update_progress(scanned_rows, match &request.selection {
-                    ImportSelection::Reservoir { .. } => reservoir.len(),
-                    _ => row_count,
-                }, scanned_bytes);
-            }
-            if matches!(&request.selection, ImportSelection::Reservoir { .. }) {
-                for row in reservoir {
-                    appender.append_record_batch(row)
-                        .map_err(|error| format!("failed to append analytical file reservoir: {error}"))?;
-                    row_count += 1;
-                }
-            }
-            appender.flush().map_err(|error| format!("file dataset flush failed: {error}"))?;
-        }
-        let dataset = DatasetRef {
-            id: id.clone(),
+        let (schema, batches) = open_file_batches(&request.path, request.format, delimiter)?;
+        self.import_batches(ImportBatches {
             workspace_id: request.workspace_id,
             name: request.name,
-            relation_name,
-            columns,
-            row_count,
-            approximate_bytes,
-            created_at_ms: now_ms()?,
-            coverage: match &request.selection {
-                ImportSelection::Full => DatasetCoverage::Complete,
-                ImportSelection::FirstN { .. } | ImportSelection::Reservoir { .. } => DatasetCoverage::Sampled,
-            },
-            selection: request.selection.clone(),
-            retained_target: selection_target(&request.selection),
-            scanned_rows,
-            source_total: matches!(&request.selection, ImportSelection::Full | ImportSelection::Reservoir { .. }).then_some(scanned_rows),
+            schema,
+            batches,
+            selection: request.selection,
+            truncated: false,
             source_connection_id: None,
             source_sql: None,
             source_uri,
             source_started_at_ms: None,
-            source_finished_at_ms: None,
-            linked: false,
-            source_dialect: None,
-        };
-        if dataset.workspace_id != "federated" { persist_dataset(&transaction, &dataset)?; }
-        transaction.commit().map_err(|error| format!("file dataset commit failed: {error}"))?;
-        inner.datasets.insert(id, dataset.clone());
-        Ok(dataset)
+            what: "file",
+        })
     }
 
     fn import_json_file_inner(&self, request: FileImportRequest) -> Result<DatasetRef, String> {
@@ -2143,11 +1905,10 @@ impl DataEngine {
             return Ok(false);
         }
         self.cancel_requested.store(true, Ordering::Release);
-        if let Ok(mut status) = self.operation_status.lock() {
-            if let Some(status) = status.as_mut().filter(|status| status.operation_id == operation_id) {
+        if let Ok(mut status) = self.operation_status.lock()
+            && let Some(status) = status.as_mut().filter(|status| status.operation_id == operation_id) {
                 status.state = "cancelling".to_string();
             }
-        }
         self.interrupt_all();
         let source = self.source_cancellation.lock()
             .map_err(|_| "source cancellation lock is poisoned".to_string())?
@@ -2155,17 +1916,16 @@ impl DataEngine {
             .filter(|value| value.operation_id == operation_id)
             .cloned();
         drop(current);
-        if let Some(source) = source {
-            let _ = cancel_backend_source(&source);
+        if let (Some(source), Some(sources)) = (source, self.sources.get()) {
+            sources.cancel(&source.connection_id);
         }
         Ok(true)
     }
 
     fn interrupt_all(&self) {
         if let Ok(local) = self.interrupt.lock() { local.interrupt(); }
-        if let Ok(slot) = self.remote_interrupt.lock() {
-            if let Some(remote) = slot.as_ref() { remote.interrupt(); }
-        }
+        if let Ok(slot) = self.remote_interrupt.lock()
+            && let Some(remote) = slot.as_ref() { remote.interrupt(); }
     }
 
     pub fn memory_limit_mb(&self) -> u32 {
@@ -2270,8 +2030,8 @@ impl DataEngine {
             drop(finished);
             result
         });
-        if let Ok(mut status) = self.operation_status.lock() {
-            if let Some(status) = status.as_mut().filter(|status| status.operation_id == operation_id) {
+        if let Ok(mut status) = self.operation_status.lock()
+            && let Some(status) = status.as_mut().filter(|status| status.operation_id == operation_id) {
                 status.state = if result.is_ok() {
                     "succeeded"
                 } else if self.cancel_requested.load(Ordering::Acquire) {
@@ -2281,23 +2041,20 @@ impl DataEngine {
                 }.to_string();
                 status.finished_at_ms = now_ms().ok();
             }
-        }
-        if let Ok(mut current) = self.current_operation.lock() {
-            if current.as_deref() == Some(&operation_id) {
+        if let Ok(mut current) = self.current_operation.lock()
+            && current.as_deref() == Some(&operation_id) {
                 *current = None;
             }
-        }
         result
     }
 
     fn update_progress(&self, scanned_rows: usize, retained_rows: usize, processed_bytes: usize) {
-        if let Ok(mut status) = self.operation_status.lock() {
-            if let Some(status) = status.as_mut() {
+        if let Ok(mut status) = self.operation_status.lock()
+            && let Some(status) = status.as_mut() {
                 status.scanned_rows = scanned_rows;
                 status.retained_rows = retained_rows;
                 status.processed_bytes = processed_bytes;
             }
-        }
     }
 
     fn lock(&self) -> Result<std::sync::MutexGuard<'_, EngineInner>, String> {
@@ -2307,9 +2064,6 @@ impl DataEngine {
     }
 }
 
-fn default_batch_size() -> usize {
-    1_000
-}
 
 fn ensure_dataset_capacity(inner: &EngineInner) -> Result<(), String> {
     if inner.datasets.len() >= MAX_DATASETS {
@@ -2526,21 +2280,6 @@ fn spreadsheet_safe_batch(batch: &arrow::record_batch::RecordBatch) -> Result<ar
         .map_err(|error| format!("failed to protect spreadsheet CSV: {error}"))
 }
 
-fn retained_row_bytes(row: &[JsonValue]) -> usize {
-    fn value_bytes(value: &JsonValue) -> usize {
-        std::mem::size_of::<JsonValue>() + match value {
-            JsonValue::String(text) => text.capacity(),
-            JsonValue::Array(values) => values.capacity() * std::mem::size_of::<JsonValue>()
-                + values.iter().map(|value| value_bytes(value) - std::mem::size_of::<JsonValue>()).sum::<usize>(),
-            JsonValue::Object(values) => values.iter().map(|(key, value)| key.capacity() + value_bytes(value)
-                + std::mem::size_of::<String>() + 8 * std::mem::size_of::<usize>()).sum::<usize>(),
-            _ => 0,
-        }
-    }
-    std::mem::size_of::<Vec<JsonValue>>() + row.len() * std::mem::size_of::<JsonValue>()
-        + row.iter().map(value_bytes).sum::<usize>()
-}
-
 fn sample_bytes(retained: usize, removed: usize, incoming: usize, budget: usize) -> Result<usize, String> {
     if retained.checked_add(incoming).is_none_or(|peak| peak > budget) {
         return Err(format!("analytical sample exceeds the {budget} byte memory budget"));
@@ -2593,15 +2332,59 @@ fn normalize_arrow_columns(fields: &arrow::datatypes::Fields) -> Result<Vec<Data
             name = format!("{base}_{suffix}");
             suffix += 1;
         }
-        let data_type = arrow_type_to_sql(field.data_type())?;
+        let data_type = arrow_type_to_sql(&exact_decimal_target(field).unwrap_or_else(|| field.data_type().clone()))?;
         Ok(DatasetColumn {
             name,
             original_name,
             data_type,
-            source_data_type: field.data_type().to_string(),
+            // The connection's own type name (drivers set db_type), else the Arrow type.
+            source_data_type: field.metadata().get("db_type").filter(|t| !t.is_empty()).cloned().unwrap_or_else(|| field.data_type().to_string()),
             nullable: field.is_nullable(),
         })
     }).collect()
+}
+
+/// Exact decimals that drivers send as text, when the connection's type
+/// gives precision and scale (`NUMBER(10,2)`, `numeric(12,2)`): DECIMAL in
+/// DuckDB, as the previous app did. Without them the text is kept.
+fn exact_decimal_target(field: &arrow::datatypes::Field) -> Option<arrow::datatypes::DataType> {
+    use arrow::datatypes::DataType;
+    if !matches!(field.data_type(), DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View) {
+        return None;
+    }
+    let source = field.metadata().get("db_type")?.to_ascii_lowercase();
+    let start = ["decimal(", "numeric(", "number("].iter().find_map(|word| source.find(word))?;
+    let parameters = source[start..].split_once('(')?.1.split_once(')')?.0;
+    let (precision, scale) = parameters.split_once(',')?;
+    let precision = precision.trim().parse::<u8>().ok()?;
+    let scale = scale.trim().parse::<i8>().ok()?;
+    (precision > 0 && precision <= 38 && (0..=precision as i8).contains(&scale)).then_some(DataType::Decimal128(precision, scale))
+}
+
+/// Casts the columns `exact_decimal_target` retypes; other columns are kept.
+pub(crate) fn conform_batch(batch: RecordBatch) -> Result<RecordBatch, String> {
+    let schema = batch.schema();
+    if !schema.fields().iter().any(|field| exact_decimal_target(field).is_some()) {
+        return Ok(batch);
+    }
+    let mut fields = Vec::with_capacity(schema.fields().len());
+    let mut columns = Vec::with_capacity(schema.fields().len());
+    for (field, column) in schema.fields().iter().zip(batch.columns()) {
+        match exact_decimal_target(field) {
+            Some(target) => {
+                let options = arrow::compute::CastOptions { safe: false, ..Default::default() };
+                let cast = arrow::compute::cast_with_options(column, &target, &options)
+                    .map_err(|error| format!("column {} is not an exact decimal: {error}", field.name()))?;
+                fields.push(field.as_ref().clone().with_data_type(target));
+                columns.push(cast);
+            }
+            None => {
+                fields.push(field.as_ref().clone());
+                columns.push(column.clone());
+            }
+        }
+    }
+    RecordBatch::try_new(Arc::new(arrow::datatypes::Schema::new(fields)), columns).map_err(|error| error.to_string())
 }
 
 fn arrow_type_to_sql(data_type: &arrow::datatypes::DataType) -> Result<String, String> {
@@ -2651,58 +2434,39 @@ fn temporary_export_path(path: &Path) -> Result<PathBuf, String> {
     Ok(path.with_file_name(format!(".{file_name}.{id}.part")))
 }
 
-fn read_stream_message(reader: &mut impl BufRead) -> Result<Option<StreamMessage>, String> {
-    let mut line = Vec::new();
-    let bytes = reader.take(16 * 1024 * 1024 + 1)
-        .read_until(b'\n', &mut line)
-        .map_err(|error| format!("failed to read analytical source batch: {error}"))?;
-    if bytes == 0 {
-        return Ok(None);
+/// Runs `sql` and hands every batch to `on_batch` until it returns false.
+fn stream_query(connection: &Connection, sql: &str, on_batch: &mut dyn FnMut(RecordBatch) -> bool) -> Result<SchemaRef, String> {
+    let mut statement = connection.prepare(sql)
+        .map_err(|error| format!("invalid analytical SQL: {error}"))?;
+    let batches = statement.stream_arrow([])
+        .map_err(|error| format!("analytical query failed: {error}"))?;
+    let schema = batches.get_schema();
+    for batch in batches {
+        if !on_batch(batch) { break; }
     }
-    if bytes > 16 * 1024 * 1024 {
-        return Err("analytical source batch exceeds 16 MiB".to_string());
-    }
-    serde_json::from_slice(&line)
-        .map(Some)
-        .map_err(|error| format!("invalid analytical source batch: {error}"))
+    Ok(schema)
 }
 
-fn cancel_backend_source(source: &SourceCancellation) -> Result<(), String> {
-    reqwest::blocking::Client::builder()
-        .connect_timeout(std::time::Duration::from_secs(2))
-        .timeout(std::time::Duration::from_secs(5))
-        .build()
-        .map_err(|error| format!("failed to create source cancellation client: {error}"))?
-        .post(format!("http://127.0.0.1:{}/rpc", source.backend_port))
-        .bearer_auth(&source.backend_token)
-        .json(&serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": source.operation_id,
-            "method": "query.cancel",
-            "params": { "connectionId": source.connection_id },
-        }))
-        .send()
-        .map_err(|error| format!("failed to cancel analytical source query: {error}"))?;
-    Ok(())
+/// What one Arrow import is: rows, where they came from and how to keep them.
+struct ImportBatches {
+    workspace_id: String,
+    name: String,
+    schema: SchemaRef,
+    batches: FileBatchIterator,
+    selection: ImportSelection,
+    /// The rows are a cut of a larger result.
+    truncated: bool,
+    source_connection_id: Option<String>,
+    source_sql: Option<String>,
+    source_uri: Option<String>,
+    source_started_at_ms: Option<u64>,
+    /// "result", "source" or "file", for messages.
+    what: &'static str,
 }
 
-fn same_schema(left: &[ImportColumn], right: &[ImportColumn]) -> bool {
-    left.len() == right.len()
-        && left.iter().zip(right).all(|(left, right)| {
-            left.name == right.name
-                && left.data_type == right.data_type
-                && left.nullable == right.nullable
-        })
-}
-
-fn validate_stream_row(row: &[JsonValue], column_count: usize, row_index: usize) -> Result<(), String> {
-    if row.len() != column_count {
-        return Err(format!("row {row_index} does not match the source schema"));
-    }
-    for value in row {
-        if matches!(value, JsonValue::String(value) if value.len() > MAX_CELL_BYTES) {
-            return Err(format!("row {row_index} contains a cell larger than {MAX_CELL_BYTES} bytes"));
-        }
+fn validate_dataset_name(name: &str) -> Result<(), String> {
+    if name.trim().is_empty() || name.len() > 128 {
+        return Err("dataset name must contain between 1 and 128 characters".to_string());
     }
     Ok(())
 }
@@ -2712,28 +2476,6 @@ fn measure_row(row: &[JsonValue]) -> Result<usize, String> {
         .map(|encoded| encoded.len())
         .map_err(|error| format!("failed to measure source row: {error}"))
 }
-
-fn append_row(
-    appender: &mut duckdb::Appender<'_>,
-    row: &[JsonValue],
-    columns: &[DatasetColumn],
-    row_index: usize,
-) -> Result<(), String> {
-    let values = row
-        .iter()
-        .zip(columns)
-        .enumerate()
-        .map(|(column_index, (value, column))| {
-            json_to_duckdb(value, &column.data_type).map_err(|error| {
-                format!("row {row_index}, column {}: {error}", column_index + 1)
-            })
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    appender
-        .append_row(appender_params_from_iter(values.iter()))
-        .map_err(|error| format!("row {row_index}: source append failed: {error}"))
-}
-
 /// Reader for S3-dialect queries that only touch staged local datasets: no httpfs or credentials.
 fn open_local_join_reader() -> Result<Connection, String> {
     let remote = Connection::open_in_memory()
@@ -2829,51 +2571,6 @@ fn cleanup_abandoned_temp_directories(root: &Path) {
     }
 }
 
-fn validate_import(request: &ImportResultRequest) -> Result<(), String> {
-    validate_workspace_id(&request.workspace_id)?;
-    if request.name.trim().is_empty() || request.name.len() > 128 {
-        return Err("dataset name must contain between 1 and 128 characters".to_string());
-    }
-    if request.columns.is_empty() || request.columns.len() > 1024 {
-        return Err("snapshot must contain between 1 and 1024 columns".to_string());
-    }
-    if request.rows.len() > MAX_SNAPSHOT_ROWS {
-        return Err(format!(
-            "snapshot exceeds the {MAX_SNAPSHOT_ROWS} row limit"
-        ));
-    }
-    match request.selection {
-        ImportSelection::Full => {}
-        ImportSelection::FirstN { rows } | ImportSelection::Reservoir { rows, .. }
-            if rows == 0 || rows > MAX_SNAPSHOT_ROWS =>
-        {
-            return Err(format!(
-                "sample size must be between 1 and {MAX_SNAPSHOT_ROWS}"
-            ));
-        }
-        ImportSelection::FirstN { .. } | ImportSelection::Reservoir { .. } => {}
-    }
-    for (index, row) in request.rows.iter().enumerate() {
-        if row.len() != request.columns.len() {
-            return Err(format!(
-                "row {} does not match the snapshot schema",
-                index + 1
-            ));
-        }
-        for value in row {
-            if let JsonValue::String(value) = value {
-                if value.len() > MAX_CELL_BYTES {
-                    return Err(format!(
-                        "row {} contains a cell larger than {MAX_CELL_BYTES} bytes",
-                        index + 1
-                    ));
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
 fn validate_selection(selection: &ImportSelection) -> Result<(), String> {
     match selection {
         ImportSelection::Full => Ok(()),
@@ -2890,30 +2587,6 @@ fn selection_target(selection: &ImportSelection) -> Option<usize> {
     match selection {
         ImportSelection::Full => None,
         ImportSelection::FirstN { rows } | ImportSelection::Reservoir { rows, .. } => Some(*rows),
-    }
-}
-
-fn select_rows(
-    rows: &[Vec<JsonValue>],
-    selection: &ImportSelection,
-) -> Result<Vec<Vec<JsonValue>>, String> {
-    match *selection {
-        ImportSelection::Full => Ok(rows.to_vec()),
-        ImportSelection::FirstN { rows: size } => Ok(rows.iter().take(size).cloned().collect()),
-        ImportSelection::Reservoir { rows: size, seed } => {
-            let mut sample = rows.iter().take(size).cloned().collect::<Vec<_>>();
-            let mut state = seed.max(1);
-            for (index, row) in rows.iter().enumerate().skip(size) {
-                state ^= state << 13;
-                state ^= state >> 7;
-                state ^= state << 17;
-                let selected = (state % (index as u64 + 1)) as usize;
-                if selected < size {
-                    sample[selected] = row.clone();
-                }
-            }
-            Ok(sample)
-        }
     }
 }
 
@@ -2939,140 +2612,6 @@ fn validate_operation_id(value: &str) -> Result<(), String> {
         return Err("invalid analytical operation identifier".to_string());
     }
     Ok(())
-}
-
-fn normalize_columns(columns: &[ImportColumn]) -> Result<Vec<DatasetColumn>, String> {
-    let mut used = HashSet::new();
-    columns
-        .iter()
-        .enumerate()
-        .map(|(index, column)| {
-            if column.name.len() > 256 {
-                return Err(format!("column {} name exceeds 256 characters", index + 1));
-            }
-            let base = if column.name.trim().is_empty() {
-                format!("column_{}", index + 1)
-            } else {
-                column.name.trim().to_string()
-            };
-            let mut name = base.clone();
-            let mut suffix = 1;
-            while !used.insert(name.to_lowercase()) {
-                name = format!("{base}_{suffix}");
-                suffix += 1;
-            }
-            Ok(DatasetColumn {
-                name,
-                original_name: column.name.clone(),
-                data_type: analytical_type(&column.data_type),
-                source_data_type: column.data_type.clone(),
-                nullable: column.nullable,
-            })
-        })
-        .collect()
-}
-
-fn analytical_type(source: &str) -> String {
-    let source = source.to_ascii_lowercase();
-    if source.contains("bool") || source == "bit" {
-        "BOOLEAN".to_string()
-    } else if source.contains("int") || source.contains("serial") {
-        "BIGINT".to_string()
-    } else if let Some(decimal) = parse_decimal_type(&source) {
-        decimal
-    } else if source.contains("double") || source.contains("float") || source.contains("real") {
-        "DOUBLE".to_string()
-    } else if source.contains("binary") || source.contains("blob") || source.contains("bytea") {
-        "BLOB".to_string()
-    } else {
-        // Decimal and temporal values stay lossless at this initial JSON boundary.
-        "VARCHAR".to_string()
-    }
-}
-
-fn parse_decimal_type(source: &str) -> Option<String> {
-    let start = source.find("decimal(").or_else(|| source.find("numeric("))?;
-    let parameters = source[start..].split_once('(')?.1.split_once(')')?.0;
-    let (precision, scale) = parameters.split_once(',')?;
-    let precision = precision.trim().parse::<u8>().ok()?;
-    let scale = scale.trim().parse::<u8>().ok()?;
-    (precision > 0 && precision <= 38 && scale <= precision)
-        .then(|| format!("DECIMAL({precision},{scale})"))
-}
-
-fn json_to_duckdb(value: &JsonValue, target_type: &str) -> Result<Value, String> {
-    if value.is_null() {
-        return Ok(Value::Null);
-    }
-    if let Some((width, scale)) = parse_decimal_target(target_type) {
-        let text = value.as_str().ok_or_else(|| "expected exact decimal text".to_string())?;
-        let scaled = parse_scaled_decimal(text, scale)?;
-        let decimal = duckdb::types::Decimal::new(width, scale, scaled)
-            .map_err(|error| format!("invalid decimal: {error}"))?;
-        return Ok(Value::Decimal(decimal));
-    }
-    match target_type {
-        "BOOLEAN" => value
-            .as_bool()
-            .map(Value::Boolean)
-            .ok_or_else(|| "expected a boolean".to_string()),
-        "BIGINT" => match value {
-            JsonValue::Number(number) => number
-                .as_i64()
-                .map(Value::BigInt)
-                .ok_or_else(|| "integer is outside the signed 64-bit range".to_string()),
-            JsonValue::String(value) => value
-                .parse::<i64>()
-                .map(Value::BigInt)
-                .map_err(|_| "invalid signed 64-bit integer text".to_string()),
-            _ => Err("expected an integer or exact integer text".to_string()),
-        },
-        "DOUBLE" => value
-            .as_f64()
-            .map(Value::Double)
-            .ok_or_else(|| "expected a finite JSON number".to_string()),
-        "BLOB" => value
-            .as_array()
-            .ok_or_else(|| "expected binary data as a byte array".to_string())?
-            .iter()
-            .map(|byte| {
-                byte.as_u64()
-                    .and_then(|value| u8::try_from(value).ok())
-                    .ok_or_else(|| "binary byte must be between 0 and 255".to_string())
-            })
-            .collect::<Result<Vec<_>, _>>()
-            .map(Value::Blob),
-        _ => match value {
-            JsonValue::String(value) => Ok(Value::Text(value.clone())),
-            JsonValue::Number(value) => Ok(Value::Text(value.to_string())),
-            JsonValue::Bool(value) => Ok(Value::Text(value.to_string())),
-            value @ (JsonValue::Array(_) | JsonValue::Object(_)) => serde_json::to_string(value)
-                .map(Value::Text)
-                .map_err(|error| format!("failed to encode structured value: {error}")),
-            JsonValue::Null => Ok(Value::Null),
-        },
-    }
-}
-
-fn parse_decimal_target(target: &str) -> Option<(u8, u8)> {
-    let parameters = target.strip_prefix("DECIMAL(")?.strip_suffix(')')?;
-    let (width, scale) = parameters.split_once(',')?;
-    Some((width.parse().ok()?, scale.parse().ok()?))
-}
-
-fn parse_scaled_decimal(text: &str, scale: u8) -> Result<i128, String> {
-    let (negative, unsigned) = text.strip_prefix('-').map_or((false, text), |value| (true, value));
-    let (whole, fraction) = unsigned.split_once('.').unwrap_or((unsigned, ""));
-    if whole.is_empty() || !whole.chars().all(|value| value.is_ascii_digit())
-        || !fraction.chars().all(|value| value.is_ascii_digit())
-        || fraction.len() > usize::from(scale)
-    {
-        return Err("invalid exact decimal text".to_string());
-    }
-    let mut digits = format!("{whole}{fraction}");
-    digits.extend(std::iter::repeat('0').take(usize::from(scale) - fraction.len()));
-    let value = digits.parse::<i128>().map_err(|_| "decimal is outside the supported range".to_string())?;
-    Ok(if negative { -value } else { value })
 }
 
 fn value_ref_to_json(value: duckdb::types::ValueRef<'_>) -> Result<JsonValue, String> {
@@ -3362,6 +2901,22 @@ fn validate_mongo_sql(sql: &str) -> Result<&str, String> {
 }
 
 fn query_mongo_snapshot(connection: &Connection, source: MongoSqlSource, limit: usize, explain: bool) -> Result<AnalysisQueryResult, String> {
+    let sql = load_mongo_snapshot(connection, &source)?.to_string();
+    if explain {
+        let mut statement = connection.prepare(&format!("EXPLAIN {sql}")).map_err(|error| error.to_string())?;
+        let mapped = statement.query_map([], |row| Ok(vec![JsonValue::String(row.get::<_, String>(0)?), JsonValue::String(row.get::<_, String>(1)?)]))
+            .map_err(|error| error.to_string())?;
+        let mut rows = vec![vec![JsonValue::String("mongo_source_documents".into()), JsonValue::String(source.row_count.to_string())]];
+        if let Some(native) = source.native_plan { rows.push(vec![JsonValue::String("mongo_native".into()), JsonValue::String(native)]); }
+        rows.extend(mapped.collect::<Result<Vec<_>, _>>().map_err(|error| error.to_string())?);
+        return Ok(AnalysisQueryResult { columns: vec![QueryColumn { name: "key".into(), data_type: "VARCHAR".into(), nullable: false }, QueryColumn { name: "plan".into(), data_type: "VARCHAR".into(), nullable: false }], rows, rows_more_available: false, linked_fetches: Vec::new() });
+    }
+    DataEngine::query_preview(connection, &sql, limit)
+}
+
+/// Loads the documents as `__omni_mongo_source` and locks the reader down;
+/// returns the SQL to run over them.
+fn load_mongo_snapshot<'a>(connection: &Connection, source: &'a MongoSqlSource) -> Result<&'a str, String> {
     let sql = validate_mongo_sql(&source.sql)?;
     if source.row_count != source.documents.len() { return Err("MongoDB SQL source row count mismatch".into()); }
     // The caller sets memory_limit, which follows the user's analysis setting.
@@ -3375,16 +2930,7 @@ fn query_mongo_snapshot(connection: &Connection, source: MongoSqlSource, limit: 
     ).map_err(|error| format!("failed to import typed MongoDB SQL source: {error}"))?;
     connection.execute_batch("SET autoload_known_extensions = false; SET autoinstall_known_extensions = false; SET disabled_filesystems = 'LocalFileSystem'; SET lock_configuration = true;")
         .map_err(|_| "Unable to enforce MongoDB SQL read-only restrictions")?;
-    if explain {
-        let mut statement = connection.prepare(&format!("EXPLAIN {sql}")).map_err(|error| error.to_string())?;
-        let mapped = statement.query_map([], |row| Ok(vec![JsonValue::String(row.get::<_, String>(0)?), JsonValue::String(row.get::<_, String>(1)?)]))
-            .map_err(|error| error.to_string())?;
-        let mut rows = vec![vec![JsonValue::String("mongo_source_documents".into()), JsonValue::String(source.row_count.to_string())]];
-        if let Some(native) = source.native_plan { rows.push(vec![JsonValue::String("mongo_native".into()), JsonValue::String(native)]); }
-        rows.extend(mapped.collect::<Result<Vec<_>, _>>().map_err(|error| error.to_string())?);
-        return Ok(AnalysisQueryResult { columns: vec![QueryColumn { name: "key".into(), data_type: "VARCHAR".into(), nullable: false }, QueryColumn { name: "plan".into(), data_type: "VARCHAR".into(), nullable: false }], rows, rows_more_available: false, linked_fetches: Vec::new() });
-    }
-    DataEngine::query_preview(connection, sql, limit)
+    Ok(sql)
 }
 
 fn mongo_connection_uri(credentials: &MongoCredentials) -> Result<String, String> {
@@ -3742,12 +3288,7 @@ mod tests {
     fn joins_two_s3_buckets_with_a_local_duckdb_table() {
         if std::env::var("OMNI_SQL_RUN_S3_INTEGRATION").as_deref() != Ok("1") { return; }
         let engine = DataEngine::open_in_memory().unwrap();
-        engine.import_result(ImportResultRequest {
-            operation_id: "local-join-fixture".into(), workspace_id: "federated".into(), name: "thresholds".into(),
-            columns: vec![ImportColumn { name: "id".into(), data_type: "INTEGER".into(), nullable: false }],
-            rows: vec![vec![JsonValue::from(2)]], rows_more_available: false,
-            source_connection_id: None, source_sql: None, selection: ImportSelection::Full,
-        }).unwrap();
+        engine.import_result(ids("federated", "thresholds", &[2])).unwrap();
         let result = engine.query_s3_catalog(S3CatalogQueryRequest {
             operation_id: "s3-cross-bucket-join".into(), workspace_id: "s3-integration".into(),
             sources: vec![
@@ -3763,32 +3304,27 @@ mod tests {
             secret_access_key: Some(std::env::var("AWS_SECRET_ACCESS_KEY").unwrap_or_else(|_| "omni_test_secret".into())),
             sql: "SELECT c.name, o.amount FROM \"omni-test\".orders o JOIN \"omni-extra\".customers c ON c.id = o.id JOIN \"omni-test\".parquet_orders p ON p.id = o.id JOIN \"omni-test\".delta_orders d ON d.id = o.id JOIN \"omni-test\".iceberg_orders i ON i.id = o.id JOIN \"local\".\"thresholds\" t ON t.id = o.id".into(),
             limit: 1000, refresh_linked: false,
-        }, None).unwrap();
+        }).unwrap();
         assert_eq!(result.rows, vec![vec![JsonValue::from("Lin"), JsonValue::from(20)]]);
     }
 
     #[test]
     fn s3_catalog_query_reads_an_imported_join_table_without_s3_sources() {
         let engine = DataEngine::open_in_memory().unwrap();
-        engine.import_result(ImportResultRequest {
-            operation_id: "local-only-fixture".into(), workspace_id: "federated".into(), name: "dim_documento".into(),
-            columns: vec![ImportColumn { name: "id".into(), data_type: "INTEGER".into(), nullable: false }],
-            rows: vec![vec![JsonValue::from(7)]], rows_more_available: false,
-            source_connection_id: None, source_sql: None, selection: ImportSelection::Full,
-        }).unwrap();
+        engine.import_result(ids("federated", "dim_documento", &[7])).unwrap();
         let request = |sql: &str| S3CatalogQueryRequest {
             operation_id: "s3-local-only".into(), workspace_id: "s3-local-only".into(), sources: vec![],
             region: String::new(), endpoint: None, access_key_id: None, secret_access_key: None,
             sql: sql.into(), limit: 1000, refresh_linked: false,
         };
-        let result = engine.query_s3_catalog(request("SELECT * from \"local\".\"dim_documento\""), None).unwrap();
+        let result = engine.query_s3_catalog(request("SELECT * from \"local\".\"dim_documento\"")).unwrap();
         assert_eq!(result.rows, vec![vec![JsonValue::from(7)]]);
         // The local DuckDB tab writes the imported table without the local schema; the S3 query must accept that too.
         let unqualified = engine.query_s3_catalog(request(
             "WITH dim_Documento AS (select * from \"dim_documento\") SELECT d.id FROM (SELECT 7 AS id) m LEFT JOIN dim_Documento d ON d.id = m.id",
-        ), None).unwrap();
+        )).unwrap();
         assert_eq!(unqualified.rows, vec![vec![JsonValue::from(7)]]);
-        let error = engine.query_s3_catalog(request("SELECT 1"), None).unwrap_err();
+        let error = engine.query_s3_catalog(request("SELECT 1")).unwrap_err();
         assert!(error.contains("no S3 catalog table or local dataset"), "{error}");
     }
 
@@ -3847,7 +3383,7 @@ mod tests {
                     sql: "SELECT id, amount FROM orders.sales WHERE id >= 2 ORDER BY id".into(), limit: 1000, refresh_linked: false,
                 },
                 name: format!("catalog_orders_{index}"), selection,
-            }, None).unwrap();
+            }).unwrap();
             assert_eq!(dataset.workspace_id, "local-duckdb");
             assert_eq!(dataset.row_count, if index == 0 { 2 } else { 1 });
             let result = engine.query(QueryRequest {
@@ -3869,12 +3405,7 @@ mod tests {
         let path = directory.join("local.duckdb");
         {
             let engine = DataEngine::open_persistent(&path).unwrap();
-            engine.import_result(ImportResultRequest {
-                operation_id: "persistent-import".into(), workspace_id: "local-duckdb".into(), name: "customers".into(),
-                columns: vec![ImportColumn { name: "id".into(), data_type: "INTEGER".into(), nullable: false }],
-                rows: vec![vec![JsonValue::from(7)]], rows_more_available: false,
-                source_connection_id: None, source_sql: None, selection: ImportSelection::Full,
-            }).unwrap();
+            engine.import_result(ids("local-duckdb", "customers", &[7])).unwrap();
         }
         let reopened = DataEngine::open_persistent(&path).unwrap();
         assert_eq!(reopened.list_datasets("local-duckdb").unwrap().len(), 1);
@@ -3892,12 +3423,7 @@ mod tests {
         let directory = create_temp_directory().unwrap();
         let path = directory.join("local.duckdb");
         let engine = DataEngine::open_persistent(&path).unwrap();
-        engine.import_result(ImportResultRequest {
-            operation_id: "memory-import".into(), workspace_id: "local-duckdb".into(), name: "customers".into(),
-            columns: vec![ImportColumn { name: "id".into(), data_type: "INTEGER".into(), nullable: false }],
-            rows: vec![vec![JsonValue::from(7)]], rows_more_available: false,
-            source_connection_id: None, source_sql: None, selection: ImportSelection::Full,
-        }).unwrap();
+        engine.import_result(ids("local-duckdb", "customers", &[7])).unwrap();
         assert_eq!(engine.memory_limit_mb(), DEFAULT_MEMORY_LIMIT_MB);
         assert!(engine.set_memory_limit_mb(MIN_MEMORY_LIMIT_MB - 1).is_err());
         assert!(engine.set_memory_limit_mb(MAX_MEMORY_LIMIT_MB + 1).is_err());
@@ -3980,30 +3506,42 @@ mod tests {
     }
 
     #[test]
+    fn text_decimals_with_a_typed_precision_become_decimal_columns() {
+        use arrow::array::StringArray;
+        use arrow::datatypes::{DataType, Field, Schema};
+        let typed = |name: &str, db_type: &str| Field::new(name, DataType::Utf8, true)
+            .with_metadata(HashMap::from([("db_type".to_string(), db_type.to_string())]));
+        let schema = Arc::new(Schema::new(vec![typed("price", "NUMBER(10,2)"), typed("plain", "numeric")]));
+        let batch = RecordBatch::try_new(schema.clone(), vec![
+            Arc::new(StringArray::from(vec![Some("12.50"), Some("99999999.99"), None])) as ArrayRef,
+            Arc::new(StringArray::from(vec![Some("1.5"), Some("2"), None])),
+        ]).unwrap();
+        let engine = DataEngine::open_in_memory().unwrap();
+        let mut request = result_request("local-duckdb", "prices", vec![("x", Arc::new(StringArray::from(vec!["x"])) as ArrayRef)]);
+        request.schema = schema;
+        request.batches = vec![batch];
+        let dataset = engine.import_result(request).unwrap();
+        assert_eq!(dataset.columns.iter().map(|c| c.data_type.as_str()).collect::<Vec<_>>(), ["DECIMAL(10,2)", "VARCHAR"]);
+        let result = engine.query(QueryRequest {
+            operation_id: "decimal-sum".into(), workspace_id: "local-duckdb".into(),
+            sql: "SELECT sum(price)::VARCHAR, max(plain) FROM prices".into(), limit: 10,
+        }).unwrap();
+        assert_eq!(result.rows[0], vec![JsonValue::from("100000012.49"), JsonValue::from("2")]);
+    }
+
+    #[test]
     fn preserves_exact_values_across_snapshot_import_and_query() {
         let engine = DataEngine::open_in_memory().unwrap();
-        let columns = [
-            ("amount", "DECIMAL(30,8)"),
-            ("identifier", "BIGINT"),
-            ("payload", "BLOB"),
-            ("occurred_at", "TIMESTAMP WITH TIME ZONE"),
-            ("optional", "VARCHAR"),
-        ].into_iter().map(|(name, data_type)| ImportColumn {
-            name: name.into(), data_type: data_type.into(), nullable: true,
-        }).collect();
-        engine.import_result(ImportResultRequest {
-            operation_id: "exact-values-import".into(), workspace_id: "local-duckdb".into(),
-            name: "exact_values".into(), columns,
-            rows: vec![vec![
-                JsonValue::from("12345678901234567890.12345678"),
-                JsonValue::from("9007199254740993"),
-                serde_json::json!([0, 127, 255]),
-                JsonValue::from("2026-09-25T12:34:56.123456+03:00"),
-                JsonValue::Null,
-            ]],
-            rows_more_available: false, source_connection_id: None, source_sql: None,
-            selection: ImportSelection::Full,
-        }).unwrap();
+        use arrow::array::{BinaryArray, Decimal128Array, Int64Array, StringArray, TimestampMicrosecondArray};
+        // 2026-09-25T12:34:56.123456+03:00
+        let occurred = chrono::DateTime::parse_from_rfc3339("2026-09-25T12:34:56.123456+03:00").unwrap().timestamp_micros();
+        engine.import_result(result_request("local-duckdb", "exact_values", vec![
+            ("amount", Arc::new(Decimal128Array::from(vec![Some(1_234_567_890_123_456_789_012_345_678_i128)]).with_precision_and_scale(30, 8).unwrap()) as ArrayRef),
+            ("identifier", Arc::new(Int64Array::from(vec![9_007_199_254_740_993_i64]))),
+            ("payload", Arc::new(BinaryArray::from(vec![&[0_u8, 127, 255][..]]))),
+            ("occurred_at", Arc::new(TimestampMicrosecondArray::from(vec![occurred]).with_timezone("+03:00"))),
+            ("optional", Arc::new(StringArray::from(vec![None::<&str>]))),
+        ])).unwrap();
         let result = engine.query(QueryRequest {
             operation_id: "exact-values-query".into(), workspace_id: "local-duckdb".into(),
             sql: "SELECT * FROM exact_values".into(), limit: 10,
@@ -4012,7 +3550,8 @@ mod tests {
             JsonValue::from("12345678901234567890.12345678"),
             JsonValue::from("9007199254740993"),
             serde_json::json!([0, 127, 255]),
-            JsonValue::from("2026-09-25T12:34:56.123456+03:00"),
+            // The same instant, kept as TIMESTAMPTZ and shown in UTC.
+            JsonValue::from("2026-09-25 09:34:56.123456"),
             JsonValue::Null,
         ]);
     }
@@ -4020,9 +3559,7 @@ mod tests {
     #[test]
     fn duckdb_can_sample_each_local_input_with_a_repeatable_seed() {
         let engine = DataEngine::open_in_memory().unwrap();
-        let mut import = request("local-duckdb");
-        import.rows = (0..20).map(|id| vec![JsonValue::from(id), JsonValue::from("1.00")]).collect();
-        engine.import_result(import).unwrap();
+        engine.import_result(ids("local-duckdb", "orders", &(0..20).collect::<Vec<_>>())).unwrap();
         let sql = "SELECT id FROM orders USING SAMPLE reservoir(3 ROWS) REPEATABLE (42) ORDER BY id";
         let first = engine.query(QueryRequest {
             operation_id: "sample-query-1".into(), workspace_id: "local-duckdb".into(),
@@ -4099,37 +3636,40 @@ mod tests {
         drop(engine);
         std::fs::remove_dir_all(directory).unwrap();
     }
-    use std::{
-        io::{Read, Write},
-        net::TcpListener,
-        sync::Arc,
-        thread,
-        time::Duration,
-    };
+    use arrow::array::ArrayRef;
+    use std::{sync::Arc, time::Duration};
 
-    fn request(workspace_id: &str) -> ImportResultRequest {
+    pub(crate) fn result_request(workspace_id: &str, name: &str, columns: Vec<(&str, ArrayRef)>) -> ImportResultRequest {
+        let batch = RecordBatch::try_from_iter(columns.into_iter().map(|(name, array)| (name.to_string(), array))).unwrap();
         ImportResultRequest {
-            operation_id: "import-1".to_string(),
+            operation_id: format!("import-{name}"),
             workspace_id: workspace_id.to_string(),
-            name: "Orders".to_string(),
-            columns: vec![
-                ImportColumn {
-                    name: "id".into(),
-                    data_type: "bigint".into(),
-                    nullable: false,
-                },
-                ImportColumn {
-                    name: "amount".into(),
-                    data_type: "decimal(18,2)".into(),
-                    nullable: false,
-                },
-            ],
-            rows: vec![vec![JsonValue::from(1), JsonValue::String("10.25".into())]],
-            rows_more_available: true,
-            source_connection_id: Some("connection-1".into()),
-            source_sql: Some("SELECT id, amount FROM orders".into()),
+            name: name.to_string(),
+            schema: batch.schema(),
+            batches: vec![batch],
+            rows_more_available: false,
+            source_connection_id: None,
+            source_sql: None,
             selection: ImportSelection::Full,
         }
+    }
+
+    /// One INTEGER column `id`.
+    pub(crate) fn ids(workspace_id: &str, name: &str, values: &[i32]) -> ImportResultRequest {
+        result_request(workspace_id, name, vec![("id", Arc::new(arrow::array::Int32Array::from(values.to_vec())) as ArrayRef)])
+    }
+
+    /// A truncated grid result: `id` BIGINT and `amount` DECIMAL(18,2).
+    fn request(workspace_id: &str) -> ImportResultRequest {
+        let mut request = result_request(workspace_id, "Orders", vec![
+            ("id", Arc::new(arrow::array::Int64Array::from(vec![1_i64])) as ArrayRef),
+            ("amount", Arc::new(arrow::array::Decimal128Array::from(vec![1025_i128]).with_precision_and_scale(18, 2).unwrap())),
+        ]);
+        request.operation_id = "import-1".into();
+        request.rows_more_available = true;
+        request.source_connection_id = Some("connection-1".into());
+        request.source_sql = Some("SELECT id, amount FROM orders".into());
+        request
     }
 
     fn source_request(selection: ImportSelection) -> SourceImportRequest {
@@ -4140,90 +3680,68 @@ mod tests {
             connection_id: "connection-1".into(),
             sql: "SELECT id FROM generated_rows".into(),
             selection,
-            batch_size: 1_000,
         }
     }
 
-    fn serve_stream(row_count: usize) -> (u16, thread::JoinHandle<()>) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let handle = thread::spawn(move || {
-            let (mut socket, _) = listener.accept().unwrap();
-            socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-            let mut request = Vec::new();
-            let mut buffer = [0_u8; 4096];
-            loop {
-                let read = socket.read(&mut buffer).unwrap();
-                if read == 0 { break; }
-                request.extend_from_slice(&buffer[..read]);
-                if request.windows(4).any(|value| value == b"\r\n\r\n") { break; }
-            }
-            let request_text = String::from_utf8_lossy(&request).to_ascii_lowercase();
-            assert!(request_text.contains("authorization: bearer test-token"));
-            assert!(request_text.starts_with("post /analysis/stream "));
-
-            let mut writer = std::io::BufWriter::new(socket);
-            write!(writer, "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nConnection: close\r\n\r\n").unwrap();
-            for start in (0..row_count).step_by(1_000) {
-                let rows = (start..row_count.min(start + 1_000))
-                    .map(|value| vec![JsonValue::from(value as i64)])
-                    .collect::<Vec<_>>();
-                writeln!(writer, "{}", serde_json::json!({
-                    "type": "batch",
-                    "columns": [{ "name": "id", "dataType": "bigint", "nullable": false }],
-                    "rows": rows,
-                })).unwrap();
-            }
-            writeln!(writer, "{{\"type\":\"complete\"}}").unwrap();
-            writer.flush().unwrap();
-        });
-        (port, handle)
+    /// Source connections backed by a DuckDB database: each stream runs the
+    /// SQL there and yields its Arrow batches. `fail_after` cuts streams
+    /// short with an error, like a dropped connection.
+    pub(crate) struct DuckSources {
+        pub source: Mutex<Connection>,
+        pub received: Mutex<Vec<String>>,
+        pub fail_after: Mutex<Option<usize>>,
+        /// Type names reported as the connection's own (`db_type`), by column.
+        pub db_types: Mutex<HashMap<String, String>>,
     }
 
-    fn serve_custom_stream(lines: Vec<String>) -> (u16, thread::JoinHandle<()>) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let handle = thread::spawn(move || {
-            let (mut socket, _) = listener.accept().unwrap();
-            let mut request = [0_u8; 4096];
-            let _ = socket.read(&mut request).unwrap();
-            write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nConnection: close\r\n\r\n").unwrap();
-            for line in lines { if writeln!(socket, "{line}").is_err() { break; } }
-        });
-        (port, handle)
+    impl DuckSources {
+        pub(crate) fn new(setup: &str) -> Arc<Self> {
+            let source = Connection::open_in_memory().unwrap();
+            source.execute_batch(setup).unwrap();
+            Arc::new(Self { source: Mutex::new(source), received: Mutex::new(Vec::new()), fail_after: Mutex::new(None), db_types: Mutex::new(HashMap::new()) })
+        }
     }
 
-    fn serve_wide_stream(row_count: usize, cell_bytes: usize) -> (u16, thread::JoinHandle<()>) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let handle = thread::spawn(move || {
-            let (mut socket, _) = listener.accept().unwrap();
-            let mut request = [0_u8; 4096];
-            let _ = socket.read(&mut request).unwrap();
-            let mut writer = std::io::BufWriter::new(socket);
-            write!(writer, "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nConnection: close\r\n\r\n").unwrap();
-            let mut state = 42_u64;
-            for start in (0..row_count).step_by(100) {
-                let rows = (start..row_count.min(start + 100)).map(|index| {
-                    let text = (0..cell_bytes).map(|_| {
-                        state ^= state << 13;
-                        state ^= state >> 7;
-                        state ^= state << 17;
-                        char::from(b'a' + (state % 26) as u8)
-                    }).collect::<String>();
-                    serde_json::json!([index, text])
-                }).collect::<Vec<_>>();
-                writeln!(writer, "{}", serde_json::json!({
-                    "type": "batch", "columns": [
-                        {"name": "id", "dataType": "bigint", "nullable": false},
-                        {"name": "payload", "dataType": "text", "nullable": false}
-                    ], "rows": rows
-                })).unwrap();
+    impl Sources for DuckSources {
+        fn stream(&self, _connection_id: &str, sql: &str) -> Result<SourceStream, String> {
+            self.received.lock().unwrap().push(sql.to_string());
+            let source = self.source.lock().unwrap();
+            let mut statement = source.prepare(sql).map_err(|error| error.to_string())?;
+            let arrow = statement.query_arrow([]).map_err(|error| error.to_string())?;
+            let db_types = self.db_types.lock().unwrap();
+            let schema = arrow.get_schema();
+            let schema = Arc::new(arrow::datatypes::Schema::new(schema.fields().iter().map(|field| {
+                let field = field.as_ref().clone();
+                match db_types.get(&field.name().to_ascii_uppercase()) {
+                    Some(db_type) => field.with_metadata(HashMap::from([("db_type".to_string(), db_type.clone())])),
+                    None => field,
+                }
+            }).collect::<Vec<_>>()));
+            let mut batches = arrow.map(Ok).collect::<Vec<Result<RecordBatch, String>>>();
+            if let Some(count) = *self.fail_after.lock().unwrap() {
+                batches.truncate(count);
+                batches.push(Err("connection closed".into()));
             }
-            writeln!(writer, "{{\"type\":\"complete\"}}").unwrap();
-            writer.flush().unwrap();
-        });
-        (port, handle)
+            Ok(SourceStream { schema, batches: Box::new(batches.into_iter()) })
+        }
+        fn cancel(&self, _connection_id: &str) {}
+        fn mongo_source(&self, _connection_id: &str, _sql: &str, _explain: bool) -> Result<Option<MongoSqlSource>, String> {
+            Err("not a MongoDB connection".into())
+        }
+        fn mongo_credentials(&self, _connection_id: &str) -> Result<MongoCredentials, String> {
+            Err("not a MongoDB connection".into())
+        }
+    }
+
+    /// `generated_rows(id BIGINT)` with `rows` rows.
+    fn rows_source(rows: usize) -> Arc<DuckSources> {
+        DuckSources::new(&format!("CREATE TABLE generated_rows AS SELECT range::BIGINT AS id FROM range({rows})"))
+    }
+
+    fn engine_with(sources: Arc<DuckSources>) -> DataEngine {
+        let engine = DataEngine::open_in_memory().unwrap();
+        engine.set_sources(sources);
+        engine
     }
 
     #[test]
@@ -4234,12 +3752,8 @@ mod tests {
 
     #[test]
     fn streams_a_full_source_larger_than_the_grid_limit_directly_into_duckdb() {
-        let (port, server) = serve_stream(MAX_SNAPSHOT_ROWS + 25);
-        let engine = DataEngine::open_in_memory().unwrap();
-        let dataset = engine
-            .import_source(source_request(ImportSelection::Full), "test-token", port)
-            .unwrap();
-        server.join().unwrap();
+        let engine = engine_with(rows_source(MAX_SNAPSHOT_ROWS + 25));
+        let dataset = engine.import_source(source_request(ImportSelection::Full)).unwrap();
         assert_eq!(dataset.row_count, MAX_SNAPSHOT_ROWS + 25);
         assert!(matches!(dataset.coverage, DatasetCoverage::Complete));
         assert!(dataset.source_started_at_ms.unwrap() <= dataset.source_finished_at_ms.unwrap());
@@ -4256,10 +3770,9 @@ mod tests {
     fn streamed_source_provenance_survives_restart() {
         let directory = create_temp_directory().unwrap();
         let path = directory.join("source.duckdb");
-        let (port, server) = serve_stream(2);
         let engine = DataEngine::open_persistent(&path).unwrap();
-        let imported = engine.import_source(source_request(ImportSelection::Full), "test-token", port).unwrap();
-        server.join().unwrap();
+        engine.set_sources(rows_source(2));
+        let imported = engine.import_source(source_request(ImportSelection::Full)).unwrap();
         drop(engine);
         let reopened = DataEngine::open_persistent(&path).unwrap();
         let saved = reopened.list_datasets("workspace-stream").unwrap();
@@ -4273,81 +3786,46 @@ mod tests {
     }
 
     #[test]
-    fn malformed_source_stream_rolls_back_and_allows_another_import() {
-        let engine = DataEngine::open_in_memory().unwrap();
-        let (port, server) = serve_custom_stream(vec![
-            serde_json::json!({
-                "type": "batch", "columns": [{"name": "id", "dataType": "bigint", "nullable": false}], "rows": [[1]]
-            }).to_string(),
-            "not-json".into(),
-        ]);
-        assert!(engine.import_source(source_request(ImportSelection::Full), "test-token", port).is_err());
-        server.join().unwrap();
+    fn a_failed_source_stream_publishes_nothing_and_allows_another_import() {
+        let sources = rows_source(5_000);
+        *sources.fail_after.lock().unwrap() = Some(1);
+        let engine = engine_with(sources.clone());
+        let error = engine.import_source(source_request(ImportSelection::Full)).unwrap_err();
+        assert!(error.contains("connection closed"), "{error}");
         assert!(engine.list_datasets("workspace-stream").unwrap().is_empty());
 
-        let (port, server) = serve_stream(2);
-        let dataset = engine.import_source(source_request(ImportSelection::Full), "test-token", port).unwrap();
-        server.join().unwrap();
-        assert_eq!(dataset.row_count, 2);
+        *sources.fail_after.lock().unwrap() = None;
+        let dataset = engine.import_source(source_request(ImportSelection::Full)).unwrap();
+        assert_eq!(dataset.row_count, 5_000);
         assert_eq!(engine.list_datasets("workspace-stream").unwrap().len(), 1);
     }
 
     #[test]
-    fn disconnected_source_stream_does_not_publish_a_partial_dataset() {
-        let engine = DataEngine::open_in_memory().unwrap();
-        let (port, server) = serve_custom_stream(vec![serde_json::json!({
-            "type": "batch", "columns": [{"name": "id", "dataType": "bigint", "nullable": false}], "rows": [[1]]
-        }).to_string()]);
-        assert!(engine.import_source(source_request(ImportSelection::Full), "test-token", port).is_err());
-        server.join().unwrap();
-        assert!(engine.list_datasets("workspace-stream").unwrap().is_empty());
-        assert_eq!(engine.query(QueryRequest {
-            operation_id: "after-disconnect".into(), workspace_id: "workspace-stream".into(),
-            sql: "SELECT 1".into(), limit: 1,
-        }).unwrap().rows, vec![vec![JsonValue::from(1)]]);
-    }
-
-    #[test]
-    fn rejects_an_oversized_stream_frame_before_reading_the_rest() {
-        let source = std::io::repeat(b'x').take(16 * 1024 * 1024 + 2);
-        let mut reader = BufReader::new(source);
-        assert!(read_stream_message(&mut reader).unwrap_err().contains("exceeds 16 MiB"));
-    }
-
-    #[test]
     fn imports_typed_source_stream_without_losing_exact_or_structured_values() {
-        let expected_time = "2026-09-25T14:03:12.123456-03:00";
-        let (port, server) = serve_custom_stream(vec![
-            serde_json::json!({
-                "type": "batch",
-                "columns": [
-                    {"name": "exact", "dataType": "decimal(30,8)", "nullable": false},
-                    {"name": "large", "dataType": "bigint", "nullable": false},
-                    {"name": "event_time", "dataType": "timestamp with time zone", "nullable": false},
-                    {"name": "payload", "dataType": "bytea", "nullable": false},
-                    {"name": "details", "dataType": "jsonb", "nullable": false},
-                    {"name": "missing", "dataType": "text", "nullable": true}
-                ],
-                "rows": [["12345678901234567890.12345678", "9007199254740993", expected_time,
-                    [0, 127, 255], {"estado": "SP", "ativo": true}, null]]
-            }).to_string(),
-            serde_json::json!({"type": "complete"}).to_string(),
-        ]);
-        let engine = DataEngine::open_in_memory().unwrap();
-        let dataset = engine.import_source(source_request(ImportSelection::Full), "test-token", port).unwrap();
-        server.join().unwrap();
+        let engine = engine_with(DuckSources::new("CREATE TABLE generated_rows AS SELECT
+            12345678901234567890.12345678::DECIMAL(30,8) AS exact,
+            9007199254740993::BIGINT AS large,
+            TIMESTAMPTZ '2026-09-25 14:03:12.123456-03:00' AS event_time,
+            '\\x00\\x7F\\xFF'::BLOB AS payload,
+            '{\"estado\": \"SP\", \"ativo\": true}' AS details,
+            NULL::VARCHAR AS missing"));
+        let mut request = source_request(ImportSelection::Full);
+        request.sql = "SELECT * FROM generated_rows".into();
+        let dataset = engine.import_source(request).unwrap();
         assert!(matches!(dataset.coverage, DatasetCoverage::Complete));
         let result = engine.query(QueryRequest {
             operation_id: "typed-source-read".into(), workspace_id: "workspace-stream".into(),
-            sql: format!("SELECT * FROM {}", dataset.relation_name), limit: 10,
+            sql: format!("SELECT exact::VARCHAR, large::VARCHAR, event_time = TIMESTAMPTZ '2026-09-25 17:03:12.123456+00',
+                payload = '\\x00\\x7F\\xFF'::BLOB, details, missing IS NULL FROM {}", dataset.relation_name), limit: 10,
         }).unwrap();
-        assert_eq!(result.rows[0][0], JsonValue::String("12345678901234567890.12345678".into()));
-        assert_eq!(result.rows[0][1], JsonValue::String("9007199254740993".into()));
-        assert_eq!(result.rows[0][2], JsonValue::String(expected_time.into()));
-        assert_eq!(result.rows[0][3], serde_json::json!([0, 127, 255]));
-        assert_eq!(serde_json::from_str::<JsonValue>(result.rows[0][4].as_str().unwrap()).unwrap(),
-            serde_json::json!({"estado": "SP", "ativo": true}));
-        assert_eq!(result.rows[0][5], JsonValue::Null);
+        assert_eq!(result.rows[0], vec![
+            JsonValue::from("12345678901234567890.12345678"),
+            JsonValue::from("9007199254740993"),
+            JsonValue::Bool(true),
+            JsonValue::Bool(true),
+            JsonValue::from("{\"estado\": \"SP\", \"ativo\": true}"),
+            JsonValue::Bool(true),
+        ]);
     }
 
     #[test]
@@ -4378,12 +3856,10 @@ mod tests {
 
     #[test]
     fn imports_only_the_requested_first_rows_from_a_source_stream() {
-        let (port, server) = serve_stream(100);
-        let engine = DataEngine::open_in_memory().unwrap();
+        let engine = engine_with(rows_source(100));
         let dataset = engine
-            .import_source(source_request(ImportSelection::FirstN { rows: 3 }), "test-token", port)
+            .import_source(source_request(ImportSelection::FirstN { rows: 3 }))
             .unwrap();
-        server.join().unwrap();
 
         assert_eq!(dataset.row_count, 3);
         assert_eq!(dataset.scanned_rows, 3);
@@ -4404,13 +3880,11 @@ mod tests {
 
     #[test]
     fn imports_a_repeatable_reservoir_sample_from_a_source_stream() {
-        let (port, server) = serve_stream(100);
-        let engine = DataEngine::open_in_memory().unwrap();
+        let engine = engine_with(rows_source(100));
         let selection = ImportSelection::Reservoir { rows: 10, seed: 42 };
         let dataset = engine
-            .import_source(source_request(selection.clone()), "test-token", port)
+            .import_source(source_request(selection.clone()))
             .unwrap();
-        server.join().unwrap();
 
         assert_eq!(dataset.row_count, 10);
         assert_eq!(dataset.scanned_rows, 100);
@@ -4422,22 +3896,27 @@ mod tests {
             sql: format!("SELECT id FROM {}", dataset.relation_name),
             limit: 20,
         }).unwrap();
-        let expected = select_rows(
-            &(0..100).map(|id| vec![JsonValue::from(id)]).collect::<Vec<_>>(),
-            &selection,
-        ).unwrap();
-        assert_eq!(result.rows, expected);
+        let ids = result.rows.iter().map(|row| row[0].as_i64().unwrap()).collect::<HashSet<_>>();
+        assert_eq!(ids.len(), 10);
+        assert!(ids.iter().all(|id| (0..100).contains(id)));
+        // The same seed picks the same rows; another seed, others.
+        let again = engine.import_source(source_request(selection)).unwrap();
+        let other = engine.import_source(source_request(ImportSelection::Reservoir { rows: 10, seed: 7 })).unwrap();
+        let read = |name: &str| engine.query(QueryRequest {
+            operation_id: format!("reservoir-{name}"), workspace_id: "workspace-stream".into(),
+            sql: format!("SELECT id FROM {name}"), limit: 20,
+        }).unwrap().rows.iter().map(|row| row[0].as_i64().unwrap()).collect::<HashSet<_>>();
+        assert_eq!(read(&again.relation_name), ids);
+        assert_ne!(read(&other.relation_name), ids);
     }
 
     #[test]
     #[ignore = "five-million-row throughput benchmark; run explicitly on release candidates"]
     fn benchmarks_five_million_streamed_rows_without_grid_materialization() {
         let rows = 5_000_000;
-        let (port, server) = serve_stream(rows);
-        let engine = DataEngine::open_in_memory().unwrap();
+        let engine = engine_with(rows_source(rows));
         let started = std::time::Instant::now();
-        let dataset = engine.import_source(source_request(ImportSelection::Full), "test-token", port).unwrap();
-        server.join().unwrap();
+        let dataset = engine.import_source(source_request(ImportSelection::Full)).unwrap();
         assert_eq!(dataset.row_count, rows);
         eprintln!("five-million-row import: {:?}, {} bytes", started.elapsed(), dataset.approximate_bytes);
     }
@@ -4447,11 +3926,10 @@ mod tests {
     fn benchmarks_wide_rows_in_a_persistent_database() {
         let directory = create_temp_directory().unwrap();
         let path = directory.join("wide.duckdb");
-        let (port, server) = serve_wide_stream(20_000, 8 * 1024);
         let engine = DataEngine::open_persistent(&path).unwrap();
+        engine.set_sources(DuckSources::new("CREATE TABLE generated_rows AS SELECT range AS id, repeat(md5(range::VARCHAR), 256) AS payload FROM range(20000)"));
         let started = std::time::Instant::now();
-        let dataset = engine.import_source(source_request(ImportSelection::Full), "test-token", port).unwrap();
-        server.join().unwrap();
+        let dataset = engine.import_source(source_request(ImportSelection::Full)).unwrap();
         assert_eq!(dataset.row_count, 20_000);
         drop(engine);
         let disk_bytes = std::fs::metadata(&path).unwrap().len();
@@ -4785,15 +4263,16 @@ mod tests {
     #[test]
     fn rolls_back_failed_imports_and_disambiguates_duplicate_columns() {
         let engine = DataEngine::open_in_memory().unwrap();
-        let mut import = request("workspace-a");
-        import.columns[1].name = "id".into();
-        import.rows[0][0] = JsonValue::String("not-an-integer".into());
+        // A batch whose columns differ from the schema fails the whole import.
+        let mut import = ids("workspace-a", "orders", &[1]);
+        import.batches.push(request("workspace-a").batches.remove(0));
         assert!(engine.import_result(import).is_err());
         assert!(engine.list_datasets("workspace-a").unwrap().is_empty());
 
-        let mut import = request("workspace-a");
-        import.operation_id = "import-2".into();
-        import.columns[1].name = "id".into();
+        let import = result_request("workspace-a", "orders", vec![
+            ("id", Arc::new(arrow::array::Int32Array::from(vec![1])) as ArrayRef),
+            ("id", Arc::new(arrow::array::Int32Array::from(vec![2]))),
+        ]);
         let dataset = engine.import_result(import).unwrap();
         assert_eq!(dataset.columns[0].name, "id");
         assert_eq!(dataset.columns[1].name, "id_1");
@@ -4805,7 +4284,7 @@ mod tests {
         // Hold execution until cancellation has arrived, reproducing the startup race.
         let paused_connection = engine.inner.lock().unwrap();
         let worker = Arc::clone(&engine);
-        let query = thread::spawn(move || {
+        let query = std::thread::spawn(move || {
             worker.query(QueryRequest {
                 operation_id: "long-query".into(),
                 workspace_id: "workspace-a".into(),
@@ -4818,7 +4297,7 @@ mod tests {
             if engine.current_operation.lock().unwrap().as_deref() == Some("long-query") {
                 break;
             }
-            thread::sleep(Duration::from_millis(5));
+            std::thread::sleep(Duration::from_millis(5));
         }
         assert!(!engine.cancel("different-query").unwrap());
         assert!(engine.cancel("long-query").unwrap());
@@ -4832,26 +4311,11 @@ mod tests {
     }
 
     #[test]
-    fn supports_first_n_and_repeatable_reservoir_samples() {
-        let rows = (0..100)
-            .map(|value| vec![JsonValue::from(value)])
-            .collect::<Vec<_>>();
-        let first = select_rows(&rows, &ImportSelection::FirstN { rows: 3 }).unwrap();
-        assert_eq!(first, rows[..3]);
-        let selection = ImportSelection::Reservoir { rows: 10, seed: 42 };
-        let a = select_rows(&rows, &selection).unwrap();
-        let b = select_rows(&rows, &selection).unwrap();
-        assert_eq!(a, b);
-        assert_eq!(a.len(), 10);
-        assert_ne!(a, rows[..10]);
-    }
-    #[test]
     fn sample_budget_bounds_insert_replacement_and_peak() {
         assert_eq!(sample_bytes(4, 0, 3, 10).unwrap(), 7);
         assert_eq!(sample_bytes(7, 4, 2, 10).unwrap(), 5);
         assert!(sample_bytes(7, 4, 4, 10).is_err());
         assert!(sample_bytes(usize::MAX, 0, 1, usize::MAX).is_err());
-        assert!(retained_row_bytes(&[serde_json::json!([null, null, null])]) > 16);
     }
 
     #[test]
@@ -4915,19 +4379,14 @@ mod tests {
     #[test]
     fn wide_reservoir_stream_and_file_fail_without_publishing_and_recover() {
         use arrow::{array::StringArray, datatypes::{DataType, Field, Schema}, record_batch::RecordBatch};
-        let engine = DataEngine::open_in_memory().unwrap();
-        let wide = "x".repeat(MAX_CELL_BYTES);
-        let frames = (0..10).map(|_| serde_json::json!({
-            "type": "batch", "columns": [{"name": "id", "dataType": "text", "nullable": false}], "rows": [[wide]],
-        }).to_string()).chain(std::iter::once(serde_json::json!({"type": "complete"}).to_string())).collect();
-        let (port, server) = serve_custom_stream(frames);
-        let error = engine.import_source(source_request(ImportSelection::Reservoir { rows: 10, seed: 42 }), "test-token", port).unwrap_err();
+        let wide = "x".repeat(4 * 1024 * 1024);
+        let engine = engine_with(DuckSources::new(&format!("CREATE TABLE generated_rows AS SELECT '{wide}' AS id FROM range(10)")));
+        let error = engine.import_source(source_request(ImportSelection::Reservoir { rows: 10, seed: 42 })).unwrap_err();
         assert!(error.contains("memory budget"), "{error}");
-        let _ = server.join();
         assert!(engine.list_datasets("workspace-stream").unwrap().is_empty());
-        let (port, server) = serve_stream(3);
-        assert!(engine.import_source(source_request(ImportSelection::Reservoir { rows: 2, seed: 42 }), "test-token", port).is_ok());
-        server.join().unwrap();
+        let mut small = source_request(ImportSelection::Reservoir { rows: 2, seed: 42 });
+        small.sql = "SELECT 1 AS id UNION ALL SELECT 2 UNION ALL SELECT 3".into();
+        assert!(engine.import_source(small).is_ok());
         let directory = create_temp_directory().unwrap();
         let path = directory.join("wide.parquet");
         {
@@ -4959,40 +4418,6 @@ mod tests {
 #[cfg(test)]
 mod mongo_tests {
     use super::*;
-
-    #[test]
-    #[ignore = "requires a live backend RPC fixture connected to MongoDB"]
-    fn mongo_native_source_real_driver_and_duckdb() {
-        let port: u16 = std::env::var("OMNI_SQL_TEST_MONGO_SQL_PORT").expect("live backend port").parse().unwrap();
-        let token = std::env::var("OMNI_SQL_TEST_MONGO_SQL_TOKEN").expect("live backend token");
-        let database = std::env::var("OMNI_SQL_TEST_MONGO_SQL_DATABASE").expect("fixture database");
-        let engine = DataEngine::open_in_memory().unwrap();
-        let run = |sql: String, limit, explain| engine.query_mongo(MongoQueryRequest {
-            operation_id: "mongo-source-live".into(), connection_id: "mongo-source-live".into(), sql, limit, explain,
-        }, &token, port).unwrap();
-        let sql = format!("WITH itens AS (SELECT _id, data_evento, unnest(exames) AS exame FROM {database}.padronizacao WHERE list_contains(id_guia, '52712827')) SELECT _id, data_evento, exame.codigos[1] AS codigo, exame.nome_padronizado AS descricao FROM itens ORDER BY codigo");
-        let result = run(sql.clone(), 1, false);
-        assert_eq!(result.rows.len(), 1);
-        assert!(result.rows_more_available);
-        assert_eq!(result.rows[0][2], "40301605");
-        assert_eq!(result.rows[0][3], "colesterol");
-        assert!(result.rows[0][1].as_str().unwrap().contains("12:34:56.123"));
-        let equality = run(sql.replace("list_contains(id_guia, '52712827')", "id_guia = '52712827'"), 10, false);
-        assert_eq!(equality.rows.len(), 2);
-        assert_eq!(equality.rows[1][2], "40302040");
-        let empty = run(sql.replace("52712827", "absent"), 10, false);
-        assert!(empty.rows.is_empty());
-        let all_codes = run(format!("WITH itens AS (SELECT unnest(exames) AS exame FROM {database}.padronizacao WHERE id_guia = '52712827') SELECT unnest(exame.codigos) AS codigo FROM itens"), 10, false);
-        assert_eq!(all_codes.rows.len(), 3);
-        assert_eq!(all_codes.rows[1][0], "extra");
-        let count = run(format!("WITH itens AS (SELECT unnest(exames) AS exame FROM {database}.padronizacao WHERE id_guia = '52712827') SELECT count(*) AS total FROM itens"), 1, false);
-        assert_eq!(count.rows[0][0], 2);
-        let residual = run(format!("WITH itens AS (SELECT unnest(exames) AS exame FROM {database}.padronizacao WHERE id_guia = '52712827' AND length(etapa) > 3) SELECT exame.codigos[1] FROM itens WHERE list_contains(exame.codigos, '40302040')"), 10, false);
-        assert_eq!(residual.rows, vec![vec![serde_json::json!("40302040")]]);
-        let explained = run(sql, 10, true);
-        assert!(explained.rows.iter().any(|row| row[0] == "mongo_source_documents" && row[1] == "1"));
-        assert!(explained.rows.iter().any(|row| row[0] == "mongo_native" && row[1].as_str().unwrap().contains("IXSCAN")));
-    }
 
     fn exam_source(documents: JsonValue) -> MongoSqlSource {
         MongoSqlSource {
@@ -5101,69 +4526,14 @@ mod mongo_tests {
     fn mongo_sql_rejects_writes_and_indirect_queries_before_credentials() {
         let engine = DataEngine::open_in_memory().unwrap();
         for sql in ["INSERT INTO mongo.test.items VALUES (1)", "DELETE FROM mongo.test.items", "UPDATE mongo.test.items SET n=1", "DROP TABLE mongo.test.items", "COPY mongo.test.items TO 'x.json'", "ATTACH 'mongodb://localhost' AS other (TYPE MONGO)", "SELECT 1; DELETE FROM items", "WITH x AS (DELETE FROM items) SELECT * FROM x", "SELECT * FROM query('DELETE FROM items')", "SELECT * FROM \"query\"('DELETE FROM items')", "SELECT * FROM mongo_scan('mongodb://elsewhere', 'test', 'items')"] {
-            let error = engine.query_mongo(MongoQueryRequest { operation_id: format!("guard-{}", sql.len()), connection_id: "absent".into(), sql: sql.into(), limit: 100, explain: false }, "unused", 1).unwrap_err();
-            assert!(!error.contains("saved MongoDB"), "reached credentials for {sql}: {error}");
+            let error = engine.query_mongo(MongoQueryRequest { operation_id: format!("guard-{}", sql.len()), connection_id: "absent".into(), sql: sql.into(), limit: 100, explain: false }).unwrap_err();
+            assert!(!error.contains("source connections"), "reached the connection for {sql}: {error}");
         }
         assert!(validate_mongo_sql("WITH x AS (SELECT * FROM \"test\".\"items\") SELECT * FROM x").is_ok());
         let uri = mongo_connection_uri(&MongoCredentials { endpoint: "mongodb://localhost/test?authSource=admin".into(), user: "u@ser".into(), password: Some("p:'/?".into()) }).unwrap();
-        // Validate synthetic credentials separately without embedding a credential-bearing URI in source.
-        let parsed = reqwest::Url::parse(&uri).unwrap();
-        assert_eq!(parsed.username(), "u%40ser");
-        assert_eq!(parsed.password(), Some("p%3A%27%2F%3F"));
-        assert_eq!(parsed.host_str(), Some("localhost"));
-        assert_eq!(parsed.path(), "/test");
-        assert_eq!(parsed.query(), Some("authSource=admin"));
-    }
-
-    #[test]
-    #[ignore = "requires OMNI_SQL_TEST_MONGO_URI and community extension download access"]
-    fn mongo_sql_real_database_readonly_catalog() {
-        use std::io::Write;
-        use std::net::TcpListener;
-        let endpoint = std::env::var("OMNI_SQL_TEST_MONGO_URI").expect("MongoDB test URI");
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let credentials = MongoCredentials { endpoint: endpoint.clone(), user: std::env::var("OMNI_SQL_TEST_MONGO_USER").unwrap_or_default(), password: std::env::var("OMNI_SQL_TEST_MONGO_PASSWORD").ok() };
-        let direct_uri = mongo_connection_uri(&credentials).unwrap();
-        let server_uri = endpoint.clone();
-        let server_user = credentials.user;
-        let server_password = credentials.password;
-        let server = std::thread::spawn(move || {
-            for _ in 0..12 {
-                let (mut socket, _) = listener.accept().unwrap();
-                socket.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
-                let mut request = [0; 8192];
-                let length = socket.read(&mut request).unwrap();
-                assert!(String::from_utf8_lossy(&request[..length]).contains("Bearer test-token"));
-                let result = if String::from_utf8_lossy(&request[..length]).contains("query.mongoSqlSource") {
-                    serde_json::json!({ "source": null })
-                } else { serde_json::json!({ "endpoint": server_uri, "user": server_user, "password": server_password }) };
-                let payload = serde_json::json!({ "jsonrpc": "2.0", "id": 1, "result": result }).to_string();
-                write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", payload.len(), payload).unwrap();
-            }
-        });
-        let engine = DataEngine::open_in_memory().unwrap();
-        let result = engine.query_mongo(MongoQueryRequest { operation_id: "mongo-live-query".into(), connection_id: "test".into(), sql: "SELECT name FROM items ORDER BY name".into(), limit: 1, explain: false }, "test-token", port).unwrap();
-        assert_eq!(result.rows.len(), 1);
-        assert!(result.rows_more_available);
-        for (index, value) in ["'123'", "123"].into_iter().enumerate() {
-            let error = engine.query_mongo(MongoQueryRequest { operation_id: format!("mongo-array-invalid-{index}"), connection_id: "test".into(), sql: format!("SELECT * FROM items WHERE id_guia = {value}"), limit: 10, explain: false }, "test-token", port).unwrap_err();
-            assert!(error.contains("list_contains(field, value)"), "{error}");
-            assert!(error.contains("target type VARCHAR[]"), "{error}");
-        }
-        let result = engine.query_mongo(MongoQueryRequest { operation_id: "mongo-array-membership".into(), connection_id: "test".into(), sql: "SELECT name FROM items WHERE list_contains(id_guia, '456')".into(), limit: 10, explain: false }, "test-token", port).unwrap();
-        assert_eq!(result.rows, vec![vec![JsonValue::String("first".into())]]);
-        let result = engine.query_mongo(MongoQueryRequest { operation_id: "mongo-array-no-match".into(), connection_id: "test".into(), sql: "SELECT name FROM items WHERE list_contains(id_guia, 'missing')".into(), limit: 10, explain: false }, "test-token", port).unwrap();
-        assert!(result.rows.is_empty());
-        let plan = engine.query_mongo(MongoQueryRequest { operation_id: "mongo-live-explain".into(), connection_id: "test".into(), sql: "SELECT * FROM items LIMIT 1".into(), limit: 10, explain: true }, "test-token", port).unwrap();
-        assert!(plan.rows.iter().any(|row| row.iter().any(|value| value.as_str().is_some_and(|text| text.contains("MONGO_SCAN")))));
-        server.join().unwrap();
-        // Even a direct call bypassing the SQL guard cannot write to the attached catalog.
-        let connection = Connection::open_in_memory().unwrap();
-        connection.execute_batch("LOAD mongo;").unwrap();
-        connection.execute_batch(&format!("ATTACH '{}' AS mongo (TYPE MONGO, READ_ONLY); USE mongo", direct_uri.replace('\'', "''"))).unwrap();
-        for sql in ["INSERT INTO items (name) VALUES ('forbidden')", "DROP TABLE items", "CREATE TABLE forbidden AS SELECT 1 AS n"] {
-            assert!(connection.execute_batch(sql).is_err(), "read-only catalog accepted {sql}");
-        }
+        // Checked in parts, so no credential-bearing URI sits in the source.
+        let (userinfo, rest) = uri.strip_prefix("mongodb://").unwrap().split_once('@').unwrap();
+        assert_eq!(userinfo.split_once(':').unwrap(), ("u%40ser", "p%3A%27%2F%3F"));
+        assert_eq!(rest, "localhost/test?authSource=admin");
     }
 }

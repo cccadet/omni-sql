@@ -51,14 +51,25 @@ struct Inner {
     messages: Vec<String>,
 }
 
+/// Takes each batch instead of the result keeping it; returns false to stop
+/// the producer. May block, which slows the producer down.
+pub type BatchSink = Arc<dyn Fn(RecordBatch) -> bool + Send + Sync>;
+
 /// One statement's result. Shared between the query task (writer) and the
 /// UI (reader); cheap to clone.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ResultSet {
     inner: Arc<RwLock<Inner>>,
     pub sql: Arc<str>,
+    sink: Option<BatchSink>,
     budget_bytes: usize,
     max_rows: usize,
+}
+
+impl std::fmt::Debug for ResultSet {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ResultSet").field("sql", &self.sql).field("rows", &self.row_count()).field("state", &self.state()).finish()
+    }
 }
 
 impl ResultSet {
@@ -80,9 +91,16 @@ impl ResultSet {
                 messages: Vec::new(),
             })),
             sql: sql.into(),
+            sink: None,
             budget_bytes,
             max_rows,
         }
+    }
+
+    /// A result that hands its batches to `sink` as they arrive (streaming
+    /// imports), keeping only the schema and the counts.
+    pub fn streaming(sql: impl Into<Arc<str>>, sink: BatchSink) -> Self {
+        Self { sink: Some(sink), ..Self::with_budget(sql, usize::MAX, usize::MAX) }
     }
 
     // ───────── writer side
@@ -100,6 +118,11 @@ impl ResultSet {
         }
         if batch.num_rows() == 0 {
             return true;
+        }
+        if let Some(sink) = &self.sink {
+            g.rows += batch.num_rows();
+            drop(g);
+            return sink(batch);
         }
         let room = self.max_rows.saturating_sub(g.rows);
         let batch = if batch.num_rows() > room { batch.slice(0, room) } else { batch };

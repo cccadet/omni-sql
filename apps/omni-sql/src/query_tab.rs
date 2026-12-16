@@ -6,14 +6,16 @@ use std::sync::Arc;
 
 use futures::StreamExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Editor, EditorState, InputEvent};
+use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::resizable::{resizable_panel, v_resizable};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::table::{DataTable, TableEvent, TableState};
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, IconName, Sizable as _, WindowExt as _};
 use gpui_kit::*;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::component::Disableable as _;
+use gpui_kit::component::Selectable as _;
 use omni_core::{Dialect, ResultSet, ResultState};
 use omni_engine::{EditableResult, Engine, Run};
 use omni_sql::{RiskKind, RiskLevel, RowEdit};
@@ -29,6 +31,19 @@ pub enum QueryTabEvent {
     Changed,
     /// Open text (an execution plan, a definition) in a new tab.
     Open { title: String, text: String },
+    /// A dataset was added to local analysis: reload the DuckDB and S3 tables.
+    DatasetsChanged,
+}
+
+/// Where a result goes in local analysis.
+#[derive(Clone, Copy, PartialEq)]
+enum Destination {
+    /// A dataset of the DuckDB connection.
+    Local,
+    /// A copy of its rows S3 queries can join, as `local.<name>`.
+    JoinCopy,
+    /// Linked for S3 joins: each S3 query reads the rows it needs.
+    JoinLink,
 }
 
 pub struct QueryTab {
@@ -44,6 +59,8 @@ pub struct QueryTab {
     table: Option<(ResultSet, Entity<TableState<ResultTable>>)>,
     /// Whether the shown result can be edited, once it has finished.
     editable: Option<Result<EditableResult, String>>,
+    /// MongoDB tab: run read-only SQL over the collections in DuckDB.
+    mongo_sql: bool,
     _table_sub: Option<Subscription>,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
@@ -90,6 +107,7 @@ impl QueryTab {
             shown_failure: false,
             table: None,
             editable: None,
+            mongo_sql: false,
             _table_sub: None,
             focus: cx.focus_handle(),
             _subs: vec![sub],
@@ -175,7 +193,7 @@ impl QueryTab {
     }
 
     pub fn run_statement(&mut self, _: &RunStatement, window: &mut Window, cx: &mut Context<Self>) {
-        if self.dialect() == Dialect::MongoDb && self.convert_mongo_sql(window, cx) {
+        if self.dialect() == Dialect::MongoDb && !self.mongo_sql && self.convert_mongo_sql(window, cx) {
             return;
         }
         let sql = self.current_sql(cx);
@@ -285,9 +303,14 @@ impl QueryTab {
             old.cancel.cancel();
         }
         let (tx, mut rx) = futures::channel::mpsc::unbounded::<()>();
-        let run = self.engine.run(&conn, &self.id, &sql, Arc::new(move || {
+        let notify: omni_engine::Notify = Arc::new(move || {
             let _ = tx.unbounded_send(());
-        }));
+        });
+        let run = if self.mongo_sql && self.dialect() == Dialect::MongoDb {
+            self.engine.run_mongo_sql(&conn, &sql, notify)
+        } else {
+            self.engine.run(&conn, &self.id, &sql, notify)
+        };
         self.run = Some(run);
         self.selected_result = 0;
         self.shown_failure = false;
@@ -478,6 +501,62 @@ impl QueryTab {
         .detach();
     }
 
+    /// Asks for a dataset name, then sends the shown result to `to`.
+    fn send_to_analysis(&mut self, to: Destination, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(conn), Some((rs, _))) = (self.connection(), &self.table) else { return };
+        let rs = rs.clone();
+        let suggested: String = self.title.chars().map(|c| if c.is_alphanumeric() { c.to_ascii_lowercase() } else { '_' }).collect();
+        let name = cx.new(|cx| InputState::new(window, cx).default_value(suggested.trim_matches('_').to_string()));
+        let (title, note) = match to {
+            Destination::Local => ("Copy into DuckDB", "Every row of this result becomes a table of the DuckDB connection. A result cut short by the memory limit is read again from its connection, in full."),
+            Destination::JoinCopy => ("Copy for S3 joins", "The statement runs again on its connection and its rows are copied, for this session, as local.<name> in S3 queries."),
+            Destination::JoinLink => ("Link for S3 joins", "Only its columns are read now. Each S3 query that uses local.<name> reads the rows it needs from the connection, with its filters and join keys."),
+        };
+        let engine = self.engine.clone();
+        let this = cx.entity().downgrade();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let (name, engine, this, rs, conn) = (name.clone(), engine.clone(), this.clone(), rs.clone(), conn.clone());
+            dialog
+                .title(title)
+                .w(px(460.))
+                .child(v_flex().gap_2().child(div().text_sm().child(note)).child(Input::new(&name)))
+                .footer(
+                    h_flex()
+                        .gap_2()
+                        .justify_end()
+                        .child(Button::new("to-cancel").outline().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
+                        .child(Button::new("to-ok").primary().label(title).on_click(move |_, window, cx| {
+                            let name = name.read(cx).value().trim().to_string();
+                            if name.is_empty() {
+                                return;
+                            }
+                            window.close_dialog(cx);
+                            let rx = match to {
+                                Destination::Local => engine.import_result(&conn, &rs, &name),
+                                _ => engine.add_join_table(&conn, &rs.sql, &name, to == Destination::JoinLink),
+                            };
+                            window.push_notification(format!("{title}: {name}…"), cx);
+                            let this = this.clone();
+                            window
+                                .spawn(cx, async move |cx| {
+                                    let result = rx.await;
+                                    this.update_in(cx, |_, window, cx| match result {
+                                        Ok(Ok(d)) => {
+                                            let what = if d.linked { "linked".to_string() } else { format!("{} rows", d.row_count) };
+                                            window.push_notification(format!("{} ready: {what}", d.relation_name), cx);
+                                            cx.emit(QueryTabEvent::DatasetsChanged);
+                                        }
+                                        Ok(Err(e)) => window.push_notification(format!("{title} failed: {e:#}"), cx),
+                                        Err(_) => {}
+                                    })
+                                    .ok();
+                                })
+                                .detach();
+                        })),
+                )
+        });
+    }
+
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let engine = self.engine.clone();
         let conn = self.connection();
@@ -538,6 +617,20 @@ impl QueryTab {
                     .tooltip("Format SQL (Ctrl+Alt+L)")
                     .on_click(cx.listener(|this, _, window, cx| this.format(&FormatSql, window, cx))),
             )
+            .when(self.dialect() == Dialect::MongoDb, |el| {
+                el.child(
+                    Button::new("mongo-sql")
+                        .ghost()
+                        .small()
+                        .label("SQL mode")
+                        .selected(self.mongo_sql)
+                        .tooltip("Run read-only SQL over the collections (DuckDB). Off: SQL is converted to a MongoDB query.")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.mongo_sql = !this.mongo_sql;
+                            cx.notify();
+                        })),
+                )
+            })
             .child(div().flex_1())
             .child(
                 Button::new("connection")
@@ -676,6 +769,33 @@ impl QueryTab {
                                 .into_any_element(),
                         ),
                         None => None,
+                    })
+                    .when(!matches!(self.dialect(), Dialect::DuckDb | Dialect::S3), |el| {
+                        let view = cx.entity().downgrade();
+                        // Mongo SQL mode's statement runs in DuckDB, not on the connection.
+                        let rerunnable = !(self.mongo_sql && self.dialect() == Dialect::MongoDb);
+                        el.child(
+                            Button::new("to-duckdb")
+                                .ghost()
+                                .xsmall()
+                                .label("To DuckDB")
+                                .icon(IconName::ChevronDown)
+                                .disabled(!rs.has_columns() || !rs.state().is_finished())
+                                .dropdown_menu(move |menu, _, _| {
+                                    let item = |label: &'static str, to: Destination| {
+                                        let view = view.clone();
+                                        PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                                            view.update(cx, |this, cx| this.send_to_analysis(to, window, cx)).ok();
+                                        })
+                                    };
+                                    menu.item(item("Copy into DuckDB…", Destination::Local))
+                                        .when(rerunnable, |menu| {
+                                            menu.separator()
+                                                .item(item("Copy for S3 joins…", Destination::JoinCopy))
+                                                .item(item("Link for S3 joins…", Destination::JoinLink))
+                                        })
+                                }),
+                        )
                     })
                     .child(
                         Button::new("export")

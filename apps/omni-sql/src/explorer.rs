@@ -11,6 +11,7 @@ use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::tree::{tree, TreeEvent, TreeItem, TreeState};
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _};
 use gpui_kit::*;
+use gpui_kit::prelude::FluentBuilder as _;
 use omni_core::{ConnectionConfig, DefinitionKind, Dialect, RelationKind};
 use omni_engine::Engine;
 
@@ -191,6 +192,71 @@ impl Explorer {
         .detach();
     }
 
+    /// Reloads the tables of the DuckDB and S3 connections already loaded,
+    /// after a dataset was added or removed.
+    pub fn refresh_analysis(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for c in self.engine.connections() {
+            if matches!(c.dialect, Dialect::DuckDb | Dialect::S3) && !self.engine.catalog(&c.id).schemas.is_empty() {
+                self.refresh(c.id, window, cx);
+            }
+        }
+    }
+
+    /// Copies a CSV, Parquet or JSON file into the local datasets.
+    fn import_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some("Import".into()) });
+        let engine = self.engine.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else { return };
+            for path in paths {
+                let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("dataset").to_string();
+                let result = engine.import_file(path.clone(), &name).await;
+                this.update_in(cx, |_, window, cx| match result {
+                    Ok(Ok(d)) => window.push_notification(format!("{} imported: {} rows as {}", path.display(), d.row_count, d.relation_name), cx),
+                    Ok(Err(e)) => window.push_notification(format!("{}: {e:#}", path.display()), cx),
+                    Err(_) => {}
+                })
+                .ok();
+            }
+            this.update_in(cx, |this, window, cx| this.refresh_analysis(window, cx)).ok();
+        })
+        .detach();
+    }
+
+    fn drop_dataset(&mut self, relation: String, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.entity().downgrade();
+        let engine = self.engine.clone();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let (this, relation, engine) = (this.clone(), relation.clone(), engine.clone());
+            alert
+                .title(format!("Delete dataset “{relation}”?"))
+                .description("Its rows are removed from local.duckdb. The source it came from is not touched.")
+                .footer(
+                    h_flex()
+                        .gap_2()
+                        .justify_end()
+                        .child(Button::new("drop-cancel").outline().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
+                        .child(Button::new("drop-ok").danger().label("Delete").on_click(move |_, window, cx| {
+                            window.close_dialog(cx);
+                            let rx = engine.drop_dataset(&relation);
+                            let this = this.clone();
+                            window
+                                .spawn(cx, async move |cx| {
+                                    let result = rx.await;
+                                    this.update_in(cx, |this, window, cx| {
+                                        if let Ok(Err(e)) = result {
+                                            window.push_notification(format!("{e:#}"), cx);
+                                        }
+                                        this.refresh_analysis(window, cx);
+                                    })
+                                    .ok();
+                                })
+                                .detach();
+                        })),
+                )
+        });
+    }
+
     fn select_sql(dialect: Dialect, schema: &str, rel: &str) -> String {
         let q = |s: &str| omni_sql::SqlDialect::get(dialect).ident(s, true);
         let target = format!("{}.{}", q(schema), q(rel));
@@ -322,11 +388,17 @@ impl Render for Explorer {
                         let node = parse(&entry.item().id);
                         match node {
                             Node::Connection(c) | Node::Placeholder(c) => {
-                                let (v1, v2, v3, v4) = (view.clone(), view.clone(), view.clone(), view.clone());
+                                let (v1, v2, v3, v4, v5) = (view.clone(), view.clone(), view.clone(), view.clone(), view.clone());
                                 let (c1, c2, c3, c4) = (c.clone(), c.clone(), c.clone(), c.clone());
+                                let local = engine.connection(&c).is_some_and(|x| x.dialect == Dialect::DuckDb);
                                 menu.item(PopupMenuItem::new("New query").on_click(move |_, _, cx| {
                                     v1.update(cx, |_, cx| cx.emit(ExplorerEvent::NewQuery { conn: c1.clone(), title: "Query".into(), sql: String::new() })).ok();
                                 }))
+                                .when(local, |menu| {
+                                    menu.item(PopupMenuItem::new("Import file…").on_click(move |_, window, cx| {
+                                        v5.update(cx, |this, cx| this.import_file(window, cx)).ok();
+                                    }))
+                                })
                                 .item(PopupMenuItem::new("Refresh metadata").on_click(move |_, window, cx| {
                                     v2.update(cx, |this, cx| this.refresh(c2.clone(), window, cx)).ok();
                                 }))
@@ -345,9 +417,17 @@ impl Render for Explorer {
                                 let (c1, c2, s2, r1, r2) = (c.clone(), c.clone(), s.clone(), r.clone(), r.clone());
                                 let qualified = format!("{}.{}", omni_sql::SqlDialect::get(dialect).ident(&s, true), omni_sql::SqlDialect::get(dialect).ident(&r, true));
                                 let _ = cx;
+                                // A dataset: a table of the DuckDB connection, or under `local` in an S3 one.
+                                let dataset = (dialect == Dialect::DuckDb || (dialect == Dialect::S3 && s == "local")).then(|| r.clone());
+                                let v3 = view.clone();
                                 menu.item(PopupMenuItem::new("Select top 100").on_click(move |_, _, cx| {
                                     v1.update(cx, |_, cx| cx.emit(ExplorerEvent::NewQuery { conn: c1.clone(), title: r1.clone(), sql: sql.clone() })).ok();
                                 }))
+                                .when_some(dataset, |menu, relation| {
+                                    menu.item(PopupMenuItem::new("Delete dataset…").danger().on_click(move |_, window, cx| {
+                                        v3.update(cx, |this, cx| this.drop_dataset(relation.clone(), window, cx)).ok();
+                                    }))
+                                })
                                 .item(PopupMenuItem::new("Show DDL").on_click(move |_, window, cx| {
                                     let kind = if kind == RelationKind::View { DefinitionKind::View } else { DefinitionKind::Table };
                                     v2.update(cx, |this, cx| this.show_definition(c2.clone(), kind, s2.clone(), r2.clone(), window, cx)).ok();

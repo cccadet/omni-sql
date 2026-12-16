@@ -1,0 +1,19 @@
+[package]
+name = "omni-analysis"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Local analysis for omni-sql: DuckDB datasets, files, S3, DuckLake and linked source tables"
+
+[dependencies]
+# Same DuckDB as the previous app, so its local.duckdb opens unchanged.
+duckdb = { version = "~1.10506.1", features = ["bundled", "appender-arrow"] }
+arrow.workspace = true
+parquet = { version = "58", default-features = false, features = ["arrow", "snap"] }
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+tracing.workspace = true
+getrandom = "0.3"
+sha2 = "0.10"

@@ -95,7 +95,7 @@ services/jvm-sidecar        só JDBC, por stdio
   contar linhas encontradas (`CLIENT_FOUND_ROWS`, como o `mysql2` antigo).
   Cada edição entra no histórico. Depois de gravar, a consulta mostrada roda
   de novo.
-- Fora do escopo por ora: MongoDB, JDBC, ODBC e S3 (mensagem de não
+- Fora do escopo por ora: MongoDB, JDBC, ODBC, DuckDB e S3 (mensagem de não
   suportado), e edição em lote com uma transação para várias linhas.
 
 ## MongoDB
@@ -125,8 +125,53 @@ services/jvm-sidecar        só JDBC, por stdio
 - Autocomplete dentro do JSON (chaves do envelope, bancos, coleções,
   operações, campos amostrados, operadores e estágios), porte do
   `mongo-autocomplete.ts`. Explain usa `explain` com `queryPlanner`.
-- Pendente: modo SQL (DuckDB + extensão Mongo e o caminho combinado), na
-  etapa 6; visão de documentos (árvore) fica para o layout.
+- Modo SQL (botão "SQL mode" na barra de uma aba Mongo): o DuckDB roda SQL
+  somente leitura sobre as coleções (`<banco>.<coleção>`) pela extensão
+  `mongo` da comunidade, anexada `READ_ONLY`, como no app antigo; o
+  resultado vem em Arrow para a grade, com o limite de memória da grade.
+  O caminho combinado do app antigo (filtro empurrado para o Mongo por
+  `mongoSqlSourcePlan` e só os documentos filtrados no DuckDB) não foi
+  portado: `Sources::mongo_source` devolve `None` e a extensão lê a coleção.
+  Visão de documentos (árvore) fica para o layout.
+
+## Análise local (DuckDB e S3)
+
+- `omni-analysis` é o antigo `data_engine.rs` + `linked.rs` + `s3_info.rs`
+  do Tauri, com as mesmas regras (orçamentos, cancelamento, SQL só leitura,
+  amostras, proveniência, DuckLake, tabelas vinculadas). O que mudou: as
+  linhas não chegam mais como NDJSON do Node. A trait `Sources` (no crate)
+  entrega Arrow; o engine a implementa abrindo uma conexão própria por
+  leitura, numa thread com runtime Tokio de uma thread, e passa os blocos
+  por um canal de 2 posições (o DuckDB lento freia a origem; soltar o
+  iterador cancela a consulta). `ResultSet::streaming` repassa os blocos em
+  vez de guardá-los.
+- `local.duckdb` em `<dados>/omni-sql/analysis/` (ou `OMNI_SQL_ANALYSIS_DB`),
+  aberto no primeiro uso; o do app antigo (`<dados>/dev.omnisql/analysis/`,
+  ou `OMNI_SQL_LEGACY_ANALYSIS_DB`) é copiado uma vez.
+- Conexão **DuckDB**: os datasets locais (workspace `local-duckdb`) como
+  tabelas de `main`, consulta só leitura em Arrow direto para a grade.
+  Explorer: "Import file…" (CSV com `;`, tab ou `,` detectado no cabeçalho,
+  TSV, Parquet, JSON) e "Delete dataset…".
+- Conexão **S3**: buckets, região, endpoint opcional (MinIO/compatível),
+  chave de acesso no usuário e segredo no keyring; o formato das opções é o
+  do app antigo (`buckets`, `region`, `endpoint`, `ducklakeMappings`), então
+  conexões importadas funcionam. Tabelas detectadas como no
+  `detectS3Tables` (CSV, Parquet, Delta, Iceberg, DuckLake por mapeamento,
+  inclusive catálogo numa conexão PostgreSQL salva); a consulta só registra
+  as tabelas que cita (`selectReferencedS3Sources`). Datasets de junção
+  aparecem em `local`.
+- Grade: "To DuckDB" copia o resultado direto do Arrow (um resultado
+  truncado pelo limite de memória é lido de novo da conexão, inteiro);
+  "Copy for S3 joins" e "Link for S3 joins" rodam a consulta de novo na
+  conexão (cópia para a sessão, ou vínculo que busca só as linhas que cada
+  consulta S3 usa).
+- Desvios: os tipos da origem para as chaves de tabelas vinculadas vêm do
+  metadado `db_type` dos campos Arrow (antes, da resposta do backend). As
+  prévias em JSON (`query`, `query_page`, `query_s3`…) continuam no crate,
+  usadas por testes e pelo explain; a grade usa os caminhos Arrow. A edição
+  dos mapeamentos DuckLake no diálogo fica para o layout (conexões antigas
+  mantêm os seus). O JSON e o Parquet do DuckDB vêm de extensões baixadas
+  no primeiro uso, como no app antigo.
 
 ## Layout (etapa pendente)
 
@@ -174,7 +219,8 @@ IME/NVDA vem depois dele.
    o `winit`). Teste ao vivo: no Windows usa o driver "SQL Server" contra o
    SQL Server do fixture; em outros sistemas exige
    `OMNI_SQL_ODBC_CONNECTION` e, sem ela, é pulado com aviso.
-6. DuckDB/S3 (`omni-analysis`).
+6. **Feito (2026-12-16):** DuckDB/S3 (ver "Análise local"), com o modo SQL do
+   MongoDB. Testes ao vivo: `omni-engine/tests/live_analysis.rs`.
 7. JDBC pela JVM via stdio.
 8. MCP com `rmcp`.
 9. Remoção de Node, Tauri e React.

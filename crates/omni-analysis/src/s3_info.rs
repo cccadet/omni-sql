@@ -146,11 +146,10 @@ impl DataEngine {
                         info.total_bytes = non_negative(bytes);
                         info.last_modified = modified;
                     }
-                    if let Ok(mut statement) = remote.prepare(&format!("SELECT file FROM glob({pattern}) LIMIT 10000")) {
-                        if let Ok(paths) = statement.query_map([], |row| row.get::<_, String>(0)).and_then(Iterator::collect::<duckdb::Result<Vec<_>>>) {
+                    if let Ok(mut statement) = remote.prepare(&format!("SELECT file FROM glob({pattern}) LIMIT 10000"))
+                        && let Ok(paths) = statement.query_map([], |row| row.get::<_, String>(0)).and_then(Iterator::collect::<duckdb::Result<Vec<_>>>) {
                             info.partition_columns = hive_partition_keys(&paths);
                         }
-                    }
                     if matches!(request.format, S3Format::Parquet) {
                         info.row_count = optional_row(&remote, notes, "rows",
                             &format!("SELECT sum(num_rows)::BIGINT FROM parquet_file_metadata({pattern})"),

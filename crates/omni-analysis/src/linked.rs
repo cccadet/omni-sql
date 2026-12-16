@@ -25,7 +25,6 @@ const LINKED_CACHE_MAX_ENTRIES: usize = 32;
 const MAX_BIND_KEYS: usize = 100_000;
 const KEYS_PER_IN_LIST: usize = 1_000;
 const IN_LISTS_PER_QUERY: usize = 10;
-const LINKED_BATCH_SIZE: usize = 5_000;
 
 pub(super) struct LinkedCacheEntry {
     path: PathBuf,
@@ -53,11 +52,6 @@ pub struct LinkedFetch {
     pub cached_age_ms: Option<u64>,
 }
 
-pub(super) struct Backend<'a> {
-    pub token: &'a str,
-    pub port: u16,
-}
-
 // ---------------------------------------------------------------------------
 // Source column kinds and dialect rendering
 
@@ -81,7 +75,7 @@ fn source_kind(column: &DatasetColumn) -> Kind {
     if source.contains("clob") || source == "text" || source == "ntext" {
         return Kind::Other;
     }
-    if ["char", "string", "varchar"].iter().any(|word| source.contains(word)) {
+    if ["char", "string", "varchar", "utf8"].iter().any(|word| source.contains(word)) {
         return Kind::Text;
     }
     Kind::Other
@@ -171,8 +165,8 @@ fn collect_scans(node: &JsonValue, relation_name: &str, out: &mut Vec<ScanUse>) 
     match node {
         JsonValue::Array(items) => items.iter().for_each(|item| collect_scans(item, relation_name, out)),
         JsonValue::Object(object) => {
-            if let Some(extra) = object.get("extra_info").and_then(JsonValue::as_object) {
-                if extra.get("Table").and_then(JsonValue::as_str).is_some_and(|table| scans_linked_table(table, relation_name)) {
+            if let Some(extra) = object.get("extra_info").and_then(JsonValue::as_object)
+                && extra.get("Table").and_then(JsonValue::as_str).is_some_and(|table| scans_linked_table(table, relation_name)) {
                     let mut scan = ScanUse { projections: text_list(extra.get("Projections")), ..ScanUse::default() };
                     for filter in text_list(extra.get("Filters")) {
                         match filter.strip_prefix("optional:") {
@@ -182,7 +176,6 @@ fn collect_scans(node: &JsonValue, relation_name: &str, out: &mut Vec<ScanUse>) 
                     }
                     out.push(scan);
                 }
-            }
             if let Some(children) = object.get("children") { collect_scans(children, relation_name, out); }
         }
         _ => {}
@@ -798,11 +791,10 @@ fn plan_fetch_in(reader: &Connection, sql: &str, dataset: &DatasetRef, dialect: 
         }
         // Without usable keys (too many, or the partner holds no rows yet), the
         // source joins its own tables.
-        if keys.is_none() {
-            if let Some(partner) = &join.partner {
+        if keys.is_none()
+            && let Some(partner) = &join.partner {
                 semi = semi_join_subquery(reader, sql, dataset, &column, dialect, linking, partner)?.map(|subquery| (column.clone(), subquery));
             }
-        }
         if keys.is_some() || semi.is_some() { needed.push(column.name.clone()); }
     }
     let mut columns = if fetch_all {
@@ -872,11 +864,9 @@ impl DataEngine {
         sql: &str,
         datasets: &[DatasetRef],
         operation_id: &str,
-        backend: Option<&Backend<'_>>,
         refresh: bool,
     ) -> Result<Vec<LinkedFetch>, String> {
         if datasets.is_empty() { return Ok(Vec::new()); }
-        let backend = backend.ok_or("linked tables need the local backend")?;
         let names = datasets.iter().map(|dataset| dataset.relation_name.clone()).collect::<Vec<_>>();
         // The parse tree needs DuckDB's JSON extension; without it only phase 1 runs.
         let bind_join = reader.execute_batch("INSTALL json; LOAD json;").is_ok();
@@ -920,13 +910,7 @@ impl DataEngine {
                 (rows, Some(age))
             } else {
                 let staging = format!("omni_linked_fetch_{}", random_id()?.replace('-', ""));
-                reader.execute_batch(&format!(
-                    // A main-schema table: the appender does not see TEMP tables.
-                    "CREATE TABLE main.{} ({})",
-                    quote_identifier(&staging),
-                    plan.columns.iter().map(|column| format!("{} {}", quote_identifier(&column.name), column.data_type)).collect::<Vec<_>>().join(", ")
-                )).map_err(|error| format!("failed to stage linked rows: {error}"))?;
-                let rows = self.stream_linked(reader, &staging, &plan.columns, connection_id, &queries, operation_id, backend, plan.row_limit)?;
+let rows = self.stream_linked(reader, &staging, &plan.columns, connection_id, &queries, operation_id, plan.row_limit)?;
                 reader.execute_batch(&format!(
                     "INSERT INTO {target} ({column_list}) SELECT {column_list} FROM {}", quote_identifier(&staging)
                 )).map_err(|error| format!("failed to stage linked rows: {error}"))?;
@@ -973,6 +957,9 @@ impl DataEngine {
         Ok(count)
     }
 
+    /// Reads the linked rows into a new `main` table of `reader` (the
+    /// appender does not see TEMP tables), typed as the source returns them;
+    /// the caller's INSERT casts them to the linked table's columns.
     #[allow(clippy::too_many_arguments)]
     fn stream_linked(
         &self,
@@ -982,64 +969,53 @@ impl DataEngine {
         connection_id: &str,
         queries: &[String],
         operation_id: &str,
-        backend: &Backend<'_>,
         row_limit: Option<usize>,
     ) -> Result<usize, String> {
-        *self.source_cancellation.lock().map_err(|_| "source cancellation lock is poisoned")? = Some(SourceCancellation {
-            operation_id: operation_id.to_string(), connection_id: connection_id.to_string(),
-            backend_token: backend.token.to_string(), backend_port: backend.port,
-        });
-        let _source_guard = SourceCancellationGuard { slot: &self.source_cancellation };
-        let client = reqwest::blocking::Client::builder()
-            .connect_timeout(std::time::Duration::from_secs(5))
-            .timeout(std::time::Duration::from_secs(60 * 60))
-            .build()
-            .map_err(|error| format!("failed to create linked source client: {error}"))?;
-        let mut appender = reader.appender(staging)
-            .map_err(|error| format!("failed to open linked staging: {error}"))?;
+        let create = |fields: Vec<(String, String)>| reader.execute_batch(&format!(
+            "CREATE TABLE main.{} ({})",
+            quote_identifier(staging),
+            fields.iter().map(|(name, data_type)| format!("{} {data_type}", quote_identifier(name))).collect::<Vec<_>>().join(", ")
+        )).map_err(|error| format!("failed to stage linked rows: {error}"));
+        let mut created = false;
         let mut rows = 0_usize;
         let mut bytes = 0_usize;
-        'queries: for query in queries {
-            let response = client.post(format!("http://127.0.0.1:{}/analysis/stream", backend.port))
-                .bearer_auth(backend.token)
-                .json(&serde_json::json!({ "connectionId": connection_id, "sql": query, "batchSize": LINKED_BATCH_SIZE }))
-                .send()
-                .map_err(|error| format!("failed to read linked table: {error}"))?;
-            if !response.status().is_success() {
-                let status = response.status();
-                let detail = response.json::<JsonValue>().ok()
-                    .and_then(|body| body.get("error").and_then(JsonValue::as_str).map(str::to_owned));
-                return Err(format!("linked table query failed: {}", detail.unwrap_or_else(|| format!("HTTP {status}"))));
-            }
-            let mut reader_stream = BufReader::new(response);
-            let mut complete = false;
-            while let Some(message) = read_stream_message(&mut reader_stream)? {
-                if self.cancel_requested.load(Ordering::Acquire) { return Err("analytical operation cancelled".to_string()); }
-                match message {
-                    StreamMessage::Batch { columns: source_columns, rows: batch } => {
-                        if source_columns.len() != columns.len() {
-                            return Err("linked table returned unexpected columns".to_string());
-                        }
-                        for row in batch {
-                            // Dropping the response closes the stream, which stops the source query.
-                            if row_limit.is_some_and(|limit| rows >= limit) { break 'queries; }
-                            rows += 1;
-                            validate_stream_row(&row, columns.len(), rows)?;
-                            bytes = bytes.saturating_add(measure_row(&row)?);
-                            if bytes > MAX_DATASET_BYTES {
-                                return Err(format!("linked table rows exceed the {MAX_DATASET_BYTES} byte budget; add filters on it"));
-                            }
-                            append_row(&mut appender, &row, columns, rows)?;
-                        }
-                        self.update_progress(rows, rows, bytes);
-                    }
-                    StreamMessage::Complete => { complete = true; break; }
-                    StreamMessage::Error { error } => return Err(format!("linked table query failed: {error}")),
+        for query in queries {
+            let complete = self.with_source_stream(operation_id, connection_id, query, |stream| {
+                if stream.schema.fields().len() != columns.len() {
+                    return Err("linked table returned unexpected columns".to_string());
                 }
-            }
-            if !complete { return Err("linked table stream ended before completion".to_string()); }
+                if !created {
+                    // Named as the plan names them: the source may change the case.
+                    let types = normalize_arrow_columns(stream.schema.fields())?;
+                    create(columns.iter().zip(types).map(|(column, source)| (column.name.clone(), source.data_type)).collect())?;
+                    created = true;
+                }
+                let mut appender = reader.appender(staging)
+                    .map_err(|error| format!("failed to open linked staging: {error}"))?;
+                for batch in stream.batches {
+                    if self.cancel_requested.load(Ordering::Acquire) { return Err("analytical operation cancelled".to_string()); }
+                    let mut batch = crate::conform_batch(batch.map_err(|error| format!("linked table query failed: {error}"))?)?;
+                    // Returning early drops the stream, which stops the source query.
+                    let reached = row_limit.is_some_and(|limit| rows + batch.num_rows() >= limit);
+                    if let Some(limit) = row_limit { batch = batch.slice(0, batch.num_rows().min(limit - rows)); }
+                    rows += batch.num_rows();
+                    bytes = bytes.saturating_add(batch.get_array_memory_size());
+                    if bytes > MAX_DATASET_BYTES {
+                        return Err(format!("linked table rows exceed the {MAX_DATASET_BYTES} byte budget; add filters on it"));
+                    }
+                    appender.append_record_batch(batch).map_err(|error| format!("failed to stage linked rows: {error}"))?;
+                    self.update_progress(rows, rows, bytes);
+                    if reached {
+                        return appender.flush().map(|_| false).map_err(|error| format!("failed to stage linked rows: {error}"));
+                    }
+                }
+                appender.flush().map(|_| true).map_err(|error| format!("failed to stage linked rows: {error}"))
+            })?;
+            if !complete { break; }
         }
-        appender.flush().map_err(|error| format!("failed to stage linked rows: {error}"))?;
+        if !created {
+            create(columns.iter().map(|column| (column.name.clone(), column.data_type.clone())).collect())?;
+        }
         Ok(rows)
     }
 }
@@ -1139,67 +1115,29 @@ mod tests {
         assert_eq!(plan.columns.iter().map(|column| column.name.as_str()).collect::<Vec<_>>(), ["SK_DOCUMENTO", "NM"]);
     }
 
-    /// A stand-in for the backend's /analysis/stream over a DuckDB "source"
-    /// that holds DW.DIM_DOCUMENTO; numbers come back as text, like Oracle NUMBER.
-    fn serve_source() -> (u16, std::sync::Arc<Mutex<Vec<String>>>) {
-        use std::io::{Read, Write};
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let received = std::sync::Arc::new(Mutex::new(Vec::<String>::new()));
-        let log = received.clone();
-        std::thread::spawn(move || {
-            let source = Connection::open_in_memory().unwrap();
-            source.execute_batch("CREATE SCHEMA DW; CREATE TABLE DW.DIM_DOCUMENTO AS
-                SELECT range AS SK_DOCUMENTO, 'doc ' || range AS NM, 'x' AS OBS FROM range(1, 1001);
-                CREATE TABLE DW.DOC_ITEM AS SELECT range % 1000 + 1 AS SK_DOCUMENTO, 'item ' || range AS VL FROM range(3000)").unwrap();
-            let types = |name: &str| if name == "SK_DOCUMENTO" { "number" } else { "varchar2" };
-            for socket in listener.incoming() {
-                let mut socket = socket.unwrap();
-                let mut request = Vec::new();
-                let mut buffer = [0_u8; 65536];
-                let body = loop {
-                    let read = socket.read(&mut buffer).unwrap();
-                    request.extend_from_slice(&buffer[..read]);
-                    let text = String::from_utf8_lossy(&request).to_string();
-                    if let Some((head, body)) = text.split_once("\r\n\r\n") {
-                        let length = head.lines().find_map(|line| line.to_ascii_lowercase().strip_prefix("content-length:").map(|value| value.trim().parse::<usize>().unwrap())).unwrap();
-                        if body.len() >= length { break body.to_string(); }
-                    }
-                };
-                let input: JsonValue = serde_json::from_str(&body).unwrap();
-                let sql = input["sql"].as_str().unwrap().to_string();
-                log.lock().unwrap().push(sql.clone());
-                let names = source.prepare(&format!("DESCRIBE {sql}")).unwrap()
-                    .query_map([], |row| row.get::<_, String>(0)).unwrap().map(Result::unwrap).collect::<Vec<_>>();
-                let casts = names.iter().map(|name| format!("CAST(\"{name}\" AS VARCHAR)")).collect::<Vec<_>>().join(", ");
-                let rows = source.prepare(&format!("SELECT {casts} FROM ({sql}) omni_check")).unwrap()
-                    .query_map([], |row| (0..names.len()).map(|index| row.get::<_, Option<String>>(index)).collect::<Result<Vec<_>, _>>()).unwrap()
-                    .map(Result::unwrap).collect::<Vec<_>>();
-                let columns = names.iter().map(|name| serde_json::json!({ "name": name, "dataType": types(name), "nullable": true })).collect::<Vec<_>>();
-                write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nConnection: close\r\n\r\n").unwrap();
-                writeln!(socket, "{}", serde_json::json!({ "type": "batch", "columns": columns, "rows": rows })).unwrap();
-                writeln!(socket, "{{\"type\":\"complete\"}}").unwrap();
-            }
-        });
-        (port, received)
+    /// A DuckDB "source" holding DW.DIM_DOCUMENTO and DW.DOC_ITEM; numbers
+    /// come back as text, like Oracle NUMBER read as text.
+    fn linked_engine() -> (DataEngine, std::sync::Arc<crate::tests::DuckSources>) {
+        let sources = crate::tests::DuckSources::new("CREATE SCHEMA DW; CREATE TABLE DW.DIM_DOCUMENTO AS
+            SELECT range::VARCHAR AS SK_DOCUMENTO, 'doc ' || range AS NM, 'x' AS OBS FROM range(1, 1001);
+            CREATE TABLE DW.DOC_ITEM AS SELECT (range % 1000 + 1)::VARCHAR AS SK_DOCUMENTO, 'item ' || range AS VL FROM range(3000)");
+        *sources.db_types.lock().unwrap() = [("SK_DOCUMENTO", "number"), ("NM", "varchar2"), ("OBS", "varchar2"), ("VL", "varchar2")]
+            .map(|(name, db_type)| (name.to_string(), db_type.to_string())).into();
+        let engine = DataEngine::open_in_memory().unwrap();
+        engine.set_sources(sources.clone());
+        (engine, sources)
     }
-
     #[test]
     fn s3_catalog_query_fetches_only_the_join_keys_of_a_linked_table_and_reuses_them() {
-        let (port, received) = serve_source();
-        let engine = DataEngine::open_in_memory().unwrap();
+        let (engine, sources) = linked_engine();
+        let received = &sources.received;
         let linked = engine.link_source(SourceLinkRequest {
             operation_id: "link-dim".into(), name: "dim_documento".into(), connection_id: "oracle".into(),
             sql: "SELECT * FROM \"DW\".\"DIM_DOCUMENTO\";".into(), dialect: "oracle".into(),
-        }, "token", port).unwrap();
+        }).unwrap();
         assert!(linked.linked);
         assert_eq!(linked.columns.iter().map(|column| column.data_type.as_str()).collect::<Vec<_>>(), ["VARCHAR", "VARCHAR", "VARCHAR"]);
-        engine.import_result(ImportResultRequest {
-            operation_id: "fact".into(), workspace_id: "federated".into(), name: "fato".into(),
-            columns: vec![ImportColumn { name: "id".into(), data_type: "INTEGER".into(), nullable: false }],
-            rows: (1..=10).map(|id| vec![JsonValue::from(id)]).collect(), rows_more_available: false,
-            source_connection_id: None, source_sql: None, selection: ImportSelection::Full,
-        }).unwrap();
+        engine.import_result(crate::tests::ids("federated", "fato", &(1..=10).collect::<Vec<_>>())).unwrap();
         let request = || S3CatalogQueryRequest {
             operation_id: "linked-query".into(), workspace_id: "s3".into(), sources: vec![],
             region: String::new(), endpoint: None, access_key_id: None, secret_access_key: None,
@@ -1209,7 +1147,7 @@ mod tests {
         };
         let expected = [1, 4, 7, 10].map(|id| vec![JsonValue::from(id), JsonValue::from(format!("doc {id}"))]).to_vec();
 
-        let first = engine.query_s3_catalog(request(), Some(("token", port))).unwrap();
+        let first = engine.query_s3_catalog(request()).unwrap();
         assert_eq!(first.rows, expected);
         let fetch = &first.linked_fetches[0];
         assert_eq!((fetch.rows, fetch.fetched_columns, fetch.total_columns, fetch.cached_age_ms), (4, 2, 3, None));
@@ -1222,11 +1160,11 @@ mod tests {
 
         // The same query within the TTL reuses the fetched rows; refresh reads the source again.
         let requests = received.lock().unwrap().len();
-        let second = engine.query_s3_catalog(request(), Some(("token", port))).unwrap();
+        let second = engine.query_s3_catalog(request()).unwrap();
         assert_eq!(second.rows, expected);
         assert!(second.linked_fetches[0].cached_age_ms.is_some());
         assert_eq!(received.lock().unwrap().len(), requests);
-        let refreshed = engine.query_s3_catalog(S3CatalogQueryRequest { refresh_linked: true, ..request() }, Some(("token", port))).unwrap();
+        let refreshed = engine.query_s3_catalog(S3CatalogQueryRequest { refresh_linked: true, ..request() }).unwrap();
         assert_eq!(refreshed.rows, expected);
         assert_eq!(received.lock().unwrap().len(), requests + 1);
 
@@ -1321,13 +1259,13 @@ mod tests {
 
     #[test]
     fn s3_catalog_query_over_two_linked_tables_fetches_only_joined_rows() {
-        let (port, received) = serve_source();
-        let engine = DataEngine::open_in_memory().unwrap();
+        let (engine, sources) = linked_engine();
+        let received = &sources.received;
         for (name, table) in [("dim_documento", "DIM_DOCUMENTO"), ("doc_item", "DOC_ITEM")] {
             engine.link_source(SourceLinkRequest {
                 operation_id: format!("link-{name}"), name: name.into(), connection_id: "oracle".into(),
                 sql: format!("SELECT * FROM \"DW\".\"{table}\""), dialect: "oracle".into(),
-            }, "token", port).unwrap();
+            }).unwrap();
         }
         let requests = received.lock().unwrap().len();
         let result = engine.query_s3_catalog(S3CatalogQueryRequest {
@@ -1336,7 +1274,7 @@ mod tests {
             sql: "SELECT d.NM, i.VL FROM dim_documento d JOIN doc_item i ON i.SK_DOCUMENTO = d.SK_DOCUMENTO \
                   WHERE d.NM = 'doc 7' ORDER BY i.VL".into(),
             limit: 100, refresh_linked: false,
-        }, Some(("token", port))).unwrap();
+        }).unwrap();
         assert_eq!(result.rows, ["item 1006", "item 2006", "item 6"].map(|item| vec![JsonValue::from("doc 7"), JsonValue::from(item)]).to_vec());
         let rows = result.linked_fetches.iter().map(|fetch| (fetch.relation_name.as_str(), fetch.rows)).collect::<Vec<_>>();
         assert!(rows.contains(&("dim_documento", 1)) && rows.contains(&("doc_item", 3)), "{rows:?}");

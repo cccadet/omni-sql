@@ -17,8 +17,18 @@ use omni_engine::Engine;
 type OnSaved = Rc<dyn Fn(String, &mut Window, &mut App)>;
 
 /// Dialects with a native driver today.
-const SUPPORTED: [Dialect; 8] =
-    [Dialect::Postgres, Dialect::MySql, Dialect::MariaDb, Dialect::SqlServer, Dialect::Oracle, Dialect::Sqlite, Dialect::MongoDb, Dialect::Odbc];
+const SUPPORTED: [Dialect; 10] = [
+    Dialect::Postgres,
+    Dialect::MySql,
+    Dialect::MariaDb,
+    Dialect::SqlServer,
+    Dialect::Oracle,
+    Dialect::Sqlite,
+    Dialect::MongoDb,
+    Dialect::Odbc,
+    Dialect::DuckDb,
+    Dialect::S3,
+];
 
 pub struct ConnectionDialog {
     engine: Engine,
@@ -29,6 +39,9 @@ pub struct ConnectionDialog {
     user: Entity<InputState>,
     password: Entity<InputState>,
     environment: Entity<InputState>,
+    /// S3: region and a custom endpoint (MinIO and other S3-compatible stores).
+    region: Entity<InputState>,
+    s3_endpoint: Entity<InputState>,
     encrypt: bool,
     trust_cert: bool,
     status: Option<(bool, String)>,
@@ -84,7 +97,14 @@ impl ConnectionDialog {
             cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(value))
         };
         let label = input("My database", &c.label, window, cx);
-        let endpoint = input("", &c.endpoint, window, cx);
+        let text = |key: &str| match c.options.get(key) {
+            Some(OptionValue::Text(t)) => t.clone(),
+            _ => String::new(),
+        };
+        let buckets: Vec<String> = serde_json::from_str(&text("buckets")).unwrap_or_default();
+        let endpoint = input("", &if buckets.is_empty() { c.endpoint.clone() } else { buckets.join(" ") }, window, cx);
+        let region = input("us-east-1", &text("region"), window, cx);
+        let s3_endpoint = input("http://localhost:9000  (empty for AWS)", &text("endpoint"), window, cx);
         let user = input("user", &c.user, window, cx);
         let environment = input("development, staging, production…", c.environment().unwrap_or(""), window, cx);
         let password = cx.new(|cx| {
@@ -103,6 +123,8 @@ impl ConnectionDialog {
             user,
             password,
             environment,
+            region,
+            s3_endpoint,
             status: None,
             busy: false,
         };
@@ -117,6 +139,8 @@ impl ConnectionDialog {
             Dialect::Oracle => "host:1521/service  (e.g. localhost:1521/XEPDB1)".to_string(),
             Dialect::Odbc => "DSN name, or DRIVER={…};SERVER=…;DATABASE=…  (user and password below)".to_string(),
             Dialect::MongoDb => "mongodb://host:27017/[database][?authSource=admin]  (user and password below)".to_string(),
+            Dialect::S3 => "s3://bucket  s3://another-bucket".to_string(),
+            Dialect::DuckDb => String::new(),
             d => format!("host:{}/database  or  {}://…", d.default_port().unwrap_or(0), if d == Dialect::Postgres { "postgres" } else { "mysql" }),
         };
         self.endpoint.update(cx, |s, cx| s.set_placeholder(hint, window, cx));
@@ -127,9 +151,40 @@ impl ConnectionDialog {
         c.dialect = self.dialect;
         c.endpoint = self.endpoint.read(cx).value().trim().to_string();
         c.user = self.user.read(cx).value().trim().to_string();
+        match self.dialect {
+            // The local datasets: nothing to connect to.
+            Dialect::DuckDb => {
+                c.endpoint = "local.duckdb".into();
+                c.user.clear();
+            }
+            Dialect::S3 => {
+                let buckets: Vec<String> = c.endpoint.split([' ', ',', '\n']).filter(|b| !b.is_empty()).map(|b| b.trim_end_matches('/').to_string()).collect();
+                if let Some(b) = buckets.iter().find(|b| !b.starts_with("s3://") || b.len() <= 5) {
+                    return Err(format!("{b} is not a bucket URI such as s3://bucket."));
+                }
+                c.endpoint = buckets.first().cloned().unwrap_or_default();
+                c.options.insert("buckets".into(), OptionValue::Text(serde_json::to_string(&buckets).unwrap_or_default()));
+                for (key, input) in [("region", &self.region), ("endpoint", &self.s3_endpoint)] {
+                    let value = input.read(cx).value().trim().to_string();
+                    if value.is_empty() {
+                        c.options.remove(key);
+                    } else {
+                        c.options.insert(key.into(), OptionValue::Text(value));
+                    }
+                }
+            }
+            _ => {}
+        }
         let label = self.label.read(cx).value().trim().to_string();
-        c.label = if label.is_empty() { c.endpoint.clone() } else { label };
+        c.label = if label.is_empty() {
+            if self.dialect == Dialect::DuckDb { "Local DuckDB".into() } else { c.endpoint.clone() }
+        } else {
+            label
+        };
         if c.endpoint.is_empty() {
+            if self.dialect == Dialect::S3 {
+                return Err("Enter at least one bucket, such as s3://bucket.".into());
+            }
             return Err(if self.dialect == Dialect::Sqlite { "Choose a database file." } else { "Enter the server address." }.into());
         }
         let env = self.environment.read(cx).value().trim().to_string();
@@ -236,17 +291,40 @@ impl Render for ConnectionDialog {
                 ),
             )
             .child(Self::field("Name", &self.label))
-            .child(Self::field(if dialect == Dialect::Sqlite { "File" } else { "Server" }, &self.endpoint))
-            .when(dialect != Dialect::Sqlite, |el| {
+            .when(dialect == Dialect::DuckDb, |el| {
+                el.child(div().text_sm().text_color(cx.theme().muted_foreground).child(
+                    "The datasets imported on this computer: query results, files and tables copied for joins. They are kept in local.duckdb.",
+                ))
+            })
+            .when(dialect != Dialect::DuckDb, |el| {
+                el.child(Self::field(
+                    match dialect {
+                        Dialect::Sqlite => "File",
+                        Dialect::S3 => "Buckets",
+                        _ => "Server",
+                    },
+                    &self.endpoint,
+                ))
+            })
+            .when(dialect == Dialect::S3, |el| {
                 el.child(
                     h_flex()
                         .gap_2()
-                        .child(div().flex_1().child(Self::field("User", &self.user)))
+                        .child(div().flex_1().child(Self::field("Region", &self.region)))
+                        .child(div().flex_1().child(Self::field("Endpoint (optional)", &self.s3_endpoint))),
+                )
+            })
+            .when(!matches!(dialect, Dialect::Sqlite | Dialect::DuckDb), |el| {
+                let (user, password) = if dialect == Dialect::S3 { ("Access key ID", "Secret access key") } else { ("User", "Password") };
+                el.child(
+                    h_flex()
+                        .gap_2()
+                        .child(div().flex_1().child(Self::field(user, &self.user)))
                         .child(
                             div().flex_1().child(
                                 v_flex()
                                     .gap_1()
-                                    .child(div().text_sm().child("Password"))
+                                    .child(div().text_sm().child(password))
                                     .child(Input::new(&self.password).mask_toggle()),
                             ),
                         ),

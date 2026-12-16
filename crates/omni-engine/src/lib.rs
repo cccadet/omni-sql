@@ -7,6 +7,8 @@
 //! `ResultSet`s they can read while rows are still arriving, and futures
 //! that work on any executor (GPUI's included).
 
+mod analysis;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
@@ -18,7 +20,11 @@ use omni_sql::Catalog;
 use omni_store::{secrets, HistoryEntry, Store};
 use parking_lot::{Mutex, RwLock};
 
+pub use analysis::{JOIN_WORKSPACE, LOCAL_WORKSPACE};
+pub use omni_analysis;
 pub use omni_store;
+
+use omni_analysis::DataEngine;
 
 type Session = Arc<tokio::sync::Mutex<Option<Box<dyn Connection>>>>;
 
@@ -70,11 +76,30 @@ pub struct Engine {
     rt: Arc<tokio::runtime::Runtime>,
     store: Store,
     conns: Arc<RwLock<HashMap<String, Arc<ConnEntry>>>>,
+    /// Local analysis (DuckDB), opened on first use.
+    analysis: Arc<Mutex<Option<Arc<DataEngine>>>>,
+}
+
+/// What a driver needs to open `e`, password from the keyring included.
+fn connect_params(e: &ConnEntry) -> Result<ConnectParams> {
+    let password = {
+        let mut cached = e.password.lock();
+        match cached.as_ref() {
+            Some(p) => p.clone(),
+            None => {
+                let p = secrets::get(&e.config.read())?;
+                *cached = Some(p.clone());
+                p
+            }
+        }
+    };
+    Ok(ConnectParams { config: e.config.read().clone(), password })
 }
 
 fn default_schemas(config: &ConnectionConfig) -> Vec<String> {
     match config.dialect {
-        Dialect::Postgres | Dialect::DuckDb => vec!["public".into()],
+        Dialect::Postgres => vec!["public".into()],
+        Dialect::DuckDb => vec!["main".into()],
         Dialect::SqlServer => vec!["dbo".into()],
         Dialect::Sqlite => vec!["main".into()],
         Dialect::Oracle => vec![config.user.to_uppercase()],
@@ -113,7 +138,7 @@ impl Engine {
             .thread_name("omni-db")
             .enable_all()
             .build()?;
-        let engine = Self { rt: Arc::new(rt), store, conns: Default::default() };
+        let engine = Self { rt: Arc::new(rt), store, conns: Default::default(), analysis: Default::default() };
         for c in engine.store.connections()? {
             engine.install(c);
         }
@@ -219,18 +244,33 @@ impl Engine {
         self.entry(id).ok().and_then(|e| *e.synced_at.read())
     }
 
-    fn password(&self, e: &ConnEntry) -> Result<Option<String>> {
-        let mut cached = e.password.lock();
-        if let Some(p) = cached.as_ref() {
-            return Ok(p.clone());
-        }
-        let p = secrets::get(&e.config.read())?;
-        *cached = Some(p.clone());
-        Ok(p)
+    fn params(&self, e: &ConnEntry) -> Result<ConnectParams> {
+        connect_params(e)
     }
 
-    fn params(&self, e: &ConnEntry) -> Result<ConnectParams> {
-        Ok(ConnectParams { config: e.config.read().clone(), password: self.password(e)? })
+    /// The local analysis engine (`local.duckdb`), opened (and the previous
+    /// app's copied) on first use.
+    pub fn analysis(&self) -> Result<Arc<DataEngine>> {
+        let mut slot = self.analysis.lock();
+        if let Some(data) = slot.as_ref() {
+            return Ok(data.clone());
+        }
+        let path = analysis::default_path();
+        let open = || analysis::open(&path, self.conns.clone());
+        // Opening may copy the previous app's database: off the runtime's async threads.
+        let data = match tokio::runtime::Handle::try_current() {
+            Ok(_) => tokio::task::block_in_place(open)?,
+            Err(_) => open()?,
+        };
+        *slot = Some(data.clone());
+        Ok(data)
+    }
+
+    fn driver(&self, dialect: Dialect) -> Result<Arc<dyn Driver>> {
+        match dialect {
+            Dialect::DuckDb | Dialect::S3 => Ok(Arc::new(analysis::AnalysisDriver { data: self.analysis()?, conns: self.conns.clone() })),
+            d => omni_drivers::driver_for(d).ok_or_else(|| anyhow!("{} is not supported yet", d.label())),
+        }
     }
 
     fn spawn<T: Send + 'static>(&self, fut: impl std::future::Future<Output = T> + Send + 'static) -> oneshot::Receiver<T> {
@@ -243,8 +283,9 @@ impl Engine {
 
     /// Opens a throwaway connection with the given settings.
     pub fn test_connection(&self, config: ConnectionConfig, password: Option<String>) -> oneshot::Receiver<Result<String>> {
+        let this = self.clone();
         self.spawn(async move {
-            let driver = omni_drivers::driver_for(config.dialect).ok_or_else(|| anyhow!("{} is not supported yet", config.dialect.label()))?;
+            let driver = this.driver(config.dialect)?;
             let started = Instant::now();
             let mut c = driver.connect(&ConnectParams { config, password }).await?;
             c.ping().await?;
@@ -252,11 +293,10 @@ impl Engine {
         })
     }
 
-    async fn ensure(params: ConnectParams, slot: &Session) -> Result<tokio::sync::MutexGuard<'_, Option<Box<dyn Connection>>>> {
+    async fn ensure<'a>(&self, params: ConnectParams, slot: &'a Session) -> Result<tokio::sync::MutexGuard<'a, Option<Box<dyn Connection>>>> {
         let mut guard = slot.lock().await;
         if guard.is_none() {
-            let driver = omni_drivers::driver_for(params.config.dialect)
-                .ok_or_else(|| anyhow!("{} is not supported yet", params.config.dialect.label()))?;
+            let driver = self.driver(params.config.dialect)?;
             *guard = Some(driver.connect(&params).await?);
         }
         Ok(guard)
@@ -273,7 +313,7 @@ impl Engine {
             let e = this.entry(&id)?;
             let params = this.params(&e)?;
             let schemas_filter = params.config.schemas.clone();
-            let mut guard = Self::ensure(params.clone(), &e.meta).await?;
+            let mut guard = this.ensure(params.clone(), &e.meta).await?;
             let conn = guard.as_mut().unwrap();
             let meta = match conn.introspect(&schemas_filter).await {
                 Ok(m) => m,
@@ -281,7 +321,7 @@ impl Engine {
                     // A dropped connection: reconnect once.
                     *guard = None;
                     drop(guard);
-                    let mut guard = Self::ensure(params, &e.meta).await.context(format!("{err:#}"))?;
+                    let mut guard = this.ensure(params, &e.meta).await.context(format!("{err:#}"))?;
                     guard.as_mut().unwrap().introspect(&schemas_filter).await?
                 }
             };
@@ -298,7 +338,7 @@ impl Engine {
         let (this, id, schema, table) = (self.clone(), id.to_string(), schema.to_string(), table.to_string());
         self.spawn(async move {
             let e = this.entry(&id)?;
-            let mut g = Self::ensure(this.params(&e)?, &e.meta).await?;
+            let mut g = this.ensure(this.params(&e)?, &e.meta).await?;
             g.as_mut().unwrap().indexes(&schema, &table).await
         })
     }
@@ -307,7 +347,7 @@ impl Engine {
         let (this, id, schema, name) = (self.clone(), id.to_string(), schema.to_string(), name.to_string());
         self.spawn(async move {
             let e = this.entry(&id)?;
-            let mut g = Self::ensure(this.params(&e)?, &e.meta).await?;
+            let mut g = this.ensure(this.params(&e)?, &e.meta).await?;
             g.as_mut().unwrap().definition(kind, &schema, &name).await
         })
     }
@@ -318,7 +358,7 @@ impl Engine {
         self.spawn(async move {
             let e = this.entry(&id)?;
             let session = e.sessions.lock().entry(tab).or_default().clone();
-            let mut g = Self::ensure(this.params(&e)?, &session).await?;
+            let mut g = this.ensure(this.params(&e)?, &session).await?;
             g.as_mut().unwrap().explain(&sql).await
         })
     }
@@ -356,7 +396,7 @@ impl Engine {
                 Ok(p) => p,
                 Err(err) => return fail(format!("{err:#}")),
             };
-            let mut guard = match Self::ensure(params, &session).await {
+            let mut guard = match this.ensure(params, &session).await {
                 Ok(g) => g,
                 Err(err) => return fail(format!("{err:#}")),
             };
@@ -435,7 +475,7 @@ impl Engine {
     pub fn editability(&self, conn_id: &str, rs: &ResultSet) -> std::result::Result<EditableResult, String> {
         let e = self.entry(conn_id).map_err(|e| format!("{e:#}"))?;
         let dialect = e.config.read().dialect;
-        if matches!(dialect, Dialect::MongoDb | Dialect::Jdbc | Dialect::Odbc | Dialect::S3) {
+        if matches!(dialect, Dialect::MongoDb | Dialect::Jdbc | Dialect::Odbc | Dialect::S3 | Dialect::DuckDb) {
             return Err(format!("Editing rows is not available for {} connections.", dialect.label()));
         }
         let (source, select_star, mapped) = match omni_sql::analyze_editability(&rs.sql, dialect) {
@@ -483,7 +523,7 @@ impl Engine {
             let expected = edit.expected_rows();
             let e = this.entry(&conn_id)?;
             let session = e.sessions.lock().entry(EDIT_SESSION.into()).or_default().clone();
-            let mut guard = Self::ensure(this.params(&e)?, &session).await?;
+            let mut guard = this.ensure(this.params(&e)?, &session).await?;
             let conn = guard.as_mut().unwrap();
             let token = CancellationToken::new();
             let run = |sql: String| {
@@ -531,6 +571,180 @@ impl Engine {
             });
             result
         })
+    }
+
+    // ───────── local analysis
+
+    /// Copies a result into a dataset of the DuckDB connection, straight
+    /// from its Arrow batches. A result cut short by the memory budget is
+    /// read again from its connection, in full, into DuckDB.
+    pub fn import_result(&self, conn_id: &str, rs: &ResultSet, name: &str) -> oneshot::Receiver<Result<omni_analysis::DatasetRef>> {
+        let (this, conn_id, rs, name) = (self.clone(), conn_id.to_string(), rs.clone(), name.to_string());
+        self.spawn(async move {
+            let data = this.analysis()?;
+            let dialect = this.entry(&conn_id)?.config.read().dialect;
+            let streamable = omni_drivers::driver_for(dialect).is_some() && dialect != Dialect::MongoDb;
+            tokio::task::spawn_blocking(move || {
+                let truncated = rs.state() == ResultState::Truncated;
+                if truncated && streamable {
+                    return data.import_source(omni_analysis::SourceImportRequest {
+                        operation_id: analysis::operation_id(),
+                        workspace_id: LOCAL_WORKSPACE.into(),
+                        name,
+                        connection_id: conn_id,
+                        sql: rs.sql.to_string(),
+                        selection: omni_analysis::ImportSelection::Full,
+                    });
+                }
+                let schema = rs.schema().ok_or("the result has no rows to import")?;
+                data.import_result(omni_analysis::ImportResultRequest {
+                    operation_id: analysis::operation_id(),
+                    workspace_id: LOCAL_WORKSPACE.into(),
+                    name,
+                    schema,
+                    batches: rs.batches(),
+                    rows_more_available: truncated,
+                    source_connection_id: Some(conn_id),
+                    source_sql: Some(rs.sql.to_string()),
+                    selection: omni_analysis::ImportSelection::Full,
+                })
+            })
+            .await?
+            .map_err(|e| anyhow!(e))
+        })
+    }
+
+    /// Imports a CSV (`;`, tab or `,` delimited), Parquet or JSON file into
+    /// the DuckDB connection's datasets.
+    pub fn import_file(&self, path: std::path::PathBuf, name: &str) -> oneshot::Receiver<Result<omni_analysis::DatasetRef>> {
+        let (this, name) = (self.clone(), name.to_string());
+        self.spawn(async move {
+            let data = this.analysis()?;
+            let extension = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
+            let (format, delimiter) = match extension.as_str() {
+                "csv" => (omni_analysis::FileFormat::Csv, Some(analysis::sniff_delimiter(&path))),
+                "tsv" => (omni_analysis::FileFormat::Csv, Some("\t".to_string())),
+                "parquet" => (omni_analysis::FileFormat::Parquet, None),
+                "json" | "jsonl" | "ndjson" => (omni_analysis::FileFormat::Json, None),
+                _ => anyhow::bail!("import CSV, TSV, Parquet or JSON files"),
+            };
+            tokio::task::spawn_blocking(move || {
+                data.import_file(omni_analysis::FileImportRequest {
+                    operation_id: analysis::operation_id(),
+                    workspace_id: LOCAL_WORKSPACE.into(),
+                    name,
+                    path,
+                    format,
+                    delimiter,
+                    selection: omni_analysis::ImportSelection::Full,
+                })
+            })
+            .await?
+            .map_err(|e| anyhow!(e))
+        })
+    }
+
+    /// Makes a query of another connection a table S3 queries can join
+    /// (`local.<name>`). Linked: only its columns are read now, and each S3
+    /// query fetches the rows it needs (filters and join keys pushed down).
+    /// Otherwise its rows are copied now, for the session.
+    pub fn add_join_table(&self, source_conn: &str, sql: &str, name: &str, linked: bool) -> oneshot::Receiver<Result<omni_analysis::DatasetRef>> {
+        let (this, conn_id, sql, name) = (self.clone(), source_conn.to_string(), sql.to_string(), name.to_string());
+        self.spawn(async move {
+            let data = this.analysis()?;
+            let dialect = this.entry(&conn_id)?.config.read().dialect;
+            tokio::task::spawn_blocking(move || {
+                if linked {
+                    data.link_source(omni_analysis::SourceLinkRequest {
+                        operation_id: analysis::operation_id(),
+                        name,
+                        connection_id: conn_id,
+                        sql,
+                        dialect: dialect.id().to_string(),
+                    })
+                } else {
+                    data.import_source(omni_analysis::SourceImportRequest {
+                        operation_id: analysis::operation_id(),
+                        workspace_id: JOIN_WORKSPACE.into(),
+                        name,
+                        connection_id: conn_id,
+                        sql,
+                        selection: omni_analysis::ImportSelection::Full,
+                    })
+                }
+            })
+            .await?
+            .map_err(|e| anyhow!(e))
+        })
+    }
+
+    /// Datasets of a workspace (`LOCAL_WORKSPACE` or `JOIN_WORKSPACE`).
+    pub fn datasets(&self, workspace: &str) -> Result<Vec<omni_analysis::DatasetRef>> {
+        self.analysis()?.list_datasets(workspace).map_err(|e| anyhow!(e))
+    }
+
+    /// Deletes the dataset shown as `relation` (a table of the DuckDB
+    /// connection, or `local.<relation>` of an S3 one).
+    pub fn drop_dataset(&self, relation: &str) -> oneshot::Receiver<Result<bool>> {
+        let (this, relation) = (self.clone(), relation.to_string());
+        self.spawn(async move {
+            let data = this.analysis()?;
+            tokio::task::spawn_blocking(move || {
+                for workspace in [LOCAL_WORKSPACE, JOIN_WORKSPACE] {
+                    let datasets = data.list_datasets(workspace)?;
+                    if let Some(d) = datasets.iter().find(|d| d.relation_name == relation) {
+                        return data.drop_dataset(workspace, &d.id);
+                    }
+                }
+                Ok(false)
+            })
+            .await?
+            .map_err(|e| anyhow!(e))
+        })
+    }
+
+    /// MongoDB's read-only SQL mode: DuckDB runs `sql` over the collections
+    /// of a MongoDB connection (`<database>.<collection>`).
+    pub fn run_mongo_sql(&self, conn_id: &str, sql: &str, notify: Notify) -> Run {
+        let run = Run { results: Default::default(), cancel: CancellationToken::new() };
+        let rs = ResultSet::new(sql.to_string());
+        run.results.lock().push(rs.clone());
+        let (this, conn_id, sql, cancel) = (self.clone(), conn_id.to_string(), sql.to_string(), run.cancel.clone());
+        self.rt.spawn(async move {
+            notify();
+            let started = Instant::now();
+            let result = async {
+                let data = this.analysis()?;
+                let request = omni_analysis::MongoQueryRequest { operation_id: String::new(), connection_id: conn_id.clone(), sql: sql.clone(), limit: 0, explain: false };
+                analysis::run_blocking(&data, &rs, &cancel, move |data, op, on_batch| {
+                    data.query_mongo_arrow(omni_analysis::MongoQueryRequest { operation_id: op.to_string(), ..request }, on_batch)
+                })
+                .await
+            }
+            .await;
+            rs.finish(
+                match result {
+                    Ok(()) => ResultState::Done,
+                    Err(_) if cancel.is_cancelled() => ResultState::Cancelled,
+                    Err(e) => ResultState::Failed(format!("{e:#}")),
+                },
+                started.elapsed(),
+            );
+            let _ = this.store.add_history(&HistoryEntry {
+                id: 0,
+                connection_id: Some(conn_id),
+                sql,
+                executed_at: omni_store::now_ms(),
+                elapsed_ms: started.elapsed().as_millis() as i64,
+                rows: Some(rs.row_count() as i64),
+                error: match rs.state() {
+                    ResultState::Failed(m) => Some(m),
+                    _ => None,
+                },
+            });
+            notify();
+        });
+        run
     }
 
     /// Closes a tab's session (rolls back anything uncommitted).
