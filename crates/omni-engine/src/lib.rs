@@ -8,6 +8,7 @@
 //! that work on any executor (GPUI's included).
 
 mod analysis;
+mod dump;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -21,6 +22,7 @@ use omni_store::{secrets, HistoryEntry, Store};
 use parking_lot::{Mutex, RwLock};
 
 pub use analysis::{JOIN_WORKSPACE, LOCAL_WORKSPACE};
+pub use dump::{DumpRequest, DumpSummary};
 pub use omni_analysis;
 pub use omni_store;
 

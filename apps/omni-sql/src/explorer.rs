@@ -53,6 +53,11 @@ fn parse(id: &str) -> Node {
     }
 }
 
+/// Connections a SQL dump can read from.
+fn dumpable(d: Dialect) -> bool {
+    !matches!(d, Dialect::MongoDb | Dialect::S3 | Dialect::DuckDb)
+}
+
 fn id(parts: &[&str]) -> SharedString {
     parts.join(&SEP.to_string()).into()
 }
@@ -434,6 +439,18 @@ impl Render for Explorer {
                                 }))
                                 .item(PopupMenuItem::new("Copy name").on_click(move |_, _, cx| {
                                     cx.write_to_clipboard(ClipboardItem::new_string(qualified.clone()));
+                                }))
+                                .when(dumpable(dialect) && kind == RelationKind::Table, |menu| {
+                                    let engine = engine.clone();
+                                    menu.item(PopupMenuItem::new("Dump…").on_click(move |_, window, cx| {
+                                        crate::dump_dialog::DumpDialog::open(engine.clone(), c.clone(), s.clone(), Some(r.clone()), window, cx);
+                                    }))
+                                })
+                            }
+                            Node::Schema(c, s) if engine.connection(&c).is_some_and(|x| dumpable(x.dialect)) => {
+                                let engine = engine.clone();
+                                menu.item(PopupMenuItem::new("Dump schema…").on_click(move |_, window, cx| {
+                                    crate::dump_dialog::DumpDialog::open(engine.clone(), c.clone(), s.clone(), None, window, cx);
                                 }))
                             }
                             _ => menu,
