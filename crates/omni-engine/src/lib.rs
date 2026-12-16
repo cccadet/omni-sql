@@ -31,6 +31,29 @@ struct ConnEntry {
     sessions: Mutex<HashMap<String, Session>>,
 }
 
+/// Session used for grid edits, apart from the tabs' own sessions.
+const EDIT_SESSION: &str = "__omni_edit__";
+
+/// How an editable result maps to its table.
+#[derive(Debug, Clone)]
+pub struct EditableResult {
+    pub dialect: Dialect,
+    pub schema: String,
+    pub table: String,
+    /// Per result column, the table column it shows (`None`: expression).
+    pub columns: Vec<Option<String>>,
+    /// Primary-key columns: (result column index, table column).
+    pub key: Vec<(usize, String)>,
+    pub table_columns: Vec<ColumnMeta>,
+}
+
+impl EditableResult {
+    /// The key of one result row, for an update or delete.
+    pub fn row_key(&self, rs: &ResultSet, row: usize) -> Vec<(String, CellValue)> {
+        self.key.iter().map(|(i, name)| (name.clone(), rs.cell_value(row, *i))).collect()
+    }
+}
+
 /// Progress callback: called (from a runtime thread) whenever a running
 /// query has something new to show.
 pub type Notify = Arc<dyn Fn() + Send + Sync>;
@@ -128,7 +151,7 @@ impl Engine {
 
     pub fn connections(&self) -> Vec<ConnectionConfig> {
         let mut out: Vec<ConnectionConfig> = self.conns.read().values().map(|e| e.config.read().clone()).collect();
-        out.sort_by(|a, b| a.label.to_lowercase().cmp(&b.label.to_lowercase()));
+        out.sort_by_key(|a| a.label.to_lowercase());
         out
     }
 
@@ -402,6 +425,112 @@ impl Engine {
             }
         });
         run
+    }
+
+    // ───────── editing rows
+
+    /// Whether the rows of `rs` can be edited in the grid, and how its
+    /// columns map to the table. Uses the cached catalog: the table must be
+    /// known, have a primary key, and show every key column.
+    pub fn editability(&self, conn_id: &str, rs: &ResultSet) -> std::result::Result<EditableResult, String> {
+        let e = self.entry(conn_id).map_err(|e| format!("{e:#}"))?;
+        let dialect = e.config.read().dialect;
+        if matches!(dialect, Dialect::MongoDb | Dialect::Jdbc | Dialect::Odbc | Dialect::S3) {
+            return Err(format!("Editing rows is not available for {} connections.", dialect.label()));
+        }
+        let (source, select_star, mapped) = match omni_sql::analyze_editability(&rs.sql, dialect) {
+            omni_sql::Editability::Editable { table, select_star, columns } => (table, select_star, columns),
+            omni_sql::Editability::NotEditable(reason) => return Err(reason),
+        };
+        let catalog = e.catalog.read().clone();
+        let Some((schema, relation)) = catalog.relation(dialect, source.schema.as_deref(), &source.name) else {
+            return Err(format!("Table {} is not in the cached metadata; refresh the connection's metadata.", source.name));
+        };
+        if relation.kind != RelationKind::Table {
+            return Err(format!("{} is a view; only tables can be edited.", relation.name));
+        }
+        let result_names: Vec<String> = rs.columns().into_iter().map(|c| c.name).collect();
+        let find = |name: &str| relation.columns.iter().find(|c| c.name.eq_ignore_ascii_case(name)).map(|c| c.name.clone());
+        let columns: Vec<Option<String>> = if select_star {
+            result_names.iter().map(|n| find(n)).collect()
+        } else {
+            if mapped.len() != result_names.len() {
+                return Err("The result columns do not match the query.".into());
+            }
+            mapped.iter().map(|m| m.as_deref().and_then(find)).collect()
+        };
+        let pk = relation.primary_key();
+        if pk.is_empty() {
+            return Err(format!("{} has no known primary key, so rows cannot be identified safely.", relation.name));
+        }
+        let mut key = Vec::new();
+        for k in pk {
+            match columns.iter().position(|c| c.as_deref() == Some(k)) {
+                Some(i) => key.push((i, k.to_string())),
+                None => return Err(format!("The primary key column {k} is not in the result.")),
+            }
+        }
+        Ok(EditableResult { dialect, schema: schema.to_string(), table: relation.name.clone(), columns, key, table_columns: relation.columns.clone() })
+    }
+
+    /// Applies one edit in its own transaction: kept only when exactly the
+    /// expected rows changed. Resolves to the rows affected.
+    pub fn apply_edit(&self, conn_id: &str, target: &EditableResult, edit: omni_sql::RowEdit) -> oneshot::Receiver<Result<u64>> {
+        let (this, conn_id, target) = (self.clone(), conn_id.to_string(), target.clone());
+        self.spawn(async move {
+            let t = omni_sql::EditTarget { dialect: target.dialect, schema: &target.schema, table: &target.table, columns: &target.table_columns };
+            let statement = omni_sql::edit_sql(&t, &edit)?;
+            let expected = edit.expected_rows();
+            let e = this.entry(&conn_id)?;
+            let session = e.sessions.lock().entry(EDIT_SESSION.into()).or_default().clone();
+            let mut guard = Self::ensure(this.params(&e)?, &session).await?;
+            let conn = guard.as_mut().unwrap();
+            let token = CancellationToken::new();
+            let run = |sql: String| {
+                let rs = ResultSet::new(sql.clone());
+                (rs, sql)
+            };
+            let result: Result<u64> = async {
+                if target.dialect == Dialect::Oracle {
+                    let (rs, sql) = run(omni_sql::edit::oracle_guarded(&statement, expected));
+                    conn.execute(&sql, &rs, &token).await?;
+                    return Ok(expected);
+                }
+                let (begin, commit, rollback) = match target.dialect {
+                    Dialect::SqlServer => ("BEGIN TRANSACTION", "COMMIT TRANSACTION", "ROLLBACK TRANSACTION"),
+                    Dialect::MySql | Dialect::MariaDb => ("START TRANSACTION", "COMMIT", "ROLLBACK"),
+                    _ => ("BEGIN", "COMMIT", "ROLLBACK"),
+                };
+                let (rs, sql) = run(begin.into());
+                conn.execute(&sql, &rs, &token).await?;
+                let (rs, sql) = run(statement.clone());
+                let outcome = conn.execute(&sql, &rs, &token).await;
+                let affected = rs.rows_affected().unwrap_or(0);
+                let finish = if outcome.is_ok() && affected == expected { commit } else { rollback };
+                let (end, end_sql) = run(finish.into());
+                let ended = conn.execute(&end_sql, &end, &token).await;
+                outcome?;
+                ended?;
+                if affected != expected {
+                    anyhow::bail!("the edit would change {affected} rows instead of {expected}; nothing was changed (is the result out of date?)");
+                }
+                Ok(affected)
+            }
+            .await;
+            if result.is_err() && conn.ping().await.is_err() {
+                *guard = None;
+            }
+            let _ = this.store.add_history(&HistoryEntry {
+                id: 0,
+                connection_id: Some(conn_id.clone()),
+                sql: statement,
+                executed_at: omni_store::now_ms(),
+                elapsed_ms: 0,
+                rows: result.as_ref().ok().map(|n| *n as i64),
+                error: result.as_ref().err().map(|e| format!("{e:#}")),
+            });
+            result
+        })
     }
 
     /// Closes a tab's session (rolls back anything uncommitted).

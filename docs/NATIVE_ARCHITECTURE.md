@@ -72,6 +72,32 @@ services/jvm-sidecar        só JDBC, por stdio
 - Senhas continuam no keyring do SO com o mesmo serviço e slot
   (`dev.omnisql` / `connection:<id>`): nada a migrar (spike 1).
 
+## Edição de linhas
+
+- **Editável?** `omni_sql::analyze_editability` (polyglot-sql, no lugar do
+  `QueryEditabilityAnalyzer` do Calcite): só um SELECT simples sobre uma
+  tabela, sem JOIN, DISTINCT, GROUP BY, janela, UNION ou subconsulta no FROM.
+  O engine confere no catálogo em cache: tabela (não view), chave primária
+  conhecida e todas as colunas da chave presentes no resultado. Se não for
+  editável, a barra do resultado mostra `read-only: <motivo>`.
+- **Na UI:** duplo clique numa célula abre o diálogo da linha (foco na
+  coluna clicada); botões `Edit row`, `Insert row` e `Delete row` na barra do
+  resultado agem sobre a linha da célula selecionada. Só os campos alterados
+  são gravados; cada campo pode virar NULL; na inserção, campo vazio fica
+  com o default da coluna. Excluir pede confirmação mostrando a chave.
+  O menu de contexto não é usado: com seleção de célula o `gpui-component`
+  consome o clique direito antes do menu abrir.
+- **Gravação:** `Engine::apply_edit` gera UPDATE/INSERT/DELETE com literais
+  do dialeto (`omni_sql::edit`), numa sessão própria (não a da aba), dentro
+  de uma transação que só faz commit se exatamente uma linha mudou. No Oracle,
+  que faz commit a cada comando, a edição vai num bloco PL/SQL que levanta
+  erro (e se desfaz) se `SQL%ROWCOUNT` não for 1. No MySQL o driver passa a
+  contar linhas encontradas (`CLIENT_FOUND_ROWS`, como o `mysql2` antigo).
+  Cada edição entra no histórico. Depois de gravar, a consulta mostrada roda
+  de novo.
+- Fora do escopo por ora: MongoDB, JDBC, ODBC e S3 (mensagem de não
+  suportado), e edição em lote com uma transação para várias linhas.
+
 ## Layout (etapa pendente)
 
 A linha "layout em dock" acima ainda não está feita: o app usa divisões fixas
@@ -101,7 +127,7 @@ IME/NVDA vem depois dele.
 2. **Feito (2026-12-16):** importação do `localStorage` do app antigo (ver
    "Dados do usuário"). Biblioteca `rusty-leveldb` aprovada pelo usuário em
    2026-12-16.
-3. Edição de linhas na grade.
+3. **Feito (2026-12-16):** edição de linhas na grade (ver "Edição de linhas").
 4. MongoDB, com tradução SQL → Mongo pelo `polyglot-sql`.
 5. ODBC (`odbc-api`).
 6. DuckDB/S3 (`omni-analysis`).
@@ -127,7 +153,12 @@ Testes reais contra os bancos do `docker/test-dbs` (Postgres, MySQL, SQL
 Server, Oracle):
 
 ```powershell
-$env:OMNI_SQL_LIVE=1; cargo test -p omni-drivers --test live
+$env:OMNI_SQL_LIVE=1; cargo test --workspace --test live --test live_edit
 ```
+
+`live` exercita cada driver; `live_edit` exercita a edição de linhas pelo
+engine (editabilidade, update, insert, delete e a trava de uma linha). Use
+`--workspace` mesmo para um teste só: com `-p` o Cargo unifica features de
+outro jeito e recompila o `polyglot-sql` (~20 min).
 
 Requer Rust ≥1.100 (fixado em `rust-toolchain.toml`).

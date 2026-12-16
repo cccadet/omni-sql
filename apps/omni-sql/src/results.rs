@@ -70,4 +70,5 @@ impl TableDelegate for ResultTable {
             text => div().child(display(text)),
         }
     }
+
 }

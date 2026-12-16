@@ -210,11 +210,10 @@ impl Workspace {
             workspace
                 .update(cx, |this, cx| {
                     // A new connection becomes the active tab's when it has none.
-                    if let Some(tab) = this.tabs.get(this.active) {
-                        if tab.read(cx).connection().is_none() {
+                    if let Some(tab) = this.tabs.get(this.active)
+                        && tab.read(cx).connection().is_none() {
                             tab.update(cx, |t, cx| t.set_connection(Some(saved.clone()), cx));
                         }
-                    }
                     this.explorer.update(cx, |e, cx| e.refresh(saved.clone(), window, cx));
                 })
                 .ok();

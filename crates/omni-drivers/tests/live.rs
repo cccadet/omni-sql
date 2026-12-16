@@ -76,7 +76,7 @@ async fn sqlserver() {
     }
     let mut c = config(Dialect::SqlServer, "127.0.0.1:1433/master", "sa");
     c.options.insert("trustServerCertificate".into(), OptionValue::Bool(true));
-    let sql = format!("select n, label, cast(amount as decimal(20,2)) as amount, cast(nothing as nvarchar(10)) as nothing from (values (1, N'um', 1.5, NULL), (2, N'dois', 12345678901234.56, NULL), (3, N'três', 0, NULL)) v(n, label, amount, nothing) order by n");
+    let sql = "select n, label, cast(amount as decimal(20,2)) as amount, cast(nothing as nvarchar(10)) as nothing from (values (1, N'um', 1.5, NULL), (2, N'dois', 12345678901234.56, NULL), (3, N'três', 0, NULL)) v(n, label, amount, nothing) order by n".to_string();
     exercise(c, "Omni!2024", &sql, "dbo").await;
 }
 

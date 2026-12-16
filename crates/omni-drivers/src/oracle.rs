@@ -19,12 +19,12 @@ pub struct OracleDriver;
 
 fn ora_config(p: &ConnectParams) -> Result<oracledb::Config> {
     let password = p.password.clone().unwrap_or_default();
-    Ok(oracledb::Config::default()
+    oracledb::Config::default()
         .set_credentials(&p.config.user, &password)
         .set_connect_string(p.config.endpoint.trim())
         .context("invalid Oracle connect string (host[:port]/service)")?
         .set_program("omni-sql")
-        .context("invalid program name")?)
+        .context("invalid program name")
 }
 
 fn open(cfg: oracledb::Config) -> Result<(OraConn, String)> {

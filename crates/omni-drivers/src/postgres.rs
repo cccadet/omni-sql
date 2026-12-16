@@ -250,7 +250,7 @@ fn interval_to_string(raw: &[u8]) -> std::result::Result<String, BoxErr> {
         let (s, frac) = (rem / 1_000_000, rem % 1_000_000);
         let mut t = format!("{sign}{h:02}:{mi:02}:{s:02}");
         if frac != 0 {
-            t.push_str(&format!(".{frac:06}").trim_end_matches('0').to_string());
+            t.push_str(format!(".{frac:06}").trim_end_matches('0'));
         }
         parts.push(t);
     }
@@ -414,11 +414,10 @@ impl Connection for PgConnection {
             }
             if kind == ConstraintKind::Foreign && columns.len() == 1 {
                 let (fs, ft, fc): (Option<String>, Option<String>, Vec<String>) = (r.get(5), r.get(6), r.get(7));
-                if let (Some(fs), Some(ft), Some(fc)) = (fs, ft, fc.into_iter().next()) {
-                    if let Some(c) = relation.columns.iter_mut().find(|c| c.name == columns[0]) {
+                if let (Some(fs), Some(ft), Some(fc)) = (fs, ft, fc.into_iter().next())
+                    && let Some(c) = relation.columns.iter_mut().find(|c| c.name == columns[0]) {
                         c.foreign_key_to = Some(ColumnRef { schema: fs, table: ft, column: fc });
                     }
-                }
             }
             relation.constraints.push(ConstraintMeta { name, kind, columns });
         }

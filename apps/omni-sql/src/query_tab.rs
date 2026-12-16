@@ -10,17 +10,18 @@ use gpui_kit::component::input::{Editor, EditorState, InputEvent};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::resizable::{resizable_panel, v_resizable};
 use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::table::{DataTable, TableState};
+use gpui_kit::component::table::{DataTable, TableEvent, TableState};
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, IconName, Sizable as _, WindowExt as _};
 use gpui_kit::*;
 use gpui_kit::component::Disableable as _;
 use omni_core::{Dialect, ResultSet, ResultState};
-use omni_engine::{Engine, Run};
-use omni_sql::{RiskKind, RiskLevel};
+use omni_engine::{EditableResult, Engine, Run};
+use omni_sql::{RiskKind, RiskLevel, RowEdit};
 use parking_lot::Mutex;
 
 use crate::completion::{ConnSlot, SqlCompletion};
 use crate::results::ResultTable;
+use crate::row_editor::RowEditor;
 use crate::workspace::{Cancel, Explain, FormatSql, RunAll, RunStatement};
 
 pub enum QueryTabEvent {
@@ -41,6 +42,9 @@ pub struct QueryTab {
     /// The failed statement was already brought to front for this run.
     shown_failure: bool,
     table: Option<(ResultSet, Entity<TableState<ResultTable>>)>,
+    /// Whether the shown result can be edited, once it has finished.
+    editable: Option<Result<EditableResult, String>>,
+    _table_sub: Option<Subscription>,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
 }
@@ -85,6 +89,8 @@ impl QueryTab {
             selected_result: 0,
             shown_failure: false,
             table: None,
+            editable: None,
+            _table_sub: None,
             focus: cx.focus_handle(),
             _subs: vec![sub],
         }
@@ -248,6 +254,7 @@ impl QueryTab {
         self.selected_result = 0;
         self.shown_failure = false;
         self.table = None;
+        self.editable = None;
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             while rx.next().await.is_some() {
@@ -279,12 +286,11 @@ impl QueryTab {
                 self.selected_result = i;
                 self.table = None;
             }
-        } else if let Some(i) = results.iter().position(|r| r.state() == ResultState::Running) {
-            if results.get(self.selected_result).is_none_or(|r| r.state().is_finished() && !r.has_columns()) {
+        } else if let Some(i) = results.iter().position(|r| r.state() == ResultState::Running)
+            && results.get(self.selected_result).is_none_or(|r| r.state().is_finished() && !r.has_columns()) {
                 self.selected_result = i;
                 self.table = None;
             }
-        }
         if let Some(rs) = results.get(self.selected_result).cloned() {
             match &self.table {
                 Some((current, table)) if Arc::ptr_eq(&current.sql, &rs.sql) && current.row_count() <= rs.row_count() => {
@@ -296,11 +302,111 @@ impl QueryTab {
                 }
                 _ => {
                     let table = cx.new(|cx| TableState::new(ResultTable::new(rs.clone()), window, cx).cell_selectable(true));
+                    let sub = cx.subscribe_in(&table, window, |this, _, event: &TableEvent, window, cx| {
+                        if let TableEvent::DoubleClickedCell(row, col) = event {
+                            this.edit_row(*row, Some(*col), window, cx);
+                        }
+                    });
+                    self._table_sub = Some(sub);
+                    self.editable = None;
                     self.table = Some((rs, table));
                 }
             }
         }
+        self.update_editability(cx);
         cx.notify();
+    }
+
+    /// Once the shown result has finished, decides whether it can be edited
+    /// and enables the grid's row actions.
+    fn update_editability(&mut self, cx: &mut Context<Self>) {
+        let Some((rs, _)) = &self.table else { return };
+        if self.editable.is_some() || !rs.has_columns() || !matches!(rs.state(), ResultState::Done | ResultState::Truncated) {
+            return;
+        }
+        let Some(conn) = self.connection() else { return };
+        self.editable = Some(self.engine.editability(&conn, rs));
+        cx.notify();
+    }
+
+    /// Row of the selected cell, for the row buttons.
+    fn selected_row(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<usize> {
+        let row = self.table.as_ref().and_then(|(_, t)| t.read(cx).selected_cell().map(|(r, _)| r));
+        if row.is_none() {
+            window.push_notification("Select a cell of the row first.", cx);
+        }
+        row
+    }
+
+    fn edit_target(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<(String, EditableResult, ResultSet)> {
+        let (rs, _) = self.table.as_ref()?;
+        match &self.editable {
+            Some(Ok(t)) => Some((self.connection()?, t.clone(), rs.clone())),
+            Some(Err(reason)) => {
+                window.push_notification(format!("This result cannot be edited: {reason}"), cx);
+                None
+            }
+            None => None,
+        }
+    }
+
+    fn edit_row(&mut self, row: usize, col: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((conn, target, rs)) = self.edit_target(window, cx) else { return };
+        let focus = col.and_then(|c| target.columns.get(c).cloned().flatten());
+        let this = cx.entity().downgrade();
+        RowEditor::open(self.engine.clone(), conn, target, Some((rs, row)), focus, window, cx, move |window, cx| {
+            this.update(cx, |tab, cx| tab.rerun_shown(window, cx)).ok();
+        });
+    }
+
+    fn insert_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((conn, target, _)) = self.edit_target(window, cx) else { return };
+        let this = cx.entity().downgrade();
+        RowEditor::open(self.engine.clone(), conn, target, None, None, window, cx, move |window, cx| {
+            this.update(cx, |tab, cx| tab.rerun_shown(window, cx)).ok();
+        });
+    }
+
+    fn delete_row(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((conn, target, rs)) = self.edit_target(window, cx) else { return };
+        let key = target.row_key(&rs, row);
+        let described = key.iter().map(|(k, v)| format!("{k} = {}", v.to_display())).collect::<Vec<_>>().join(", ");
+        let description = format!("Delete the row of {} where {described}?", target.table);
+        let (this, engine) = (cx.entity().downgrade(), self.engine.clone());
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let (this, engine, conn, target, key) = (this.clone(), engine.clone(), conn.clone(), target.clone(), key.clone());
+            alert.title("Delete row?").description(description.clone()).footer(
+                h_flex()
+                    .gap_2()
+                    .justify_end()
+                    .child(Button::new("delete-cancel").outline().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
+                    .child(Button::new("delete-run").danger().label("Delete").on_click(move |_, window, cx| {
+                        window.close_dialog(cx);
+                        let rx = engine.apply_edit(&conn, &target, RowEdit::Delete { key: key.clone() });
+                        let this = this.clone();
+                        window
+                            .spawn(cx, async move |cx| {
+                                let result = rx.await;
+                                cx.update(|window, cx| match result {
+                                    Ok(Ok(_)) => {
+                                        this.update(cx, |tab, cx| tab.rerun_shown(window, cx)).ok();
+                                    }
+                                    Ok(Err(e)) => window.push_notification(format!("Delete failed: {e:#}"), cx),
+                                    Err(_) => {}
+                                })
+                                .ok();
+                            })
+                            .detach();
+                    })),
+            )
+        });
+    }
+
+    /// Runs the shown statement again to show the table after an edit.
+    fn rerun_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(conn), Some((rs, _))) = (self.connection(), &self.table) else { return };
+        let sql = rs.sql.to_string();
+        self.start(conn, sql, window, cx);
     }
 
     fn select_result(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -443,6 +549,7 @@ impl QueryTab {
                 let label = match r.state() {
                     ResultState::Failed(_) => format!("{} ✕", i + 1),
                     ResultState::Running => format!("{} …", i + 1),
+                    ResultState::Cancelled => format!("{} · cancelled", i + 1),
                     _ if r.has_columns() => format!("{} · {} rows", i + 1, r.row_count()),
                     _ => format!("{} · {} affected", i + 1, r.rows_affected().unwrap_or(0)),
                 };
@@ -480,6 +587,58 @@ impl QueryTab {
                     .child(tabs)
                     .child(div().flex_1())
                     .child(div().text_xs().text_color(cx.theme().muted_foreground).child(status))
+                    .children(match &self.editable {
+                        Some(Ok(t)) => Some(
+                            h_flex()
+                                .gap_1()
+                                .child(
+                                    Button::new("edit-row")
+                                        .ghost()
+                                        .xsmall()
+                                        .label("Edit row")
+                                        .tooltip(format!("Edit the selected row of {}.{} (or double-click a cell)", t.schema, t.table))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            if let Some(row) = this.selected_row(window, cx) {
+                                                this.edit_row(row, None, window, cx);
+                                            }
+                                        })),
+                                )
+                                .child(
+                                    Button::new("insert-row")
+                                        .ghost()
+                                        .xsmall()
+                                        .label("Insert row")
+                                        .on_click(cx.listener(|this, _, window, cx| this.insert_row(window, cx))),
+                                )
+                                .child(
+                                    Button::new("delete-row")
+                                        .ghost()
+                                        .xsmall()
+                                        .label("Delete row")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            if let Some(row) = this.selected_row(window, cx) {
+                                                this.delete_row(row, window, cx);
+                                            }
+                                        })),
+                                )
+                                .into_any_element(),
+                        ),
+                        Some(Err(reason)) => Some(
+                            div()
+                                .id("read-only")
+                                .max_w(px(420.))
+                                .truncate()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(format!("read-only: {reason}"))
+                                .tooltip({
+                                    let reason = reason.clone();
+                                    move |window, cx| gpui_kit::component::tooltip::Tooltip::new(reason.clone()).build(window, cx)
+                                })
+                                .into_any_element(),
+                        ),
+                        None => None,
+                    })
                     .child(
                         Button::new("export")
                             .ghost()

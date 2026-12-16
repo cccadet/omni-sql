@@ -34,7 +34,9 @@ fn opts(p: &ConnectParams) -> Result<Opts> {
             SslOpts::default().with_danger_accept_invalid_certs(!verify).with_danger_skip_domain_validation(!verify),
         ));
     }
-    Ok(b.prefer_socket(false).into())
+    // Report matched rows, like the previous app (mysql2's FOUND_ROWS):
+    // grid edits check that exactly one row matched its key.
+    Ok(b.prefer_socket(false).client_found_rows(true).into())
 }
 
 #[async_trait]
@@ -293,11 +295,10 @@ impl Connection for MySqlConnection {
             };
             if kind == ConstraintKind::Foreign {
                 for k in keys.iter().filter(|k| k.0 == schema && k.1 == table && k.2 == cname) {
-                    if let (Some(rs), Some(rt), Some(rc)) = (&k.4, &k.5, &k.6) {
-                        if let Some(c) = rel.columns.iter_mut().find(|c| c.name == k.3) {
+                    if let (Some(rs), Some(rt), Some(rc)) = (&k.4, &k.5, &k.6)
+                        && let Some(c) = rel.columns.iter_mut().find(|c| c.name == k.3) {
                             c.foreign_key_to = Some(ColumnRef { schema: rs.clone(), table: rt.clone(), column: rc.clone() });
                         }
-                    }
                 }
             }
             rel.constraints.push(ConstraintMeta { name: cname, kind, columns });

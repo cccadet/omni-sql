@@ -50,10 +50,8 @@ fn terminators(input: &str, tokens: &[Token], d: &SqlDialect) -> Vec<Range<usize
         }
         let ends = if t.is_punct(";") {
             !block.unwrap_or(false)
-        } else if d.slash_separator && t.kind == TokenKind::Operator && t.text == "/" {
-            alone_on_line(input, &tokens, i)
-        } else if d.batch_go && t.is_kw("GO") {
-            alone_on_line(input, &tokens, i)
+        } else if (d.slash_separator && t.kind == TokenKind::Operator && t.text == "/") || (d.batch_go && t.is_kw("GO")) {
+            alone_on_line(input, tokens, i)
         } else {
             false
         };
@@ -80,7 +78,7 @@ pub fn split(input: &str, d: &SqlDialect) -> Vec<Statement> {
         .filter_map(|span| {
             let mut sig = tokens.iter().filter(|t| !t.is_trivia() && t.start >= span.start && t.end <= span.end);
             let first = sig.next()?;
-            let last = sig.last().unwrap_or(first);
+            let last = sig.next_back().unwrap_or(first);
             Some(Statement { range: first.start..last.end })
         })
         .collect()

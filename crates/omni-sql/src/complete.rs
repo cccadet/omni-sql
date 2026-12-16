@@ -62,6 +62,14 @@ impl Catalog {
         pick.map(|(s, r)| (s.name.as_str(), r))
     }
 
+    /// A relation by (optional) schema and name, compared case-insensitively;
+    /// unqualified names follow the default schemas. Returns its schema name.
+    pub fn relation(&self, dialect: Dialect, schema: Option<&str>, name: &str) -> Option<(&str, &RelationMeta)> {
+        let d = SqlDialect::get(dialect);
+        let schema = schema.map(|s| Name { text: s.to_string(), quoted: false });
+        self.find(d, schema.as_ref(), &Name { text: name.to_string(), quoted: false })
+    }
+
     fn functions(&self) -> impl Iterator<Item = &FunctionMeta> {
         self.schemas.iter().flat_map(|s| s.functions.iter())
     }
@@ -190,11 +198,10 @@ impl<'a> Tree<'a> {
         for (i, tok) in t.iter().enumerate() {
             if tok.is_punct("(") {
                 stack.push(i);
-            } else if tok.is_punct(")") {
-                if let Some(o) = stack.pop() {
+            } else if tok.is_punct(")")
+                && let Some(o) = stack.pop() {
                     close[o] = Some(i);
                 }
-            }
         }
         let mut tree = Tree { t, close, blocks: Vec::new() };
         tree.blocks.push(Block { range: 0..t.len(), parent: None, ctes: vec![], parts: vec![] });
@@ -633,7 +640,7 @@ fn is_relation_slot(seg: &[&Token], partial: Option<&Token>) -> bool {
             // `schema.` or `db.schema.`
             seg.iter().filter(|t| t.is_name()).count() <= 2
         }
-        [mods @ ..] if mods.iter().all(|t| t.kind == TokenKind::Keyword && (JOIN_WORDS.contains(&t.text.as_str()) || t.text == "LATERAL" || t.text == "ONLY")) => {
+        mods if mods.iter().all(|t| t.kind == TokenKind::Keyword && (JOIN_WORDS.contains(&t.text.as_str()) || t.text == "LATERAL" || t.text == "ONLY")) => {
             partial.is_some() || mods.iter().any(|t| t.is_kw("JOIN"))
         }
         _ => false,
@@ -836,11 +843,10 @@ fn suggest(ctx: &Ctx, r: &Resolver, block: usize, part: &Part, d: &SqlDialect, c
     }
 
     // `ORDER |` / `GROUP |`
-    if let Some(last) = ctx.before.last() {
-        if (last.is_kw("ORDER") || last.is_kw("GROUP")) && prefix.is_none_or(|p| starts_with_ci("BY", p)) && ctx.keyword_at_cursor.is_none() {
+    if let Some(last) = ctx.before.last()
+        && (last.is_kw("ORDER") || last.is_kw("GROUP")) && prefix.is_none_or(|p| starts_with_ci("BY", p)) && ctx.keyword_at_cursor.is_none() {
             return vec![keyword("BY", "BY ", 1000)];
         }
-    }
 
     let seg = source_segment(&ctx.before);
     let in_sources = matches!(ctx.clause, Clause::From | Clause::Join);
@@ -937,11 +943,10 @@ fn suggest(ctx: &Ctx, r: &Resolver, block: usize, part: &Part, d: &SqlDialect, c
                 continue;
             }
             let mut item = column_item(d, c, &s.origin);
-            if ambiguous {
-                if let Some(a) = &alias_text {
+            if ambiguous
+                && let Some(a) = &alias_text {
                     item.insert = format!("{a}.{}", item.insert);
                 }
-            }
             let alias_label = &s.source.alias.text;
             item.detail = Some(match &c.data_type {
                 Some(t) => format!("{alias_label}.{} ({t})", c.name),
@@ -990,11 +995,10 @@ fn relation_items(ctx: &Ctx, r: &Resolver, block: usize, d: &SqlDialect, cat: &C
         }
     }
     for s in &cat.schemas {
-        if let Some(q) = &qualifier {
-            if !d.same(&q.text, q.quoted, &s.name) {
+        if let Some(q) = &qualifier
+            && !d.same(&q.text, q.quoted, &s.name) {
                 continue;
             }
-        }
         let system = SYSTEM_SCHEMAS.contains(&s.name.to_lowercase().as_str());
         for rel in &s.relations {
             if !(partial.is_empty() || starts_with_ci(&rel.name, partial)) {

@@ -363,11 +363,10 @@ impl Connection for MssqlConnection {
             let (schema, table, name, ty, col) = (Self::s(r, 0), Self::s(r, 1), Self::s(r, 2), Self::s(r, 3), Self::s(r, 4));
             let Some(rel) = find(&mut out, &schema, &table) else { continue };
             let kind = if ty.trim() == "PK" { ConstraintKind::Primary } else { ConstraintKind::Unique };
-            if kind == ConstraintKind::Primary {
-                if let Some(c) = rel.columns.iter_mut().find(|c| c.name == col) {
+            if kind == ConstraintKind::Primary
+                && let Some(c) = rel.columns.iter_mut().find(|c| c.name == col) {
                     c.is_primary_key = true;
                 }
-            }
             match rel.constraints.iter_mut().find(|c| c.name == name) {
                 Some(c) => c.columns.push(col),
                 None => rel.constraints.push(ConstraintMeta { name, kind, columns: vec![col] }),

@@ -10,6 +10,7 @@ mod connection_dialog;
 mod explorer;
 mod query_tab;
 mod results;
+mod row_editor;
 mod workspace;
 
 use gpui_kit::*;

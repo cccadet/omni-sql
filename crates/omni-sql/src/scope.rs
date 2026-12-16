@@ -79,7 +79,7 @@ pub(crate) fn projections(body: &str, dialect: Dialect, tables: &[ScopeTable]) -
     let mut out = Vec::new();
     for p in &a.projections {
         if p.is_star {
-            let Some(star) = a.star_projections.iter().find(|s| s.index == p.index) else { return None };
+            let star = a.star_projections.iter().find(|s| s.index == p.index)?;
             if star.expanded_columns.is_empty() {
                 // Unknown source: the block's shape is unknown, not empty.
                 return None;
