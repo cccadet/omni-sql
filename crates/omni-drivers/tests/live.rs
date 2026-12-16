@@ -113,3 +113,52 @@ async fn oracle() {
     c.execute("select 42 as x from dual", &rs, &CancellationToken::new()).await.unwrap();
     assert_eq!(rs.cell_text(0, 0).as_deref(), Some("42"));
 }
+
+/// MongoDB: write operations, typed documents, metadata, explain and the
+/// error path, in a throwaway database of the fixture.
+#[tokio::test]
+async fn mongodb() {
+    if !live() {
+        return;
+    }
+    let driver = omni_drivers::driver_for(Dialect::MongoDb).expect("driver");
+    let cfg = config(Dialect::MongoDb, "mongodb://127.0.0.1:27017/?authSource=admin", "omni_root");
+    let mut c = driver.connect(&ConnectParams { config: cfg, password: Some("omni_root".into()) }).await.expect("connect");
+    let db = "omni_live";
+    let mut exec = async |q: String| {
+        let rs = ResultSet::new(q.as_str());
+        c.execute(&q, &rs, &CancellationToken::new()).await.map(|_| rs)
+    };
+    let q = |op: &str, rest: &str| format!(r#"{{"database":"{db}","collection":"items","operation":"{op}"{rest}}}"#);
+    exec(q("deleteMany", r#","filter":{}"#)).await.unwrap();
+    for (id, name, n) in [(1, "um", "1"), (2, "dois", r#"{"$numberLong":"9007199254740993"}"#), (3, "três", "2.5")] {
+        let ins = exec(q("insertOne", &format!(r#","document":{{"_id":{id},"name":"{name}","n":{n},"tags":["a"],"at":{{"$date":"2026-01-02T03:04:05Z"}}}}"#))).await.unwrap();
+        assert_eq!(ins.rows_affected(), Some(1));
+    }
+    let rs = exec(q("find", r#","sort":{"_id":1}"#)).await.unwrap();
+    assert_eq!(rs.row_count(), 3);
+    let cols: Vec<(String, String)> = rs.columns().into_iter().map(|c| (c.name, c.data_type)).collect();
+    assert_eq!(cols[2], ("n".to_string(), "NUMERIC".to_string()), "{cols:?}");
+    assert_eq!(rs.cell_text(1, 2).as_deref(), Some("9007199254740993"), "Int64 keeps every digit");
+    assert_eq!(rs.cell_text(2, 1).as_deref(), Some("três"));
+    assert_eq!(rs.cell_text(0, 4).as_deref(), Some("2026-01-02T03:04:05Z"));
+    let up = exec(q("updateMany", r#","filter":{"_id":{"$gte":2}},"update":{"$set":{"flag":true}}"#)).await.unwrap();
+    assert_eq!(up.rows_affected(), Some(2));
+    let agg = exec(q("aggregate", r#","pipeline":[{"$group":{"_id":"$flag","total":{"$sum":1}}},{"$sort":{"total":-1}}]"#)).await.unwrap();
+    assert_eq!(agg.cell_text(0, 1).as_deref(), Some("2"));
+    let sql = omni_sql::mongo_sql_to_native(&format!("SELECT name FROM {db}.items WHERE _id IN (1, 3) ORDER BY name DESC"), None, false).unwrap();
+    let conv = exec(sql).await.unwrap();
+    assert_eq!((conv.cell_text(0, 0).as_deref(), conv.row_count()), (Some("um"), 2));
+    let err = exec(q("insertOne", r#","document":{"_id":1}"#)).await.unwrap_err();
+    assert!(format!("{err:#}").contains("duplicate key"), "{err:#}");
+    let del = exec(q("deleteMany", r#","filter":{}"#)).await.unwrap();
+    assert_eq!(del.rows_affected(), Some(3));
+    drop(exec);
+    c.ping().await.unwrap();
+    assert!(c.list_schemas().await.unwrap().iter().any(|s| s == "admin"));
+    let plan = c.explain(&q("find", r#","filter":{"_id":1}"#)).await.unwrap();
+    assert!(plan.text.contains("queryPlanner"), "{}", plan.text);
+    let meta = c.introspect(&[db.to_string()]).await.unwrap();
+    assert_eq!(meta[0].relations[0].name, "items");
+    let _ = c.execute(&format!(r#"{{"database":"{db}","collection":"items","operation":"deleteMany","filter":{{}}}}"#), &ResultSet::new(""), &CancellationToken::new()).await;
+}

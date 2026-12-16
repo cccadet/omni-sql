@@ -115,6 +115,12 @@ impl ResultSet {
         within
     }
 
+    /// For producers that stop on a limit of their own (e.g. a document
+    /// buffer): more rows existed than the result holds.
+    pub fn mark_truncated(&self) {
+        self.inner.write().state = ResultState::Truncated;
+    }
+
     pub fn set_rows_affected(&self, n: u64) {
         self.inner.write().rows_affected = Some(n);
     }

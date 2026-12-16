@@ -195,6 +195,10 @@ impl Explorer {
         let q = |s: &str| omni_sql::SqlDialect::get(dialect).ident(s, true);
         let target = format!("{}.{}", q(schema), q(rel));
         match dialect {
+            Dialect::MongoDb => serde_json::to_string_pretty(
+                &serde_json::json!({ "database": schema, "collection": rel, "operation": "find", "filter": {} }),
+            )
+            .unwrap_or_default(),
             Dialect::SqlServer => format!("SELECT TOP 100 * FROM {target}"),
             Dialect::Oracle => format!("SELECT * FROM {target} FETCH FIRST 100 ROWS ONLY"),
             _ => format!("SELECT * FROM {target} LIMIT 100"),

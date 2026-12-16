@@ -139,7 +139,45 @@ impl QueryTab {
             .unwrap_or_default()
     }
 
+    /// MongoDB tab: SQL (with or without `/mongo`) under the cursor or in the
+    /// selection is replaced by its native JSON query, without running it.
+    /// Returns false when the statement is already JSON.
+    fn convert_mongo_sql(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let editor = self.editor.read(cx);
+        let text = editor.value().to_string();
+        let selection = editor.selected_range();
+        let range = if selection.start < selection.end && text.get(selection.clone()).is_some_and(|s| !s.trim().is_empty()) {
+            selection
+        } else {
+            let cursor = editor.cursor().min(text.len());
+            match omni_sql::statement_at(&text, cursor, omni_sql::SqlDialect::get(Dialect::MongoDb)) {
+                Some(s) => s.range,
+                None => return false,
+            }
+        };
+        let statement = text[range.clone()].trim();
+        if statement.is_empty() || statement.starts_with('{') {
+            return false;
+        }
+        let sql = omni_sql::mongo_command_sql(statement).unwrap_or(statement);
+        let database = self.connection().and_then(|id| self.engine.connection(&id)).and_then(|c| {
+            let path = c.endpoint.split_once("://")?.1.split_once('/')?.1.split('?').next()?.to_string();
+            Some(path).filter(|p| !p.is_empty())
+        });
+        match omni_sql::mongo_sql_to_native(sql, database.as_deref(), false) {
+            Ok(native) => {
+                let replaced = format!("{}{}{}", &text[..range.start], native, &text[range.end..]);
+                self.editor.update(cx, |e, cx| e.replace_all(replaced, window, cx));
+            }
+            Err(e) => window.push_notification(e, cx),
+        }
+        true
+    }
+
     pub fn run_statement(&mut self, _: &RunStatement, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dialect() == Dialect::MongoDb && self.convert_mongo_sql(window, cx) {
+            return;
+        }
         let sql = self.current_sql(cx);
         self.confirm_and_run(sql, window, cx);
     }

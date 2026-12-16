@@ -723,6 +723,15 @@ pub fn complete(input: &str, cursor: usize, dialect: Dialect, cat: &Catalog) -> 
     let span = span_at(input, cursor, d);
     let local = &input[span.clone()];
     let lc = cursor - span.start;
+    // A native MongoDB envelope completes as JSON; `/mongo` SQL falls through.
+    if dialect == Dialect::MongoDb && local.trim_start().starts_with('{') {
+        let mut c = crate::mongo_complete::complete_mongo(local, lc, cat).unwrap_or_default();
+        c.replace = c.replace.start + span.start..c.replace.end + span.start;
+        if c.items.is_empty() {
+            c.replace = cursor..cursor;
+        }
+        return c;
+    }
     let tokens: Vec<Token> = tokenize(local, d).into_iter().filter(|t| !t.is_trivia()).collect();
     let tree = Tree::build(&tokens);
     let r = Resolver { tree: &tree, input: local, dialect, cat, d };

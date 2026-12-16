@@ -98,6 +98,36 @@ services/jvm-sidecar        só JDBC, por stdio
 - Fora do escopo por ora: MongoDB, JDBC, ODBC e S3 (mensagem de não
   suportado), e edição em lote com uma transação para várias linhas.
 
+## MongoDB
+
+- Driver oficial `mongodb` (`omni-drivers/src/mongo.rs`). O plano previa
+  3.8.x; usa 3.11, a versão atual da mesma linha 3.x (mesmo crate, sem
+  mudança de API relevante). URI `mongodb://` ou `mongodb+srv://` no campo
+  Servidor; usuário e senha só nos campos próprios (URI com credenciais é
+  recusada). Se a URI nomeia um banco, só ele é listado (funciona sem
+  permissão de `listDatabases`).
+- Modo nativo como antes: envelope Extended JSON (`database`, `collection`,
+  `operation`, `filter`, `projection`, `sort`, `pipeline`, `document`,
+  `update`), nunca JavaScript; `$out`/`$merge` recusados; limite de 60 s no
+  servidor; cancelar interrompe o cursor. Cada documento vira uma linha: os
+  campos do primeiro nível são colunas, com tipo inferido dos valores
+  (`VARCHAR[]`, `NUMERIC` para números mistos, `JSON` para o resto);
+  ObjectId em hex, datas em ISO 8601 UTC, Int64 com todos os dígitos,
+  subdocumentos e listas como Extended JSON relaxado. Os documentos ficam em
+  memória para inferir as colunas; acima de 16 MiB ou 100 mil documentos o
+  resultado é mostrado truncado (o app antigo dava erro).
+- `/mongo` (e Ctrl+Enter sobre SQL numa aba Mongo) troca o SELECT pelo JSON
+  nativo sem executar (`omni_sql::mongo_sql_to_native`), com o mesmo
+  subconjunto do app antigo. A tradução percorre o JSON serde da AST do
+  `polyglot-sql`, igual ao código TypeScript (o SDK era binding do mesmo
+  crate); para manter a ordem das chaves (`$sort`, projeção) o `serde_json`
+  do workspace passou a usar a feature `preserve_order`.
+- Autocomplete dentro do JSON (chaves do envelope, bancos, coleções,
+  operações, campos amostrados, operadores e estágios), porte do
+  `mongo-autocomplete.ts`. Explain usa `explain` com `queryPlanner`.
+- Pendente: modo SQL (DuckDB + extensão Mongo e o caminho combinado), na
+  etapa 6; visão de documentos (árvore) fica para o layout.
+
 ## Layout (etapa pendente)
 
 A linha "layout em dock" acima ainda não está feita: o app usa divisões fixas
@@ -128,7 +158,8 @@ IME/NVDA vem depois dele.
    "Dados do usuário"). Biblioteca `rusty-leveldb` aprovada pelo usuário em
    2026-12-16.
 3. **Feito (2026-12-16):** edição de linhas na grade (ver "Edição de linhas").
-4. MongoDB, com tradução SQL → Mongo pelo `polyglot-sql`.
+4. **Feito (2026-12-16), exceto o modo SQL:** MongoDB (ver "MongoDB"). O
+   modo SQL (consulta executada no DuckDB sobre o Mongo) fica para a etapa 6.
 5. ODBC (`odbc-api`).
 6. DuckDB/S3 (`omni-analysis`).
 7. JDBC pela JVM via stdio.
