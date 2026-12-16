@@ -17,6 +17,7 @@ mod history;
 mod info_dialogs;
 mod mcp;
 mod query_tab;
+mod related;
 mod results;
 mod row_editor;
 mod workspace;

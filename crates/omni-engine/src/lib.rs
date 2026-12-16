@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
 
-use anyhow::{anyhow, Context as _, Result};
+use anyhow::{anyhow, bail, Context as _, Result};
 use futures::channel::oneshot;
 use omni_core::*;
 use omni_sql::Catalog;
@@ -692,6 +692,42 @@ impl Engine {
         })
     }
 
+    /// The row a foreign-key value points to (at most 2 rows are kept: a
+    /// second one means the target column is not unique). Runs on the
+    /// connection's metadata session. Resolves to the SQL and its result.
+    pub fn lookup_related(&self, conn_id: &str, target: ColumnRef, value: CellValue) -> oneshot::Receiver<Result<(String, ResultSet)>> {
+        let (this, conn_id) = (self.clone(), conn_id.to_string());
+        self.spawn(async move {
+            let e = this.entry(&conn_id)?;
+            let dialect = e.config.read().dialect;
+            let catalog = e.catalog.read().clone();
+            let (_, relation) = catalog
+                .relation(dialect, Some(&target.schema), &target.table)
+                .ok_or_else(|| anyhow!("{}.{} is not in the cached metadata", target.schema, target.table))?;
+            let column = relation
+                .columns
+                .iter()
+                .find(|c| c.name == target.column)
+                .ok_or_else(|| anyhow!("{}.{}.{} is not in the cached metadata", target.schema, target.table, target.column))?;
+            if matches!(value, CellValue::Null) {
+                bail!("NULL references no row");
+            }
+            let q = |s: &str| dialect.quote_ident(s);
+            let sql = format!(
+                "SELECT * FROM {}.{} WHERE {} = {}",
+                q(&target.schema),
+                q(&target.table),
+                q(&target.column),
+                omni_sql::edit::literal(dialect, &value, &column.data_type)?
+            );
+            let rs = ResultSet::with_budget(sql.clone(), 4 << 20, 2);
+            let mut g = this.ensure(this.params(&e)?, &e.meta).await?;
+            g.as_mut().unwrap().execute(&sql, &rs, &CancellationToken::new()).await?;
+            rs.finish(ResultState::Done, Default::default());
+            Ok((sql, rs))
+        })
+    }
+
     /// DuckDB's memory limit for local analysis, in MB (the saved choice
     /// before the engine is opened).
     pub fn memory_limit_mb(&self) -> u32 {
@@ -933,6 +969,32 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(100));
         assert_eq!(failing.results.lock().len(), 1, "stops at the first error");
         assert!(matches!(failing.results.lock()[0].state(), ResultState::Failed(_)));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn looks_up_the_row_a_foreign_key_points_to() {
+        let engine = Engine::with_store(Store::open_in_memory().unwrap()).unwrap();
+        let dir = std::env::temp_dir().join(format!("omni-fk-{}", omni_store::now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut cfg = ConnectionConfig::new(Dialect::Sqlite);
+        cfg.endpoint = dir.join("fk.db").display().to_string();
+        engine.save_connection(cfg.clone(), None).unwrap();
+        let run = engine.run(&cfg.id, "t", "create table a (id integer primary key, name text); create table b (id integer primary key, a_id integer references a(id)); insert into a values (1, 'x'), (2, 'it''s')", Arc::new(|| {}));
+        let deadline = Instant::now() + std::time::Duration::from_secs(10);
+        while run.results.lock().len() < 3 || !run.results.lock().iter().all(|r| r.state().is_finished()) {
+            assert!(Instant::now() < deadline, "run did not finish");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        futures::executor::block_on(engine.refresh_metadata(&cfg.id)).unwrap().unwrap();
+        let (schema, b) = engine.catalog(&cfg.id).relation(Dialect::Sqlite, None, "b").map(|(s, r)| (s.to_string(), r.clone())).unwrap();
+        let target = b.columns.iter().find(|c| c.name == "a_id").and_then(|c| c.foreign_key_to.clone()).expect("a_id references a");
+        assert_eq!((target.table.as_str(), target.column.as_str(), target.schema.as_str()), ("a", "id", schema.as_str()));
+        let (sql, rs) = futures::executor::block_on(engine.lookup_related(&cfg.id, target.clone(), CellValue::Int(2))).unwrap().unwrap();
+        assert!(sql.ends_with("= 2"), "{sql}");
+        assert_eq!((rs.row_count(), rs.cell_text(0, 1).as_deref()), (1, Some("it's")));
+        let (_, none) = futures::executor::block_on(engine.lookup_related(&cfg.id, target, CellValue::Int(9))).unwrap().unwrap();
+        assert_eq!(none.row_count(), 0);
         std::fs::remove_dir_all(dir).ok();
     }
 }

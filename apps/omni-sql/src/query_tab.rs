@@ -521,8 +521,52 @@ impl QueryTab {
             return;
         }
         let Some(conn) = self.connection() else { return };
-        self.editable = Some(self.engine.editability(&conn, rs));
+        let editable = self.engine.editability(&conn, rs);
+        // Columns of the source table that reference another table's key get a link.
+        if let (Ok(target), Some((_, table))) = (&editable, &self.table) {
+            let keys: Vec<Option<omni_core::ColumnRef>> = target
+                .columns
+                .iter()
+                .map(|c| c.as_ref().and_then(|name| target.table_columns.iter().find(|t| &t.name == name)).and_then(|t| t.foreign_key_to.clone()))
+                .collect();
+            if keys.iter().any(Option::is_some) {
+                let this = cx.entity().downgrade();
+                let open: crate::results::OnRelated = Rc::new(move |row, col, window, cx| {
+                    this.update(cx, |this, cx| this.open_related(row, col, window, cx)).ok();
+                });
+                table.update(cx, |t, cx| {
+                    t.delegate_mut().set_foreign_keys(keys, open);
+                    cx.notify();
+                });
+            }
+        }
+        self.editable = Some(editable);
         cx.notify();
+    }
+
+    /// Shows the row the foreign-key cell (`row`, `col`) points to.
+    fn open_related(&mut self, row: usize, col: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(conn), Some((rs, table))) = (self.connection(), &self.table) else { return };
+        let Some(target) = table.read(cx).delegate().foreign_key(col).cloned() else { return };
+        let value = rs.cell_value(row, col);
+        let title = format!("{}.{} · {} = {}", target.schema, target.table, target.column, value.to_display());
+        let rx = self.engine.lookup_related(&conn, target, value);
+        cx.spawn_in(window, async move |this, cx| {
+            let result = rx.await;
+            this.update_in(cx, |_, window, cx| match result {
+                Ok(Ok((sql, rs))) => {
+                    let tab = cx.entity().downgrade();
+                    let open: crate::related::OpenSql = Rc::new(move |sql, _, cx| {
+                        tab.update(cx, |_, cx| cx.emit(QueryTabEvent::Open { title: "Related".into(), text: sql })).ok();
+                    });
+                    crate::related::show(title, sql, rs, open, window, cx)
+                }
+                Ok(Err(e)) => window.push_notification(format!("{e:#}"), cx),
+                Err(_) => {}
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Row of the selected cell, for the row buttons.

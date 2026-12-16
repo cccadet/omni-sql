@@ -355,7 +355,7 @@ Funções:
 11. Informações de tabela S3. **Feito (2026-12-16):** menu da tabela S3 → Table info… (formato, local, partições, arquivos, tamanho, linhas, versão, snapshots, colunas, notas).
 12. Diálogo de processos em segundo plano. **Feito (2026-12-16):** menu "…" da barra de abas; mostra o JVM do JDBC (PID, parar com confirmação) e o próprio app; atualiza a cada 2 s. Não há mais backend Node para listar.
 13. Diálogo de limite de memória do DuckDB. **Feito (2026-12-16):** botão na barra de status em conexões DuckDB, S3 e MongoDB; 256 MB a 32 GB; salvo em `omni-sql.db` e aplicado ao abrir o motor.
-14. Navegar pela chave estrangeira a partir da grade (`relation.lookup`).
+14. Navegar pela chave estrangeira a partir da grade (`relation.lookup`). **Feito (2026-12-16):** em resultado editável, células de coluna com FK de uma coluna ganham um link; abre a linha relacionada (até 2, avisa se não for única) e "Open as query".
 15. Diálogo de criar tabela (`CREATE TABLE` por dialeto).
 16. Diálogo de estrutura da tabela (colunas e índices, gera o SQL).
 17. Configurações: formatação (caixa, indentação), densidade, notificações,
