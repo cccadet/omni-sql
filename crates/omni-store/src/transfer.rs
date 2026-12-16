@@ -2,7 +2,7 @@
 //! omni-sql's own export file and DBeaver's `data-sources.json`. Passwords
 //! are never exported; they stay in the keyring.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use anyhow::{bail, Result};
 use omni_core::{ConnectionConfig, ConnectionGroup, Dialect, OptionValue};
@@ -35,6 +35,8 @@ pub struct Candidate {
     pub status: Status,
     /// Present unless unsupported; `id` is fresh.
     pub config: Option<ConnectionConfig>,
+    /// Only from DBeaver's credentials file; goes to the keyring, never into the config.
+    pub password: Option<String>,
 }
 
 /// Dialects an export can recreate; the built-in DuckDB is per machine.
@@ -112,11 +114,47 @@ fn mark_duplicates(mut list: Vec<Candidate>, existing: &[ConnectionConfig]) -> V
     list
 }
 
-pub fn parse(source: Source, contents: &str, existing: &[ConnectionConfig]) -> Result<Vec<Candidate>> {
+/// User and password DBeaver saved for a connection.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SavedLogin {
+    pub user: Option<String>,
+    pub password: Option<String>,
+}
+
+/// DBeaver encrypts `credentials-config.json` with AES-128-CBC and a key that
+/// ships with its source code (a 16-byte IV, then the ciphertext): this is
+/// obfuscation, not protection.
+const DBEAVER_KEY: [u8; 16] = [0xba, 0xbb, 0x4a, 0x9f, 0x77, 0x4a, 0xb8, 0x53, 0xc9, 0x6c, 0x2d, 0x65, 0x3d, 0xfe, 0x54, 0x4a];
+
+/// Reads DBeaver's `credentials-config.json`: connection id → saved login.
+pub fn dbeaver_credentials(data: &[u8]) -> Result<HashMap<String, SavedLogin>> {
+    use aes::cipher::{block_padding::Pkcs7, BlockModeDecrypt, KeyIvInit};
+    let invalid = || anyhow::anyhow!("not a readable DBeaver credentials-config.json");
+    if data.len() < 32 {
+        return Err(invalid());
+    }
+    let (iv, body) = data.split_at(16);
+    let mut buf = body.to_vec();
+    let iv: [u8; 16] = iv.try_into().map_err(|_| invalid())?;
+    let plain = cbc::Decryptor::<aes::Aes128>::new(&DBEAVER_KEY.into(), &iv.into()).decrypt_padded::<Pkcs7>(&mut buf).map_err(|_| invalid())?;
+    let doc: Value = serde_json::from_slice(plain).map_err(|_| invalid())?;
+    let entries = doc.as_object().ok_or_else(invalid)?;
+    Ok(entries
+        .iter()
+        .filter_map(|(id, e)| {
+            let c = e.get("#connection")?;
+            let field = |k: &str| Some(literal(c.get(k))).filter(|s| !s.is_empty());
+            Some((id.clone(), SavedLogin { user: field("user"), password: field("password") }))
+        })
+        .collect())
+}
+
+/// `credentials`: DBeaver's saved logins (empty when the user did not add the file).
+pub fn parse(source: Source, contents: &str, existing: &[ConnectionConfig], credentials: &HashMap<String, SavedLogin>) -> Result<Vec<Candidate>> {
     let Ok(doc) = serde_json::from_str::<Value>(contents) else { bail!("not a valid connection file") };
     let list = match source {
         Source::OmniSql => parse_omni(&doc)?,
-        Source::Dbeaver => parse_dbeaver(&doc)?,
+        Source::Dbeaver => parse_dbeaver(&doc, credentials)?,
     };
     Ok(mark_duplicates(list, existing))
 }
@@ -136,7 +174,7 @@ fn parse_omni(doc: &Value) -> Result<Vec<Candidate>> {
             let label = Some(text(e.get("label"))).filter(|s| !s.is_empty()).unwrap_or_else(|| source_id.clone());
             let driver = text(e.get("dialect"));
             let folder = Some(text(e.get("folder"))).filter(|s| !s.is_empty());
-            let mut cand = Candidate { source_id, label: label.clone(), folder, driver: driver.clone(), status: Status::Ready, config: None };
+            let mut cand = Candidate { source_id, label: label.clone(), folder, driver: driver.clone(), status: Status::Ready, config: None, password: None };
             let dialect = serde_json::from_value::<Dialect>(json!(driver)).ok().filter(|d| importable(*d));
             let Some(dialect) = dialect else {
                 cand.status = Status::Unsupported("driver not supported");
@@ -262,7 +300,7 @@ fn folder_path(folder: &str, folders: &Map<String, Value>) -> String {
     parts.join(" / ")
 }
 
-fn parse_dbeaver(doc: &Value) -> Result<Vec<Candidate>> {
+fn parse_dbeaver(doc: &Value, credentials: &HashMap<String, SavedLogin>) -> Result<Vec<Candidate>> {
     let Some(conns) = doc.get("connections").and_then(Value::as_object) else { bail!("not a DBeaver data-sources.json") };
     let empty = Map::new();
     let folders = doc.get("folders").and_then(Value::as_object).unwrap_or(&empty);
@@ -275,7 +313,7 @@ fn parse_dbeaver(doc: &Value) -> Result<Vec<Candidate>> {
             let driver = Some(text(raw.get("driver"))).filter(|s| !s.is_empty()).unwrap_or_else(|| provider.clone());
             let label = Some(text(raw.get("name"))).filter(|s| !s.is_empty()).unwrap_or_else(|| source_id.clone());
             let folder = Some(text(raw.get("folder"))).filter(|s| !s.is_empty()).map(|f| folder_path(&f, folders));
-            let mut cand = Candidate { source_id: source_id.clone(), label: label.clone(), folder, driver: driver.clone(), status: Status::Ready, config: None };
+            let mut cand = Candidate { source_id: source_id.clone(), label: label.clone(), folder, driver: driver.clone(), status: Status::Ready, config: None, password: None };
             let url = text(cfg.get("url"));
             let Some(dialect) = dbeaver_dialect(&provider, &driver, &url) else {
                 cand.status = Status::Unsupported("driver not supported");
@@ -298,6 +336,12 @@ fn parse_dbeaver(doc: &Value) -> Result<Vec<Candidate>> {
             c.endpoint = format!("{host}:{}/{database}", if port.is_empty() { default_port(dialect) } else { &port });
             let auth = cfg.get("auth-properties");
             c.user = Some(literal(cfg.get("user"))).filter(|s| !s.is_empty()).unwrap_or_else(|| literal(auth.and_then(|a| a.get("user"))));
+            // Recent DBeaver versions keep the login only in the encrypted file.
+            let saved = credentials.get(source_id);
+            if let Some(user) = saved.and_then(|s| s.user.clone()) {
+                c.user = user;
+            }
+            cand.password = saved.and_then(|s| s.password.clone()).or_else(|| Some(literal(auth.and_then(|a| a.get("password")))).filter(|s| !s.is_empty()));
             let ssl = cfg.get("handlers").and_then(Value::as_object).is_some_and(|h| {
                 h.iter().any(|(name, v)| name.to_lowercase().contains("ssl") && v.get("enabled") == Some(&Value::Bool(true)))
             });
@@ -335,14 +379,14 @@ mod tests {
         let groups = [ConnectionGroup { id: "g1".into(), name: "Work".into() }];
         let file = export(&[pg.clone(), duck], &groups, "2026-12-16T00:00:00Z");
         assert!(!file.contains("password"));
-        let got = parse(Source::OmniSql, &file, &[]).unwrap();
+        let got = parse(Source::OmniSql, &file, &[], &HashMap::new()).unwrap();
         assert_eq!(got.len(), 1, "DuckDB is not exported");
         assert_eq!((got[0].status.clone(), got[0].folder.as_deref()), (Status::Ready, Some("Work")));
         let c = got[0].config.as_ref().unwrap();
         assert_eq!((c.endpoint.as_str(), c.user.as_str()), ("localhost:5432/app", "omni"));
         assert_ne!(c.id, pg.id);
-        assert_eq!(parse(Source::OmniSql, &file, &[pg]).unwrap()[0].status, Status::Duplicate);
-        assert!(parse(Source::OmniSql, &file.replace("\"version\": 1", "\"version\": 9"), &[]).is_err());
+        assert_eq!(parse(Source::OmniSql, &file, &[pg], &HashMap::new()).unwrap()[0].status, Status::Duplicate);
+        assert!(parse(Source::OmniSql, &file.replace("\"version\": 1", "\"version\": 9"), &[], &HashMap::new()).is_err());
     }
 
     #[test]
@@ -360,7 +404,7 @@ mod tests {
             "x-1": { "provider": "generic", "driver": "h2", "name": "H2", "configuration": {} }
           }
         }"#;
-        let got = parse(Source::Dbeaver, file, &[]).unwrap();
+        let got = parse(Source::Dbeaver, file, &[], &HashMap::new()).unwrap();
         let by = |id: &str| got.iter().find(|c| c.source_id == id).unwrap();
         let pg = by("pg-1").config.as_ref().unwrap();
         assert_eq!((pg.endpoint.as_str(), pg.user.as_str()), ("db1:6543/bill", ""));
@@ -370,5 +414,24 @@ mod tests {
         assert_eq!(by("ora-1").config.as_ref().unwrap().endpoint, "orahost:1522/XEPDB1");
         assert_eq!(by("ms-1").config.as_ref().unwrap().endpoint, "mshost\\SQL1:1433/sales");
         assert_eq!(by("x-1").status, Status::Unsupported("driver not supported"));
+    }
+
+    #[test]
+    fn reads_dbeaver_saved_logins() {
+        use aes::cipher::{block_padding::Pkcs7, BlockModeEncrypt, KeyIvInit};
+        let plain = br##"{"pg-1":{"#connection":{"user":"bill","password":"s3cret"}},"ora-1":{"#connection":{"user":"${dbeaver.default-user}"}},"misc":{"other":1}}"##;
+        let iv = [7u8; 16];
+        let mut buf = vec![0u8; plain.len() + 16];
+        buf[..plain.len()].copy_from_slice(plain);
+        let ct = cbc::Encryptor::<aes::Aes128>::new(&DBEAVER_KEY.into(), &iv.into()).encrypt_padded::<Pkcs7>(&mut buf, plain.len()).unwrap().to_vec();
+        let file = [iv.to_vec(), ct].concat();
+        let creds = dbeaver_credentials(&file).unwrap();
+        assert_eq!(creds.get("pg-1"), Some(&SavedLogin { user: Some("bill".into()), password: Some("s3cret".into()) }));
+        assert_eq!(creds.get("ora-1"), Some(&SavedLogin::default()), "DBeaver variables are not logins");
+        assert!(!creds.contains_key("misc"));
+        let sources = r#"{"connections":{"pg-1":{"provider":"postgresql","name":"B","configuration":{"host":"db1","database":"bill"}}}}"#;
+        let got = parse(Source::Dbeaver, sources, &[], &creds).unwrap();
+        assert_eq!((got[0].config.as_ref().unwrap().user.as_str(), got[0].password.as_deref()), ("bill", Some("s3cret")));
+        assert!(dbeaver_credentials(&[1u8; 48]).is_err());
     }
 }

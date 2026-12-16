@@ -20,6 +20,11 @@ pub struct ConnectionImport {
     engine: Engine,
     source: Source,
     file: Option<String>,
+    /// The chosen file's text, parsed again when credentials are added.
+    contents: Option<String>,
+    /// DBeaver's saved logins, when the user added `credentials-config.json`.
+    credentials: std::collections::HashMap<String, transfer::SavedLogin>,
+    credentials_file: Option<String>,
     candidates: Vec<Candidate>,
     selected: HashSet<String>,
     message: Option<(bool, String)>,
@@ -28,13 +33,16 @@ pub struct ConnectionImport {
 
 impl ConnectionImport {
     pub fn open(engine: Engine, on_imported: OnImported, window: &mut Window, cx: &mut App) {
-        let view = cx.new(|_| ConnectionImport { engine, source: Source::OmniSql, file: None, candidates: vec![], selected: HashSet::new(), message: None, on_imported });
+        let view = cx.new(|_| ConnectionImport { engine, source: Source::OmniSql, file: None, contents: None, credentials: Default::default(), credentials_file: None, candidates: vec![], selected: HashSet::new(), message: None, on_imported });
         window.open_dialog(cx, move |dialog, _, _| dialog.title("Import connections").w(px(640.)).child(view.clone()));
     }
 
     fn set_source(&mut self, source: Source, cx: &mut Context<Self>) {
         self.source = source;
         self.file = None;
+        self.contents = None;
+        self.credentials.clear();
+        self.credentials_file = None;
         self.candidates.clear();
         self.selected.clear();
         self.message = None;
@@ -48,16 +56,14 @@ impl ConnectionImport {
             let Some(path) = paths.into_iter().next() else { return };
             let contents = std::fs::read_to_string(&path);
             this.update(cx, |this, cx| {
-                this.message = None;
-                let parsed = contents.map_err(anyhow::Error::from).and_then(|c| transfer::parse(this.source, &c, &this.engine.connections()));
-                match parsed {
-                    Ok(list) => {
-                        // Duplicates stay visible but unchecked: importing the same file twice adds nothing.
-                        this.selected = list.iter().filter(|c| c.status == Status::Ready).map(|c| c.source_id.clone()).collect();
-                        this.candidates = list;
+                match contents {
+                    Ok(c) => {
+                        this.contents = Some(c);
                         this.file = path.file_name().map(|n| n.to_string_lossy().to_string());
+                        this.reparse();
                     }
                     Err(e) => {
+                        this.contents = None;
                         this.candidates.clear();
                         this.selected.clear();
                         this.message = Some((false, format!("{e:#}")));
@@ -70,10 +76,51 @@ impl ConnectionImport {
         .detach();
     }
 
+    /// DBeaver's `credentials-config.json`: users and passwords for the import.
+    fn choose_credentials(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Choose".into()) });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else { return };
+            let Some(path) = paths.into_iter().next() else { return };
+            let read = std::fs::read(&path).map_err(anyhow::Error::from).and_then(|data| transfer::dbeaver_credentials(&data));
+            this.update(cx, |this, cx| {
+                match read {
+                    Ok(creds) => {
+                        this.credentials = creds;
+                        this.credentials_file = path.file_name().map(|n| n.to_string_lossy().to_string());
+                        this.message = None;
+                        this.reparse();
+                    }
+                    Err(e) => this.message = Some((false, format!("{e:#}"))),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn reparse(&mut self) {
+        let Some(contents) = &self.contents else { return };
+        self.message = None;
+        match transfer::parse(self.source, contents, &self.engine.connections(), &self.credentials) {
+            Ok(list) => {
+                // Duplicates stay visible but unchecked: importing the same file twice adds nothing.
+                self.selected = list.iter().filter(|c| c.status == Status::Ready).map(|c| c.source_id.clone()).collect();
+                self.candidates = list;
+            }
+            Err(e) => {
+                self.candidates.clear();
+                self.selected.clear();
+                self.message = Some((false, format!("{e:#}")));
+            }
+        }
+    }
+
     fn import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let store = self.engine.store();
         let mut groups = store.groups().unwrap_or_default();
-        let (mut done, mut failed) = (0, Vec::new());
+        let (mut done, mut with_password, mut failed) = (0, 0, Vec::new());
         for cand in self.candidates.iter().filter(|c| self.selected.contains(&c.source_id)) {
             let Some(mut config) = cand.config.clone() else { continue };
             if let Some(folder) = &cand.folder {
@@ -92,7 +139,11 @@ impl ConnectionImport {
                 };
                 config.group_id = Some(id);
             }
-            match self.engine.save_connection(config, None) {
+            match self.engine.save_connection(config, cand.password.clone()) {
+                Ok(()) if cand.password.is_some() => {
+                    done += 1;
+                    with_password += 1;
+                }
                 Ok(()) => done += 1,
                 Err(e) => failed.push(format!("{}: {e:#}", cand.label)),
             }
@@ -100,7 +151,8 @@ impl ConnectionImport {
         (self.on_imported)(window, cx);
         if failed.is_empty() {
             window.close_dialog(cx);
-            window.push_notification(format!("{done} connections imported. Passwords are asked on first use."), cx);
+            let note = if with_password == done { String::new() } else { " Missing passwords are asked on first use.".to_string() };
+            window.push_notification(format!("{done} connections imported.{note}"), cx);
         } else {
             self.message = Some((false, format!("{done} imported; failed: {}", failed.join("; "))));
             cx.notify();
@@ -133,7 +185,7 @@ impl Render for ConnectionImport {
         let muted = cx.theme().muted_foreground;
         let hint = match self.source {
             Source::OmniSql => "A file made by Export connections on another computer. Passwords are not in it.",
-            Source::Dbeaver => "DBeaver's data-sources.json (workspace6/General/.dbeaver). User names and passwords kept in DBeaver's encrypted file are asked on first use.",
+            Source::Dbeaver => "DBeaver's data-sources.json (workspace6/General/.dbeaver). Optional: also add credentials-config.json from the same folder to import user names and passwords; they go straight to the keyring and are never exported.",
         };
         let count = self.selected.len();
         v_flex()
@@ -151,6 +203,14 @@ impl Render for ConnectionImport {
                     .child(Button::new("imp-file").outline().small().label("Choose file…").on_click(cx.listener(|this, _, window, cx| this.choose_file(window, cx))))
                     .when_some(self.file.clone(), |el, f| el.child(div().text_sm().child(f))),
             )
+            .when(self.source == Source::Dbeaver, |el| {
+                el.child(
+                    h_flex()
+                        .gap_2()
+                        .child(Button::new("imp-creds").outline().small().label("Add credentials-config.json…").on_click(cx.listener(|this, _, window, cx| this.choose_credentials(window, cx))))
+                        .when_some(self.credentials_file.clone(), |el, f| el.child(div().text_sm().child(format!("{f} · {} saved logins", self.credentials.len())))),
+                )
+            })
             .when(!self.candidates.is_empty(), |el| {
                 el.child(
                     div().id("imp-list").max_h(px(360.)).overflow_y_scroll().border_1().border_color(cx.theme().border).rounded_md().p_2().child(
