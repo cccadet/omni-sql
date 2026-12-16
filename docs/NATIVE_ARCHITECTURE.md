@@ -332,11 +332,15 @@ os itens 3 a 18 criarem.
 
 Drivers (igualar ao app antigo):
 
-1. SQLite: colunas sem tipo declarado (`count(*)`, expressões) ganham o tipo
+1. **Feito (2026-12-16):** SQLite: colunas sem tipo declarado (`count(*)`, expressões) ganham o tipo
    dos valores das primeiras linhas, como o antigo.
-2. Oracle: cancelar interrompe a consulta no servidor (o `break()` do
-   `node-oracledb`). O `oracledb` 26.0.0-beta.6 não expõe isso; o usuário
-   aprovou alterar o driver.
+2. **Feito (2026-12-16):** Oracle: cancelar interrompe a consulta no servidor,
+   como o `break()` do `node-oracledb`. O `oracledb` 26.0.0-beta.6 não expõe
+   isso; cópia alterada em `vendor/oracledb` (`[patch.crates-io]`, ver
+   `OMNI_PATCH.md`), aprovada pelo usuário. A interrupção vai na própria
+   conexão; a sessão continua. Chamadas que não a checam (`dbms_session.sleep`)
+   e TLS caem, após 2 s, no caminho anterior (`ALTER SYSTEM CANCEL SQL` e
+   sessão abandonada).
 
 Funções:
 

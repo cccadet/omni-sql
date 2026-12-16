@@ -91,14 +91,16 @@ async fn oracle() {
     let config = config(Dialect::Oracle, "127.0.0.1:1521/XEPDB1", "omni");
     exercise(config.clone(), "omni", sql, "OMNI").await;
 
-    // Cancel frees the caller at once and the connection keeps working. (The
-    // fixture user lacks ALTER SYSTEM, so the server finishes the sleep in
-    // the abandoned session.)
+    // Cancel interrupts the call on the same session (break marker, as
+    // node-oracledb's break()): the fixture user lacks ALTER SYSTEM, so a
+    // fast answer from the same SID proves the server stopped the query.
     let mut c = omni_drivers::driver_for(Dialect::Oracle)
         .unwrap()
         .connect(&ConnectParams { config, password: Some("omni".into()) })
         .await
         .unwrap();
+    let before = oracle_sid(c.as_mut()).await;
+
     let cancel = CancellationToken::new();
     let t = cancel.clone();
     tokio::spawn(async move {
@@ -107,11 +109,19 @@ async fn oracle() {
     });
     let started = std::time::Instant::now();
     let rs = ResultSet::new("long");
-    let r = c.execute("begin dbms_session.sleep(8); end;", &rs, &cancel).await;
+    let r = c.execute("select count(*) from all_objects a cross join all_objects b cross join all_objects c", &rs, &cancel).await;
     assert!(r.is_err() && started.elapsed().as_secs() < 5, "{r:?} after {:?}", started.elapsed());
     let rs = ResultSet::new("after");
     c.execute("select 42 as x from dual", &rs, &CancellationToken::new()).await.unwrap();
     assert_eq!(rs.cell_text(0, 0).as_deref(), Some("42"));
+    assert!(started.elapsed().as_secs() < 5, "session still busy after cancel: {:?}", started.elapsed());
+    assert_eq!(oracle_sid(c.as_mut()).await, before, "cancel should keep the session");
+}
+
+async fn oracle_sid(c: &mut dyn omni_core::Connection) -> Option<String> {
+    let rs = ResultSet::new("sid");
+    c.execute("select sys_context('USERENV', 'SID') from dual", &rs, &CancellationToken::new()).await.unwrap();
+    rs.cell_text(0, 0)
 }
 
 /// MongoDB: write operations, typed documents, metadata, explain and the
