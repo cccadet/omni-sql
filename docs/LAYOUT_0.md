@@ -1,9 +1,12 @@
 # Layout 0: avaliação do design antigo e propostas
 
 Etapa 10, item 0 do plano ([NATIVE_ARCHITECTURE.md](NATIVE_ARCHITECTURE.md),
-"Layout"). **Ponto de parada:** nada daqui é implementado antes da confirmação
-do usuário. Base: capturas do app antigo (React/Fluent, em `website/assets`) e
+"Layout"). Base: capturas do app antigo (React/Fluent, em `website/assets`) e
 do app nativo atual (2026-12-16, perfil de teste, fixture Oracle).
+
+**Decidido em 2026-12-16** (seção [Decisões](#decisões-2026-12-16)): a base é
+a tela do app antigo, com seis mudanças pontuais; as propostas P1–P9 abaixo
+ficam só como registro da avaliação. Nada foi implementado ainda.
 
 ## O que comparar
 
@@ -124,13 +127,59 @@ aba ativa, foco). Cores de ambiente fixas: produção vermelho, homologação
 âmbar, desenvolvimento verde, outros cinza. Texto secundário com contraste
 AA (4,5:1). Densidade compacta (linhas de 24 px) como padrão.
 
-## Decisões que preciso de você
+## Decisões (2026-12-16)
 
-1. Quais propostas (P1–P9) entram, e em que ordem.
-2. P2: barra de título própria ou a do Windows em modo escuro?
-3. P5: o plano dentro dos resultados (aba Plan) ou em aba de editor, como hoje?
-4. P9: manter o âmbar da marca e essas cores de ambiente?
-5. Algo do app antigo que você usava e não está aqui?
+As propostas P1–P9 foram recusadas como pacote: reorganizavam a tela. O
+usuário escolheu manter a disposição do app antigo e mudar só o que for
+explicado ponto a ponto.
 
-Depois da sua resposta: itens 1 a 3 do plano (dock, persistência, revisão
-visual com capturas) e, por fim, os testes de IME e NVDA com você.
+**Base:** a tela do app antigo abaixo, parte por parte e no mesmo lugar.
+
+![Base: app antigo](images/layout/old-app-base.png)
+
+- Barra de cima própria: menu, logo, conexão em pílula
+  (`nome | engine | banco | ● Connected ⌄`), tema e botões da janela.
+- Barra lateral: `OBJECTS` com "synced há X" e botão de sincronizar; busca
+  `Ctrl+P`; árvore schema → Tables/Views/Functions com contagem; seção
+  `LOCAL ANALYSIS` recolhível embaixo.
+- Abas em duas linhas (título e subtítulo), ícone do banco, sublinhado âmbar
+  na ativa, `+`.
+- Toolbar: `Run` âmbar com `Ctrl+↵`, `EXPLAIN`, `Row limit`; à direita
+  `Analyze locally`, salvar e menu `⋮`.
+- Editor com minimapa e régua de erros.
+- Resultados: abas, "Completed · tempo", filtro, `Columns`; à direita
+  `Add row` e exportar; linha de "Pending changes"; grade com ícone de tipo e
+  lápis no cabeçalho; rodapé "N of N rows" e paginação.
+- Barra de status: engine, `MCP ready · listening`, aviso de atualização,
+  `Ln/Col`.
+
+**Mudanças aprovadas sobre a base:**
+
+1. **Selo de ambiente** na pílula de conexão do topo (Development verde,
+   Production vermelho), entre o banco e o estado.
+2. **Subtítulo das abas** passa a ser `conexão · banco` (hoje
+   `engine · conexão`, cortado no nome da conexão; o ícone já diz o engine).
+3. **Aba Plan nos resultados**, ao lado de Data e Messages: o Explain mostra o
+   plano ali, sem abrir aba de editor.
+4. **Atalhos da grade em tooltip:** a frase "Cells: arrow keys to move…" vira
+   um `ⓘ Atalhos`; "Pending changes" fica no mesmo lugar.
+5. **Contagem de linhas uma vez só:** sai `N row(s) · N column(s) · tempo` da
+   barra de status; a barra dos resultados mostra "Completed · tempo · N
+   linhas".
+6. **Minimapa no editor** (o app antigo tinha, pelo Monaco; o nativo não tem):
+   miniatura das linhas, área visível, clique/arraste para rolar e marcas de
+   erro na régua. Pesquisa em 2026-12-16: não há pacote maduro para GPUI
+   (`gpui-component`/`gpui-kit` e `gpuikit-editor` não têm; o do Zed é GPL-3 e
+   interno ao editor dele), então é um componente nosso.
+
+**Ícone:** buraco negro em "disco de acreção" (proposta A): disco âmbar
+passando na frente, luz de trás curvada por cima, núcleo preto com anel de
+fótons. O rascunho vetorial precisa de acabamento antes de virar `.ico`/PNG.
+
+**Mockup** com a base, as seis mudanças numeradas (chave base/proposta) e as
+três propostas de ícone: artefato privado
+<https://claude.ai/artifact/7kD5EAJwPj6vKvFfW1EESQ>.
+
+**Ainda em aberto:** como os itens 1 e 2 do plano (dock e persistência) se
+encaixam na base; a ordem de implementação; os testes de IME e NVDA com o
+usuário.

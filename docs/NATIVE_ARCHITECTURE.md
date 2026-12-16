@@ -274,8 +274,12 @@ A linha "layout em dock" acima ainda não está feita: o app usa divisões fixas
    não funciona e propostas concretas, com capturas de tela. **Ponto de
    parada:** nada desta etapa (dock incluído) é implementado antes da
    confirmação explícita do usuário sobre o design avaliado.
-   **Feito (2026-12-16):** avaliação em [LAYOUT_0.md](LAYOUT_0.md); aguardando
-   a decisão do usuário.
+   **Feito (2026-12-16):** avaliação em [LAYOUT_0.md](LAYOUT_0.md).
+   **Decidido (2026-12-16):** a base é a tela do app antigo, com seis
+   mudanças (selo de ambiente, subtítulo das abas, aba Plan, atalhos da grade
+   em tooltip, contagem de linhas uma vez só, minimapa) e ícone de buraco
+   negro em disco de acreção; detalhes em LAYOUT_0.md, "Decisões". Nada
+   implementado ainda.
 1. Dock do `gpui-kit` com painéis explorer, editor e resultados, que podem
    ser movidos e redimensionados.
 2. Layout do dock e posição/tamanho da janela salvos no `omni-sql.db` (hoje a
