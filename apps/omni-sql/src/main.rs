@@ -7,6 +7,8 @@ extern crate gpui_kit as gpui;
 
 mod commands;
 mod completion;
+mod dump_dialog;
+mod sql_diagnostics;
 mod connection_dialog;
 mod explorer;
 mod history;

@@ -65,6 +65,8 @@ pub struct QueryTab {
     mongo_sql: bool,
     /// Last values typed for `:name` variables.
     var_values: std::collections::HashMap<String, String>,
+    /// Diagnostics shown in the editor, with their conversions.
+    diags: crate::sql_diagnostics::Shared,
     _table_sub: Option<Subscription>,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
@@ -91,16 +93,26 @@ impl QueryTab {
         let slot: ConnSlot = Arc::new(Mutex::new(conn));
         let editor = cx.new(|cx| EditorState::new(window, cx).language("sql").default_value(sql));
         let provider = Rc::new(SqlCompletion { engine: engine.clone(), conn: slot.clone() });
+        let diags: crate::sql_diagnostics::Shared = Default::default();
+        let convert = {
+            let (engine, slot) = (engine.clone(), slot.clone());
+            Rc::new(crate::sql_diagnostics::ConvertAction {
+                placed: diags.clone(),
+                dialect: Rc::new(move |_| slot.lock().clone().and_then(|id| engine.connection(&id)).map_or(Dialect::Postgres, |c| c.dialect)),
+            })
+        };
         editor.update(cx, |state, cx| {
             state.lsp_mut().completion_provider = Some(provider);
+            state.lsp_mut().code_action_providers.push(convert);
             cx.notify();
         });
-        let sub = cx.subscribe(&editor, |_, _, event: &InputEvent, cx| {
+        let sub = cx.subscribe(&editor, |this: &mut Self, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
+                this.check_sql(None, cx);
                 cx.emit(QueryTabEvent::Changed);
             }
         });
-        Self {
+        let mut this = Self {
             id,
             title,
             engine,
@@ -113,10 +125,33 @@ impl QueryTab {
             editable: None,
             mongo_sql: false,
             var_values: Default::default(),
+            diags,
             _table_sub: None,
             focus: cx.focus_handle(),
             _subs: vec![sub],
-        }
+        };
+        this.check_sql(None, cx);
+        this
+    }
+
+    /// Dialect diagnostics for the editor text, plus `extra` (a conversion
+    /// offered after the database rejected a statement's syntax).
+    fn check_sql(&mut self, extra: Option<crate::sql_diagnostics::Placed>, cx: &mut Context<Self>) {
+        let text = self.editor.read(cx).value().to_string();
+        let mut placed = if self.connection().is_some() && !self.mongo_sql { crate::sql_diagnostics::check(&text, self.dialect()) } else { vec![] };
+        placed.extend(extra);
+        *self.diags.borrow_mut() = placed.clone();
+        self.editor.update(cx, |e, cx| crate::sql_diagnostics::show(e, &placed, cx));
+    }
+
+    /// After `rs` failed: offer a conversion when the database rejected its syntax.
+    fn check_failure(&mut self, rs: &ResultSet, msg: &str, cx: &mut Context<Self>) {
+        let Some(d) = omni_sql::syntax_error_diagnostic(&rs.sql, self.dialect(), msg) else { return };
+        let text = self.editor.read(cx).value().to_string();
+        let stmt = rs.sql.trim();
+        let Some(start) = text.find(stmt) else { return };
+        let range = start..start + stmt.len();
+        self.check_sql(Some(crate::sql_diagnostics::Placed { range: range.clone(), statement: range, diagnostic: d }), cx);
     }
 
     pub fn connection(&self) -> Option<String> {
@@ -150,6 +185,7 @@ impl QueryTab {
             self.engine.close_session(&old, &self.id);
         }
         *self.conn.lock() = id;
+        self.check_sql(None, cx);
         cx.emit(QueryTabEvent::Changed);
         cx.notify();
     }
@@ -442,6 +478,9 @@ impl QueryTab {
                 self.shown_failure = true;
                 self.selected_result = i;
                 self.table = None;
+                if let ResultState::Failed(msg) = results[i].state() {
+                    self.check_failure(&results[i], &msg, cx);
+                }
             }
         } else if let Some(i) = results.iter().position(|r| r.state() == ResultState::Running)
             && results.get(self.selected_result).is_none_or(|r| r.state().is_finished() && !r.has_columns()) {

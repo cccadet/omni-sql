@@ -2,6 +2,7 @@
 //! statement boundaries, completion, safety checks and formatting.
 
 pub mod complete;
+pub mod diagnostics;
 pub mod dialect;
 pub mod edit;
 pub mod editability;
@@ -15,6 +16,7 @@ pub mod split;
 pub mod variables;
 
 pub use complete::{complete, Catalog, Completion, CompletionItem, ItemKind};
+pub use diagnostics::{function_diagnostics, syntax_error_diagnostic, transpile, Severity, SqlDiagnostic};
 pub use dialect::SqlDialect;
 pub use edit::{edit_sql, EditTarget, RowEdit};
 pub use editability::{analyze_editability, Editability, SourceTable};

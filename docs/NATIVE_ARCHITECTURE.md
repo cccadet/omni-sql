@@ -344,12 +344,12 @@ Drivers (igualar ao app antigo):
 
 Funções:
 
-3. Painel de histórico de consultas (os dados já estão no `omni-sql.db`).
-4. Variáveis de SQL (diálogo e substituição antes de executar).
-5. Biblioteca de comandos SQL.
-6. Dump de esquema e dados (`export.dump`).
-7. Transpilar SQL entre dialetos (`polyglot-sql`).
-8. Diagnósticos no editor (`query.diagnose`).
+3. Painel de histórico de consultas (os dados já estão no `omni-sql.db`). **Feito (2026-12-16):** botão History na barra da aba; busca, copiar, abrir em nova aba, limpar.
+4. Variáveis de SQL (diálogo e substituição antes de executar). **Feito (2026-12-16):** `:nome` fora de strings, comentários e `::`; valores como literal de texto (não em MongoDB).
+5. Biblioteca de comandos SQL. **Feito (2026-12-16):** menu More → Command library; mesmos 17 comandos, busca e categoria, insere no cursor.
+6. Dump de esquema e dados (`export.dump`). **Feito (2026-12-16):** `Engine::dump` em conexão própria, arquivo `.part` renomeado ao final, limite de linhas; menu do explorer (tabela e esquema).
+7. Transpilar SQL entre dialetos (`polyglot-sql`). **Feito (2026-12-16):** junto com o item 8, como no app antigo (`omni_sql::diagnostics`).
+8. Diagnósticos no editor (`query.diagnose`). **Feito (2026-12-16):** funções de outro dialeto sublinhadas ao digitar; erro de sintaxe do banco oferece conversão; Ctrl+. mostra original e resultado antes de substituir.
 9. Opções de CSV na importação.
 10. Importar conexões de arquivo.
 11. Informações de tabela S3.
