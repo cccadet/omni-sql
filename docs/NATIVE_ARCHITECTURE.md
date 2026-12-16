@@ -320,6 +320,34 @@ Desvios e pendências:
   teste informa que pulou. Os workflows novos ainda não rodaram no GitHub.
 - O README e as páginas de usuário (instalação, atalhos, editor) ainda
   descrevem o app publicado (Tauri); serão revistas depois do layout.
+## Lacunas de paridade com o app antigo (conferência de 2026-12-16)
+
+A lista de etapas acima veio do mapeamento de pacotes do `RUST_MIGRATION.md`,
+não das funções que o usuário via. Comparando com os métodos do backend antigo
+(`protocol.ts`) e os componentes React (último estado em `f7525bd~1`), faltam
+no app nativo:
+
+- **Funções:** histórico de consultas na UI (o histórico é importado para o
+  `omni-sql.db`, mas não há painel), variáveis de SQL, biblioteca de comandos
+  SQL, dump/exportação de esquema e dados (`export.dump`), transpilar SQL entre
+  dialetos, diagnósticos no editor (`query.diagnose`), opções de CSV na
+  importação, importar conexões de arquivo, informações de tabela S3, diálogo
+  de processos em segundo plano e de limite de memória.
+- **Idiomas:** o app antigo tinha inglês, português e chinês simplificado; o
+  nativo só tem inglês.
+- **Atualização automática** (`update.check`): depende do empacotamento, que
+  também falta (ver "Remoção do app antigo").
+- **Testes do plano que não rodaram:** MariaDB não tem teste live (o container
+  sobe no `integration-native.sh`, mas nenhum teste o usa); autenticação
+  integrada do Windows no SQL Server (o plano pedia antes da fase 4); keyring
+  no macOS; lacunas de acessibilidade do spike 5 (nome acessível da janela e do
+  editor, `GridPattern` da grade), que ficam junto do teste de NVDA.
+- **Não conferido:** `relation.lookup` e os diálogos de tabela
+  (`TableDialogs.tsx`).
+
+Nada disso foi decidido como fora de escopo: falta o usuário priorizar. O
+layout (P1–P9 em [LAYOUT_0.md](LAYOUT_0.md)) deve reservar lugar para o
+histórico, as variáveis e a biblioteca de comandos.
 ## Ordem das etapas pendentes
 
 Decidida pelo usuário em 2026-12-16: o layout fica por último, e o teste de

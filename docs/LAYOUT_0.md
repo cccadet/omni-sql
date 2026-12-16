@@ -65,7 +65,8 @@ Problemas encontrados:
 5. **Sem limite de linhas** na toolbar.
 6. **Grade:** números alinhados à esquerda, sem ícone de tipo no cabeçalho, sem
    coluna de número de linha, linhas vazias listradas preenchendo o painel.
-7. **Explorer:** barra fixa de 280 px; tabelas abrem colunas, mas sem PK/FK,
+7. **Explorer:** começa com 280 px e pode ser redimensionado (180–600 px), mas o
+   tamanho não é salvo; tabelas abrem colunas, mas sem PK/FK,
    tipo nem índices; sem agrupamento Tabelas/Views/Funções; sem estado da conexão
    (ponto) nem sincronização por conexão.
 8. **`MCP` e tema espremidos** no canto da barra de abas.
