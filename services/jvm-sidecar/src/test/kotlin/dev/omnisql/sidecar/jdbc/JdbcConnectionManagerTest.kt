@@ -25,20 +25,21 @@ class JdbcConnectionManagerTest {
             password = "",
         )
         try {
-            JdbcConnectionManager.query(connectionId, "create table t (id int, name varchar(10))", 100)
-            JdbcConnectionManager.query(connectionId, "insert into t values (1, 'a'), (2, 'b')", 100)
-            val result = JdbcConnectionManager.query(connectionId, "select id, name from t order by id", 100)
+            JdbcConnectionManager.execute(connectionId, "create table t (id int, name varchar(10))", 100)
+            JdbcConnectionManager.execute(connectionId, "insert into t values (1, 'a'), (2, 'b')", 100)
+            val result = JdbcConnectionManager.execute(connectionId, "select id, name from t order by id", 100)
 
             assertEquals(listOf("ID", "NAME"), result.columns.map { it.name })
+            assertEquals(listOf(java.sql.Types.INTEGER, java.sql.Types.VARCHAR), result.columns.map { it.jdbcType })
             assertEquals(listOf(listOf(1, "a"), listOf(2, "b")), result.rows)
-            assertFalse(result.rowsMoreAvailable)
+            assertTrue(result.done)
         } finally {
             JdbcConnectionManager.close(connectionId)
         }
     }
 
     @Test
-    fun `trims rows to the limit and reports more rows available`() {
+    fun `pages a result and keeps the cursor until the last page`() {
         val connectionId = "test-${System.nanoTime()}"
         JdbcConnectionManager.connect(
             connectionId = connectionId,
@@ -49,41 +50,37 @@ class JdbcConnectionManagerTest {
             password = "",
         )
         try {
-            JdbcConnectionManager.query(connectionId, "create table t (id int)", 100)
-            JdbcConnectionManager.query(connectionId, "insert into t values (1), (2), (3)", 100)
-            val result = JdbcConnectionManager.query(connectionId, "select id from t order by id", 2)
-
-            assertEquals(listOf(listOf(1), listOf(2)), result.rows)
-            assertEquals(true, result.rowsMoreAvailable)
+            JdbcConnectionManager.execute(connectionId, "create table t (id int)", 100)
+            JdbcConnectionManager.execute(connectionId, "insert into t values (1), (2), (3), (4), (5)", 100)
+            val first = JdbcConnectionManager.execute(connectionId, "select id from t order by id", 2)
+            assertEquals(listOf(listOf(1), listOf(2)), first.rows)
+            assertFalse(first.done)
+            val second = JdbcConnectionManager.fetch(connectionId, 2)
+            assertEquals(listOf(listOf(3), listOf(4)), second.rows)
+            assertFalse(second.done)
+            val third = JdbcConnectionManager.fetch(connectionId, 2)
+            assertEquals(listOf(listOf(5)), third.rows)
+            assertTrue(third.done)
+            assertFailsWith<JdbcConnectionManager.JdbcError> { JdbcConnectionManager.fetch(connectionId, 2) }
         } finally {
             JdbcConnectionManager.close(connectionId)
         }
     }
 
     @Test
-    fun `streams the complete JDBC result in bounded batches`() {
+    fun `cancel drops the open result`() {
         val connectionId = "test-${System.nanoTime()}"
         JdbcConnectionManager.connect(connectionId, h2JarPath, "org.h2.Driver", "jdbc:h2:mem:$connectionId;DB_CLOSE_DELAY=-1", "sa", "")
         try {
-            JdbcConnectionManager.query(connectionId, "create table t (id int)", 100)
-            JdbcConnectionManager.query(connectionId, "insert into t values (1), (2), (3), (4), (5)", 100)
-            val batches = mutableListOf<List<List<Any?>>>()
-            val columnNames = mutableListOf<List<String>>()
-
-            JdbcConnectionManager.streamQuery(connectionId, "select id from t order by id", 2) { columns, rows ->
-                columnNames.add(columns.map { it.name })
-                batches.add(rows)
-            }
-
-            assertEquals(listOf(listOf(1), listOf(2)), batches[0])
-            assertEquals(listOf(listOf(3), listOf(4)), batches[1])
-            assertEquals(listOf(listOf(5)), batches[2])
-            assertEquals(listOf("ID"), columnNames.first())
+            val first = JdbcConnectionManager.execute(connectionId, "select x from system_range(1, 100)", 10)
+            assertFalse(first.done)
+            JdbcConnectionManager.cancel(connectionId)
+            assertFailsWith<JdbcConnectionManager.JdbcError> { JdbcConnectionManager.fetch(connectionId, 10) }
+            JdbcConnectionManager.ping(connectionId)
         } finally {
             JdbcConnectionManager.close(connectionId)
         }
     }
-
     @Test
     fun `introspect discovers schema, table and columns via DatabaseMetaData`() {
         val connectionId = "test-${System.nanoTime()}"
@@ -96,7 +93,7 @@ class JdbcConnectionManagerTest {
             password = "",
         )
         try {
-            JdbcConnectionManager.query(
+            JdbcConnectionManager.execute(
                 connectionId,
                 "create table customer (cust_num int primary key, name varchar(50) not null)",
                 100,
@@ -172,12 +169,12 @@ class JdbcConnectionManagerTest {
     }
 
     @Test
-    fun `invalid query limits are rejected before JDBC execution`() {
+    fun `invalid page sizes are rejected before JDBC execution`() {
         assertFailsWith<JdbcConnectionManager.JdbcError> {
-            JdbcConnectionManager.query("not-open", "select 1", 0)
+            JdbcConnectionManager.execute("not-open", "select 1", 0)
         }.also { assertEquals("invalid-request", it.causeTag) }
         assertFailsWith<JdbcConnectionManager.JdbcError> {
-            JdbcConnectionManager.query("not-open", "select 1", JdbcConnectionManager.MAX_QUERY_LIMIT + 1)
+            JdbcConnectionManager.execute("not-open", "select 1", JdbcConnectionManager.MAX_PAGE_ROWS + 1)
         }.also { assertEquals("invalid-request", it.causeTag) }
     }
 

@@ -4,6 +4,7 @@
 pub mod batch;
 pub mod ddl;
 pub mod endpoint;
+pub mod jdbc;
 pub mod mongo;
 pub mod mssql;
 pub mod mysql;

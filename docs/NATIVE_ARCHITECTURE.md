@@ -173,6 +173,39 @@ services/jvm-sidecar        só JDBC, por stdio
   mantêm os seus). O JSON e o Parquet do DuckDB vêm de extensões baixadas
   no primeiro uso, como no app antigo.
 
+## JDBC (JVM)
+
+- `services/jvm-sidecar` ficou só com JDBC: `Main.kt` lê pedidos JSON, um
+  por linha, no stdin e responde no stdout (`{"id", "ok", …}`, ou
+  `{"ok": false, "causeTag", "message", "sqlState"}`). Operações: `connect`,
+  `ping`, `execute`, `fetch`, `cancel`, `close`, `schemas`, `introspect`.
+  Saíram Calcite (escopo de CTE e editabilidade, já no `polyglot-sql`), o
+  servidor HTTP, o token e o CORS. O que um driver imprime no `System.out`
+  vai para o stderr, para não corromper o protocolo. Fim do stdin fecha as
+  conexões e encerra a JVM. Cerca de 580 linhas de Kotlin (o plano estimava
+  ~400; ficaram a introspecção do OpenEdge e a leitura por páginas).
+- `omni-drivers/src/jdbc.rs`: uma JVM para todas as conexões JDBC, iniciada
+  no primeiro uso (`java -jar omni-sql-sidecar.jar`) e de novo se parar. Os
+  pedidos levam `id` e rodam em paralelo na JVM, então o cancelamento chega
+  ao comando em execução. O resultado vem em páginas de 1.000 linhas que o
+  app pede uma de cada vez (a JVM não lê à frente da grade); ao encher o
+  limite da grade, o cursor é fechado.
+- Java: o runtime empacotado com o app (`runtime/jre`), `OMNI_SQL_JAVA_HOME`,
+  `JAVA_HOME`, as pastas comuns de instalação e o `PATH`, exigindo Java 21+
+  como antes. O jar: `OMNI_SQL_JDBC_JAR`, ao lado do executável, ou o build
+  do Gradle num checkout.
+- Valores como antes (decimais e inteiros grandes como texto exato, bytes em
+  base64); o tipo do resultado leva precisão e escala (`DECIMAL(20,2)`), e
+  então a cópia para o DuckDB mantém decimais. Metadados por
+  `DatabaseMetaData` (com o caminho do OpenEdge). Explain, índices e
+  definições não são portáveis, como antes.
+- Diálogo: URL JDBC, `.jar` do driver (com seletor de arquivo) e classe do
+  driver, nas mesmas opções do app antigo (`jarPath`, `driverClassName`).
+- Desvios: a tabela de mapeamento do plano dizia "`reqwest` para o sidecar";
+  vale a decisão desta arquitetura (stdio, sem porta). O "fallback JDBC" do
+  Oracle continua possível pela conexão JDBC genérica com o jar da Oracle,
+  sem caminho dedicado.
+
 ## Layout (etapa pendente)
 
 A linha "layout em dock" acima ainda não está feita: o app usa divisões fixas
@@ -221,7 +254,10 @@ IME/NVDA vem depois dele.
    `OMNI_SQL_ODBC_CONNECTION` e, sem ela, é pulado com aviso.
 6. **Feito (2026-12-16):** DuckDB/S3 (ver "Análise local"), com o modo SQL do
    MongoDB. Testes ao vivo: `omni-engine/tests/live_analysis.rs`.
-7. JDBC pela JVM via stdio.
+7. **Feito (2026-12-16), falta o teste ao vivo:** JDBC pela JVM via stdio
+   (ver "JDBC"). Testes do Kotlin (12) passam num contêiner
+   `eclipse-temurin:21-jdk`; o teste ao vivo `jdbc` em
+   `omni-drivers/tests/live.rs` (H2 do fixture) espera o Java 21 no Windows.
 8. MCP com `rmcp`.
 9. Remoção de Node, Tauri e React.
 10. Layout, itens 0 a 3 acima (o item 0 continua sendo um ponto de parada).

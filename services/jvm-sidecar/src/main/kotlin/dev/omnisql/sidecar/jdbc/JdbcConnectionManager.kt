@@ -5,25 +5,36 @@ import java.net.URLClassLoader
 import java.sql.Connection
 import java.sql.DatabaseMetaData
 import java.sql.Driver
+import java.sql.ResultSet
 import java.sql.ResultSetMetaData
-import java.sql.Statement
-import java.util.concurrent.ConcurrentHashMap
 import java.sql.SQLException
+import java.sql.Statement
 import java.util.Properties
+import java.util.concurrent.ConcurrentHashMap
 
-/** Uma coluna de resultado de query — mesmo shape de `QueryResultColumn` (TS). */
-data class QueryResultColumn(val name: String, val dataType: String, val nullable: Boolean)
-
-/** Mesmo shape de `QueryResult` (TS) — ver `packages/ts-types/src/index.ts`. */
-data class QueryResult(
-    val columns: List<QueryResultColumn>,
-    val rows: List<List<Any?>>,
-    val rowsAffected: Int?,
-    val rowsMoreAvailable: Boolean,
-    val elapsedMs: Long,
+/** A result column: label, the driver's type name, its `java.sql.Types` code, precision and scale. */
+data class QueryResultColumn(
+    val name: String,
+    val dataType: String,
+    val jdbcType: Int,
+    val precision: Int,
+    val scale: Int,
+    val nullable: Boolean,
 )
 
-/** Mesmo shape de `Column` (TS) — sem `foreignKeyTo`/`defaultValue`: `getImportedKeys` não é confiável entre drivers JDBC arbitrários. */
+/**
+ * One page of a statement's result. A statement without rows has no columns
+ * and reports `rowsAffected`. `done` is false while the cursor stays open for
+ * [JdbcConnectionManager.fetch].
+ */
+data class Page(
+    val columns: List<QueryResultColumn>,
+    val rows: List<List<Any?>>,
+    val done: Boolean,
+    val rowsAffected: Int?,
+)
+
+/** Without `foreignKeyTo`/`defaultValue`: `getImportedKeys` is unreliable across arbitrary JDBC drivers. */
 data class JdbcColumn(
     val name: String,
     val description: String?,
@@ -38,27 +49,30 @@ data class JdbcTable(val name: String, val kind: String, val description: String
 data class JdbcSchema(val name: String, val tables: List<JdbcTable>)
 
 /**
- * Ponte JDBC genérica (Fase 6): carrega um driver de um `.jar` arbitrário
- * indicado pelo usuário via `URLClassLoader` e fala com ele direto pela
- * interface `java.sql.Driver` — sem passar por `DriverManager`.
- * `DriverManager` só reconhece drivers carregados pelo classloader do
- * chamador (ou via `ServiceLoader` no classpath do sistema); um jar carregado
- * dinamicamente nunca apareceria nele. Chamar `driver.connect(url, props)`
- * direto evita esse problema por completo.
+ * Generic JDBC: loads the driver from the `.jar` the user points at with a
+ * `URLClassLoader` and talks to it through `java.sql.Driver` directly.
+ * `DriverManager` only sees drivers of the caller's class loader, so a jar
+ * loaded at run time would never show up there.
  *
- * Conexões abertas ficam num map em memória, chaveadas por um handle opaco
- * pertencente a uma instância de adaptador no Node. O HTTP server do sidecar é
- * single-threaded (`server.executor = null` em `Main.kt`), então não há
- * necessidade de sincronização aqui.
+ * Connections are keyed by an id the app chooses. The app runs one statement
+ * at a time per connection; requests for different connections run in
+ * parallel, so the maps are concurrent. A result is read page by page
+ * ([execute], then [fetch]): the app asks for the next page only when it has
+ * room for it, so a slow reader slows the database down instead of buffering.
  */
 object JdbcConnectionManager {
-    const val MAX_QUERY_LIMIT = 10_000
+    const val MAX_PAGE_ROWS = 10_000
+
     class JdbcError(val causeTag: String, message: String, val sqlState: String? = null) : Exception(message)
 
-    private data class Handle(val connection: Connection, val classLoader: URLClassLoader)
+    private class Cursor(val statement: Statement, val resultSet: ResultSet, val columnCount: Int)
 
-    private val connections = HashMap<String, Handle>()
-    private val activeStatements = ConcurrentHashMap<String, Statement>()
+    private class Handle(val connection: Connection, val classLoader: URLClassLoader) {
+        @Volatile var statement: Statement? = null
+        @Volatile var cursor: Cursor? = null
+    }
+
+    private val connections = ConcurrentHashMap<String, Handle>()
 
     fun connect(
         connectionId: String,
@@ -105,16 +119,33 @@ object JdbcConnectionManager {
         }
     }
 
-    fun close(connectionId: String) {
-        runCatching { activeStatements.remove(connectionId)?.cancel() }
-        connections.remove(connectionId)?.let { closeQuietly(it) }
+    fun ping(connectionId: String) {
+        val handle = handle(connectionId)
+        val valid =
+            try {
+                handle.connection.isValid(10)
+            } catch (e: SQLException) {
+                throw toJdbcError(e)
+            }
+        if (!valid) throw JdbcError("network", "the JDBC connection is no longer valid")
     }
 
+    fun close(connectionId: String) {
+        connections.remove(connectionId)?.let { handle ->
+            runCatching { handle.statement?.cancel() }
+            closeQuietly(handle)
+        }
+    }
+
+    /** Stops the running statement and drops its open result, if any. */
     fun cancel(connectionId: String) {
+        val handle = connections[connectionId] ?: return
         try {
-            activeStatements[connectionId]?.cancel()
+            handle.statement?.cancel()
         } catch (e: SQLException) {
             throw toJdbcError(e)
+        } finally {
+            closeCursor(handle)
         }
     }
 
@@ -127,9 +158,9 @@ object JdbcConnectionManager {
 
     fun openHandleCount(): Int = connections.size
 
-    /** Nomes de schema, sem tabelas/colunas — usado pela UI pra escolher o que introspectar. */
+    /** Schema names, without tables or columns. */
     fun schemaNames(connectionId: String): List<String> {
-        val handle = connections[connectionId] ?: throw JdbcError("unsupported", "no open connection: $connectionId")
+        val handle = handle(connectionId)
         try {
             return discoverSchemas(handle.connection.metaData)
         } catch (e: SQLException) {
@@ -137,9 +168,9 @@ object JdbcConnectionManager {
         }
     }
 
-    /** Introspecção via `DatabaseMetaData` (JDBC padrão) — funciona genérico entre drivers, incluindo os sem suporte a `information_schema` (ex.: Progress OpenEdge). */
+    /** Introspection through `DatabaseMetaData`: generic across drivers, including those without `information_schema` (Progress OpenEdge). */
     fun introspect(connectionId: String, schemaFilter: List<String>?): List<JdbcSchema> {
-        val handle = connections[connectionId] ?: throw JdbcError("unsupported", "no open connection: $connectionId")
+        val handle = handle(connectionId)
         try {
             val meta = handle.connection.metaData
             val allow = schemaFilter?.takeIf { it.isNotEmpty() }?.toSet()
@@ -151,15 +182,14 @@ object JdbcConnectionManager {
         }
     }
 
-    /** Alguns drivers JDBC não expõem o conceito de schema (só catálogo) — cai pra um bucket único e passa `schemaPattern = null` nas chamadas de metadata seguintes. */
+    /** Drivers that only have catalogs get one bucket, and `schemaPattern = null` in later metadata calls. */
     private const val DEFAULT_SCHEMA = "default"
 
     private fun discoverSchemas(meta: DatabaseMetaData): List<String> {
         val names = mutableListOf<String>()
-        // Drivers JDBC genéricos não são consistentes aqui: alguns retornam
-        // TABLE_SCHEM nulo (quando só têm catálogo) e outros não suportam
-        // getSchemas() apesar de suportarem getTables/getColumns. Nenhum dos
-        // dois casos deve impedir a introspecção inteira.
+        // Generic drivers differ here: some return a null TABLE_SCHEM (catalogs
+        // only), others do not support getSchemas() but do support
+        // getTables/getColumns. Neither should stop the whole introspection.
         runCatching {
             meta.schemas.use { rs ->
                 while (rs.next()) {
@@ -229,8 +259,8 @@ object JdbcConnectionManager {
     }
 
     private fun columnsForTable(meta: DatabaseMetaData, schemaPattern: String?, table: String): List<JdbcColumn> {
-        // getPrimaryKeys não é suportado por todo driver JDBC (ex.: pontes ODBC) —
-        // nunca deve derrubar a introspecção inteira por isto, só perde o flag de PK.
+        // Not every driver supports getPrimaryKeys (ODBC bridges, for one): it
+        // only loses the PK flag, never the introspection.
         val pkNames =
             runCatching {
                 val names = mutableSetOf<String>()
@@ -256,104 +286,106 @@ object JdbcConnectionManager {
         return columns
     }
 
-    fun query(connectionId: String, sql: String, limit: Int): QueryResult {
-        requireQueryLimit(limit)
-        val handle = connections[connectionId] ?: throw JdbcError("unsupported", "no open connection: $connectionId")
-        val startMs = System.currentTimeMillis()
-        try {
-            handle.connection.createStatement().use { stmt ->
-                // Best-effort: alguns drivers rejeitam setFetchSize (ou o ignoram);
-                // nunca deve derrubar a query por isto.
-                runCatching { stmt.fetchSize = limit + 1 }
-                // Prefer the server/driver-side row cap where supported. The
-                // extra row is intentional: it preserves rowsMoreAvailable.
-                runCatching { stmt.maxRows = limit + 1 }
-                val hasResultSet = stmt.execute(sql)
-                if (!hasResultSet) {
-                    return QueryResult(emptyList(), emptyList(), stmt.updateCount, false, System.currentTimeMillis() - startMs)
-                }
-                stmt.resultSet.use { rs ->
-                    val meta = rs.metaData
-                    val columns =
-                        (1..meta.columnCount).map { i ->
-                            QueryResultColumn(
-                                meta.getColumnLabel(i),
-                                meta.getColumnTypeName(i),
-                                meta.isNullable(i) != ResultSetMetaData.columnNoNulls,
-                            )
-                        }
-                    val rows = mutableListOf<List<Any?>>()
-                    var moreAvailable = false
-                    while (rs.next()) {
-                        if (limit > 0 && rows.size >= limit) {
-                            moreAvailable = true
-                            break
-                        }
-                        rows.add((1..meta.columnCount).map { i -> toJsonValue(rs.getObject(i)) })
-                    }
-                    return QueryResult(columns, rows, null, moreAvailable, System.currentTimeMillis() - startMs)
-                }
+    /** Runs [sql] and returns its first page; a result with more rows keeps its cursor open for [fetch]. */
+    fun execute(connectionId: String, sql: String, pageRows: Int): Page {
+        requirePageRows(pageRows)
+        val handle = handle(connectionId)
+        closeCursor(handle)
+        val statement =
+            try {
+                handle.connection.createStatement()
+            } catch (e: SQLException) {
+                throw toJdbcError(e)
             }
-        } catch (e: SQLException) {
-            throw toJdbcError(e)
-        }
-    }
-
-    fun streamQuery(
-        connectionId: String,
-        sql: String,
-        batchSize: Int,
-        emit: (List<QueryResultColumn>, List<List<Any?>>) -> Unit,
-    ) {
-        requireQueryLimit(batchSize)
-        val handle = connections[connectionId] ?: throw JdbcError("unsupported", "no open connection: $connectionId")
+        handle.statement = statement
+        var keep = false
         try {
-            handle.connection.createStatement().use { stmt ->
-                activeStatements[connectionId] = stmt
-                runCatching { stmt.fetchSize = batchSize }
-                if (!stmt.execute(sql)) throw JdbcError("unsupported", "analytical source query did not return rows")
-                stmt.resultSet.use { rs ->
-                    val meta = rs.metaData
-                    val columns =
-                        (1..meta.columnCount).map { i ->
-                            QueryResultColumn(
-                                meta.getColumnLabel(i),
-                                meta.getColumnTypeName(i),
-                                meta.isNullable(i) != ResultSetMetaData.columnNoNulls,
-                            )
-                        }
-                    var rows = ArrayList<List<Any?>>(batchSize)
-                    var emitted = false
-                    while (rs.next()) {
-                        rows.add((1..meta.columnCount).map { i -> toJsonValue(rs.getObject(i)) })
-                        if (rows.size >= batchSize) {
-                            emit(columns, rows)
-                            emitted = true
-                            rows = ArrayList(batchSize)
-                        }
-                    }
-                    if (rows.isNotEmpty() || !emitted) emit(columns, rows)
-                }
+            // Best effort: some drivers reject or ignore a fetch size.
+            runCatching { statement.fetchSize = pageRows }
+            if (!statement.execute(sql)) {
+                return Page(emptyList(), emptyList(), true, statement.updateCount)
             }
+            val resultSet = statement.resultSet
+            val meta = resultSet.metaData
+            val columns =
+                (1..meta.columnCount).map { i ->
+                    QueryResultColumn(
+                        name = meta.getColumnLabel(i),
+                        dataType = meta.getColumnTypeName(i) ?: "unknown",
+                        jdbcType = meta.getColumnType(i),
+                        precision = runCatching { meta.getPrecision(i) }.getOrDefault(0),
+                        scale = runCatching { meta.getScale(i) }.getOrDefault(0),
+                        nullable = meta.isNullable(i) != ResultSetMetaData.columnNoNulls,
+                    )
+                }
+            val cursor = Cursor(statement, resultSet, meta.columnCount)
+            val (rows, done) = readPage(cursor, pageRows)
+            if (!done) {
+                handle.cursor = cursor
+                keep = true
+            }
+            return Page(columns, rows, done, null)
         } catch (e: SQLException) {
             throw toJdbcError(e)
         } finally {
-            activeStatements.remove(connectionId)
+            if (!keep) {
+                runCatching { statement.close() }
+                handle.statement = null
+            }
         }
     }
 
-    fun requireQueryLimit(limit: Int) {
-        if (limit <= 0 || limit > MAX_QUERY_LIMIT) {
-            throw JdbcError("invalid-request", "query limit must be between 1 and $MAX_QUERY_LIMIT")
+    /** The next page of the open result. */
+    fun fetch(connectionId: String, pageRows: Int): Page {
+        requirePageRows(pageRows)
+        val handle = handle(connectionId)
+        val cursor = handle.cursor ?: throw JdbcError("invalid-request", "no open result on $connectionId")
+        try {
+            val (rows, done) = readPage(cursor, pageRows)
+            if (done) closeCursor(handle)
+            return Page(emptyList(), rows, done, null)
+        } catch (e: SQLException) {
+            closeCursor(handle)
+            throw toJdbcError(e)
         }
     }
 
+    private fun readPage(cursor: Cursor, pageRows: Int): Pair<List<List<Any?>>, Boolean> {
+        val rows = ArrayList<List<Any?>>(minOf(pageRows, 1024))
+        while (rows.size < pageRows) {
+            if (!cursor.resultSet.next()) return rows to true
+            rows.add((1..cursor.columnCount).map { i -> toJsonValue(cursor.resultSet.getObject(i)) })
+        }
+        return rows to false
+    }
+
+    private fun closeCursor(handle: Handle) {
+        handle.cursor?.let { cursor ->
+            runCatching { cursor.resultSet.close() }
+            runCatching { cursor.statement.close() }
+        }
+        handle.cursor = null
+        handle.statement = null
+    }
+
+    fun requirePageRows(rows: Int) {
+        if (rows <= 0 || rows > MAX_PAGE_ROWS) {
+            throw JdbcError("invalid-request", "page size must be between 1 and $MAX_PAGE_ROWS")
+        }
+    }
+
+    private fun handle(connectionId: String): Handle =
+        connections[connectionId] ?: throw JdbcError("unsupported", "no open connection: $connectionId")
+
+    /** Exact numbers as text; bytes as base64; dates and other objects as their text. */
     private fun toJsonValue(value: Any?): Any? =
         when (value) {
-            is java.math.BigDecimal, is java.math.BigInteger -> value.toString()
-            is Long -> if (value > 9007199254740991L || value < -9007199254740991L) value.toString() else value
+            is java.math.BigDecimal -> value.toPlainString()
+            is java.math.BigInteger -> value.toString()
             null, is Number, is Boolean, is String -> value
             is ByteArray -> java.util.Base64.getEncoder().encodeToString(value)
+            is java.sql.Blob -> java.util.Base64.getEncoder().encodeToString(value.getBytes(1, value.length().toInt()))
+            is java.sql.Clob -> value.getSubString(1, value.length().toInt())
             else -> value.toString()
         }
 
@@ -369,6 +401,7 @@ object JdbcConnectionManager {
     }
 
     private fun closeQuietly(handle: Handle) {
+        closeCursor(handle)
         closeConnectionQuietly(handle.connection)
         closeClassLoaderQuietly(handle.classLoader)
     }

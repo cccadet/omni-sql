@@ -17,7 +17,7 @@ use omni_engine::Engine;
 type OnSaved = Rc<dyn Fn(String, &mut Window, &mut App)>;
 
 /// Dialects with a native driver today.
-const SUPPORTED: [Dialect; 10] = [
+const SUPPORTED: [Dialect; 11] = [
     Dialect::Postgres,
     Dialect::MySql,
     Dialect::MariaDb,
@@ -26,6 +26,7 @@ const SUPPORTED: [Dialect; 10] = [
     Dialect::Sqlite,
     Dialect::MongoDb,
     Dialect::Odbc,
+    Dialect::Jdbc,
     Dialect::DuckDb,
     Dialect::S3,
 ];
@@ -42,6 +43,9 @@ pub struct ConnectionDialog {
     /// S3: region and a custom endpoint (MinIO and other S3-compatible stores).
     region: Entity<InputState>,
     s3_endpoint: Entity<InputState>,
+    /// JDBC: the driver `.jar` and its `java.sql.Driver` class.
+    jar_path: Entity<InputState>,
+    driver_class: Entity<InputState>,
     encrypt: bool,
     trust_cert: bool,
     status: Option<(bool, String)>,
@@ -105,6 +109,8 @@ impl ConnectionDialog {
         let endpoint = input("", &if buckets.is_empty() { c.endpoint.clone() } else { buckets.join(" ") }, window, cx);
         let region = input("us-east-1", &text("region"), window, cx);
         let s3_endpoint = input("http://localhost:9000  (empty for AWS)", &text("endpoint"), window, cx);
+        let jar_path = input("C:\\drivers\\vendor-jdbc.jar", &text("jarPath"), window, cx);
+        let driver_class = input("com.vendor.jdbc.Driver", &text("driverClassName"), window, cx);
         let user = input("user", &c.user, window, cx);
         let environment = input("development, staging, production…", c.environment().unwrap_or(""), window, cx);
         let password = cx.new(|cx| {
@@ -125,6 +131,8 @@ impl ConnectionDialog {
             environment,
             region,
             s3_endpoint,
+            jar_path,
+            driver_class,
             status: None,
             busy: false,
         };
@@ -140,6 +148,7 @@ impl ConnectionDialog {
             Dialect::Odbc => "DSN name, or DRIVER={…};SERVER=…;DATABASE=…  (user and password below)".to_string(),
             Dialect::MongoDb => "mongodb://host:27017/[database][?authSource=admin]  (user and password below)".to_string(),
             Dialect::S3 => "s3://bucket  s3://another-bucket".to_string(),
+            Dialect::Jdbc => "jdbc:vendor://host:port/database".to_string(),
             Dialect::DuckDb => String::new(),
             d => format!("host:{}/database  or  {}://…", d.default_port().unwrap_or(0), if d == Dialect::Postgres { "postgres" } else { "mysql" }),
         };
@@ -173,6 +182,21 @@ impl ConnectionDialog {
                     }
                 }
             }
+            Dialect::Jdbc => {
+                if !c.endpoint.is_empty() && !c.endpoint.starts_with("jdbc:") {
+                    return Err("A JDBC URL starts with jdbc:".into());
+                }
+                for (key, input, missing) in [
+                    ("jarPath", &self.jar_path, "Choose the driver .jar file."),
+                    ("driverClassName", &self.driver_class, "Enter the driver class."),
+                ] {
+                    let value = input.read(cx).value().trim().to_string();
+                    if value.is_empty() {
+                        return Err(missing.into());
+                    }
+                    c.options.insert(key.into(), OptionValue::Text(value));
+                }
+            }
             _ => {}
         }
         let label = self.label.read(cx).value().trim().to_string();
@@ -185,7 +209,12 @@ impl ConnectionDialog {
             if self.dialect == Dialect::S3 {
                 return Err("Enter at least one bucket, such as s3://bucket.".into());
             }
-            return Err(if self.dialect == Dialect::Sqlite { "Choose a database file." } else { "Enter the server address." }.into());
+            return Err(match self.dialect {
+                Dialect::Sqlite => "Choose a database file.",
+                Dialect::Jdbc => "Enter the JDBC URL.",
+                _ => "Enter the server address.",
+            }
+            .into());
         }
         let env = self.environment.read(cx).value().trim().to_string();
         if env.is_empty() {
@@ -256,6 +285,19 @@ impl ConnectionDialog {
         }
     }
 
+    fn choose_jar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Choose".into()) });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else { return };
+            let Some(path) = paths.into_iter().next() else { return };
+            this.update_in(cx, |this, window, cx| {
+                this.jar_path.update(cx, |s, cx| s.set_value(path.display().to_string(), window, cx));
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     fn field(label: &str, input: &Entity<InputState>) -> impl IntoElement {
         v_flex().gap_1().child(div().text_sm().child(label.to_string())).child(Input::new(input))
     }
@@ -301,6 +343,7 @@ impl Render for ConnectionDialog {
                     match dialect {
                         Dialect::Sqlite => "File",
                         Dialect::S3 => "Buckets",
+                        Dialect::Jdbc => "JDBC URL",
                         _ => "Server",
                     },
                     &self.endpoint,
@@ -313,6 +356,17 @@ impl Render for ConnectionDialog {
                         .child(div().flex_1().child(Self::field("Region", &self.region)))
                         .child(div().flex_1().child(Self::field("Endpoint (optional)", &self.s3_endpoint))),
                 )
+            })
+            .when(dialect == Dialect::Jdbc, |el| {
+                el.child(
+                    v_flex().gap_1().child(div().text_sm().child("Driver .jar")).child(
+                        h_flex().gap_2().child(div().flex_1().child(Input::new(&self.jar_path))).child(
+                            Button::new("browse-jar").outline().label("Browse…").on_click(cx.listener(|this, _, window, cx| this.choose_jar(window, cx))),
+                        ),
+                    ),
+                )
+                .child(Self::field("Driver class", &self.driver_class))
+                .child(div().text_sm().text_color(cx.theme().muted_foreground).child("JDBC runs in Java 21 or later, started when the connection is first used."))
             })
             .when(!matches!(dialect, Dialect::Sqlite | Dialect::DuckDb), |el| {
                 let (user, password) = if dialect == Dialect::S3 { ("Access key ID", "Secret access key") } else { ("User", "Password") };

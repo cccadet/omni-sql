@@ -1,107 +1,88 @@
 package dev.omnisql.sidecar
 
-import com.sun.net.httpserver.HttpServer
-import java.net.URI
-import java.net.http.HttpClient
-import java.net.http.HttpRequest
-import java.net.http.HttpResponse
-import kotlin.test.AfterTest
-import kotlin.test.BeforeTest
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.ByteArrayOutputStream
+import java.io.StringReader
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
-import org.json.JSONObject
 
 class MainTest {
-    private lateinit var server: HttpServer
-    private lateinit var baseUrl: String
-    private val client = HttpClient.newHttpClient()
+    private val h2JarPath = Class.forName("org.h2.Driver").protectionDomain.codeSource.location.toURI().path
 
-    @BeforeTest
-    fun startServer() {
-        server = createSidecarServer(0, "sidecar-token", startMs = 1_000, pid = 123, instanceId = "test-instance")
-        server.start()
-        baseUrl = "http://127.0.0.1:${server.address.port}"
-    }
+    /** Handles [lines] one after another, waiting for each response, as the app does. */
+    private fun converse(vararg lines: String): List<JSONObject> =
+        lines.map { line ->
+            val out = ByteArrayOutputStream()
+            serve(BufferedReader(StringReader(line + "\n")), out)
+            JSONObject(out.toString(Charsets.UTF_8).trim())
+        }
 
-    @AfterTest
-    fun stopServer() {
-        server.stop(0)
+    /** Requests that depend on each other go through [handle] in order. */
+    private fun inOrder(vararg lines: String): List<JSONObject> = lines.map { handle(JSONObject(it)) }
+
+    @Test
+    fun `serve answers every line, matched by id, and closes connections at end of input`() {
+        val id = "serve-${System.nanoTime()}"
+        val connect =
+            JSONObject()
+                .put("id", 7).put("op", "connect").put("connectionId", id)
+                .put("jarPath", h2JarPath).put("driverClassName", "org.h2.Driver")
+                .put("jdbcUrl", "jdbc:h2:mem:$id").put("user", "sa").put("password", "")
+        val out = ByteArrayOutputStream()
+        serve(BufferedReader(StringReader("$connect\n\n" + """{"id": 8, "op": "nope"}""" + "\n")), out)
+        val responses = out.toString(Charsets.UTF_8).trim().lines().map(::JSONObject).associateBy { it.getInt("id") }
+        assertEquals(setOf(7, 8), responses.keys)
+        assertTrue(responses.getValue(7).getBoolean("ok"))
+        assertFalse(responses.getValue(8).getBoolean("ok"))
+        assertEquals(0, dev.omnisql.sidecar.jdbc.JdbcConnectionManager.openHandleCount())
     }
 
     @Test
-    fun `health requires authentication and reports the sidecar identity`() {
-        val denied = request("/health", authorization = null)
-        assertEquals(401, denied.statusCode())
-        assertEquals("unauthorized", JSONObject(denied.body()).getString("error"))
-
-        val health = request("/health")
-        assertEquals(200, health.statusCode())
-        val body = JSONObject(health.body())
-        assertEquals("ok", body.getString("status"))
-        assertEquals("omni-sql-sidecar", body.getString("service"))
-        assertEquals("http-json", body.getString("protocol"))
-        assertEquals("test-instance", body.getString("instanceId"))
-        assertEquals(123, body.getLong("pid"))
-        assertTrue(body.getJSONObject("metrics").getLong("requestsTotal") >= 1)
+    fun `answers each request on its own line with the request id`() {
+        val id = "main-${System.nanoTime()}"
+        val connect =
+            JSONObject()
+                .put("id", 1).put("op", "connect").put("connectionId", id)
+                .put("jarPath", h2JarPath).put("driverClassName", "org.h2.Driver")
+                .put("jdbcUrl", "jdbc:h2:mem:$id;DB_CLOSE_DELAY=-1").put("user", "sa").put("password", "")
+        val responses =
+            inOrder(
+                connect.toString(),
+                """{"id": 2, "op": "execute", "connectionId": "$id", "sql": "create table t (n int, amount decimal(15,2), label varchar(10))", "pageRows": 10}""",
+                """{"id": 3, "op": "execute", "connectionId": "$id", "sql": "insert into t values (1, 1.50, 'um'), (2, 12345678901.25, 'dois'), (3, null, 'três')", "pageRows": 10}""",
+                """{"id": 4, "op": "execute", "connectionId": "$id", "sql": "select n, amount, label from t order by n", "pageRows": 2}""",
+                """{"id": 5, "op": "fetch", "connectionId": "$id", "pageRows": 2}""",
+                """{"id": 6, "op": "close", "connectionId": "$id"}""",
+            )
+        assertTrue(responses.all { it.getBoolean("ok") }, responses.toString())
+        assertEquals((1..6).toList(), responses.map { it.getInt("id") })
+        assertEquals(3, responses[2].getInt("rowsAffected"))
+        val first = responses[3]
+        assertFalse(first.getBoolean("done"))
+        val amount = first.getJSONArray("columns").getJSONObject(1)
+        assertEquals(15, amount.getInt("precision"))
+        assertEquals(2, amount.getInt("scale"))
+        assertEquals("12345678901.25", first.getJSONArray("rows").getJSONArray(1).getString(1))
+        val last = responses[4]
+        assertTrue(last.getBoolean("done"))
+        assertEquals("três", last.getJSONArray("rows").getJSONArray(0).getString(2))
+        assertTrue(last.getJSONArray("rows").getJSONArray(0).isNull(1))
     }
 
     @Test
-    fun `scope resolver accepts only post and falls back for malformed JSON`() {
-        assertEquals(405, request("/scope/resolve").statusCode())
-
-        val resolved = request("/scope/resolve", "POST", "{\"sql\":\"with a as (select 1 as num) select from a\"}")
-        assertEquals(200, resolved.statusCode())
-        val cte = JSONObject(resolved.body()).getJSONArray("ctes").getJSONObject(0)
-        assertEquals("a", cte.getString("name"))
-        assertEquals("num", cte.getJSONArray("columns").getString(0))
-
-        val malformed = request("/scope/resolve", "POST", "{")
-        assertEquals(200, malformed.statusCode())
-        assertEquals(0, JSONObject(malformed.body()).getJSONArray("ctes").length())
-    }
-
-    @Test
-    fun `editability route returns analysis and fails closed on invalid input`() {
-        assertEquals(405, request("/query/editability").statusCode())
-
-        val editable = request("/query/editability", "POST", "{\"sql\":\"select * from users\"}")
-        assertEquals(200, editable.statusCode())
-        val result = JSONObject(editable.body())
-        assertTrue(result.getBoolean("editable"))
-        assertTrue(result.getBoolean("selectStar"))
-        assertEquals("users", result.getJSONObject("table").getString("name"))
-
-        val malformed = request("/query/editability", "POST", "{")
-        assertEquals(200, malformed.statusCode())
-        val fallback = JSONObject(malformed.body())
-        assertFalse(fallback.getBoolean("editable"))
-        assertEquals("internal error", fallback.getString("reason"))
-    }
-
-    @Test
-    fun `JDBC failures retain their response envelope and unknown paths are not found`() {
-        assertEquals(405, request("/jdbc/query").statusCode())
-
-        val invalid = request("/jdbc/query", "POST", "{")
-        assertEquals(200, invalid.statusCode())
-        val error = JSONObject(invalid.body())
-        assertFalse(error.getBoolean("ok"))
-        assertEquals("unknown", error.getString("causeTag"))
-
-        assertEquals(404, request("/missing").statusCode())
-    }
-
-    private fun request(
-        path: String,
-        method: String = "GET",
-        body: String? = null,
-        authorization: String? = "Bearer sidecar-token",
-    ): HttpResponse<String> {
-        val builder = HttpRequest.newBuilder(URI("$baseUrl$path"))
-        if (authorization != null) builder.header("Authorization", authorization)
-        val publisher = body?.let(HttpRequest.BodyPublishers::ofString) ?: HttpRequest.BodyPublishers.noBody()
-        return client.send(builder.method(method, publisher).build(), HttpResponse.BodyHandlers.ofString())
+    fun `reports failures with a cause and keeps serving`() {
+        val responses =
+            converse(
+                """{"id": 1, "op": "execute", "connectionId": "missing", "sql": "select 1", "pageRows": 10}""",
+                """{"id": 2, "op": "nope"}""",
+                "not json",
+            )
+        assertEquals("unsupported", responses[0].getString("causeTag"))
+        assertEquals("invalid-request", responses[1].getString("causeTag"))
+        assertEquals("invalid-request", responses[2].getString("causeTag"))
+        assertTrue(responses.none { it.getBoolean("ok") })
     }
 }

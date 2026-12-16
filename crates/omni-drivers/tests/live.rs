@@ -211,3 +211,67 @@ async fn odbc() {
     let wrong = driver.connect(&ConnectParams { config: cfg, password: Some("wrong-pass".into()) }).await.err().expect("login fails");
     assert!(!format!("{wrong:#}").contains("wrong-pass"), "{wrong:#}");
 }
+
+/// Generic JDBC through the JVM, against the fixture's H2 server with the
+/// jar the fixture copies to docker/test-dbs/drivers. Needs Java 21 and the
+/// sidecar jar (`gradlew jar` in services/jvm-sidecar).
+#[tokio::test]
+async fn jdbc() {
+    if !live() {
+        return;
+    }
+    let jar = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docker/test-dbs/drivers/h2.jar");
+    assert!(jar.is_file(), "start the h2 fixture: it copies {}", jar.display());
+    let mut cfg = config(Dialect::Jdbc, "jdbc:h2:tcp://127.0.0.1:9092/./omni_test", "omni");
+    cfg.options.insert("jarPath".into(), OptionValue::Text(jar.canonicalize().unwrap().display().to_string()));
+    cfg.options.insert("driverClassName".into(), OptionValue::Text("org.h2.Driver".into()));
+    let driver = omni_drivers::driver_for(Dialect::Jdbc).expect("driver");
+    let mut c = driver.connect(&ConnectParams { config: cfg.clone(), password: Some("omni".into()) }).await.expect("connect");
+    c.ping().await.unwrap();
+
+    let sql = "select n, label, cast(amount as decimal(20,2)) as amount, cast(nothing as varchar(10)) as nothing \
+               from (values (1, 'um', 1.5, null), (2, 'dois', 12345678901234.56, null), (3, 'três', 0, null)) v(n, label, amount, nothing) order by n";
+    let rs = ResultSet::new(sql);
+    c.execute(sql, &rs, &CancellationToken::new()).await.unwrap();
+    assert_eq!(rs.row_count(), 3);
+    assert_eq!(rs.cell_text(2, 1).as_deref(), Some("três"));
+    assert_eq!(rs.cell_text(1, 2).as_deref(), Some("12345678901234.56"), "exact decimals");
+    assert_eq!(rs.columns()[2].data_type, "DECIMAL(20,2)");
+    assert!(rs.is_null(0, 3));
+
+    // More rows than one page: read page by page to the end.
+    let many = ResultSet::new("");
+    c.execute("select x from system_range(1, 2500)", &many, &CancellationToken::new()).await.unwrap();
+    assert_eq!(many.row_count(), 2500);
+    assert_eq!(many.cell_text(2499, 0).as_deref(), Some("2500"));
+
+    // A cancelled run stops, and the connection stays usable.
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    let stopped = c.execute("select x from system_range(1, 100000)", &ResultSet::new(""), &cancel).await;
+    assert!(stopped.is_err());
+    c.ping().await.expect("usable after a cancel");
+
+    let table = format!("omni_jdbc_{}", std::process::id());
+    c.execute(&format!("create table {table} (id int primary key, name varchar(20))"), &ResultSet::new(""), &CancellationToken::new()).await.unwrap();
+    let ins = ResultSet::new("");
+    c.execute(&format!("insert into {table} values (1, 'ação'), (2, 'b')"), &ins, &CancellationToken::new()).await.unwrap();
+    assert_eq!(ins.rows_affected(), Some(2));
+    assert!(c.list_schemas().await.unwrap().iter().any(|s| s == "PUBLIC"));
+    let meta = c.introspect(&["PUBLIC".to_string()]).await.unwrap();
+    let name = table.to_uppercase();
+    let rel = meta.iter().flat_map(|s| &s.relations).find(|r| r.name == name).expect("table in metadata");
+    assert_eq!(rel.columns.iter().map(|c| (c.name.as_str(), c.is_primary_key)).collect::<Vec<_>>(), [("ID", true), ("NAME", false)]);
+    assert!(meta.iter().flat_map(|s| &s.relations).any(|r| r.name == "CUSTOMERS"));
+    c.execute(&format!("drop table {table}"), &ResultSet::new(""), &CancellationToken::new()).await.unwrap();
+
+    let err = c.execute("select * from no_such_table_xyz", &ResultSet::new(""), &CancellationToken::new()).await.unwrap_err();
+    assert!(format!("{err:#}").to_lowercase().contains("no_such_table_xyz"), "{err:#}");
+    c.ping().await.expect("usable after an error");
+
+    // A second connection shares the same JVM.
+    let mut other = driver.connect(&ConnectParams { config: cfg.clone(), password: Some("omni".into()) }).await.expect("second connect");
+    other.ping().await.unwrap();
+    let wrong = driver.connect(&ConnectParams { config: cfg, password: Some("wrong-pass".into()) }).await.err().expect("login fails");
+    assert!(!format!("{wrong:#}").contains("wrong-pass"), "{wrong:#}");
+}
