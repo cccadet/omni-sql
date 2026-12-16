@@ -483,11 +483,25 @@ impl QueryTab {
         self.table = None;
         self.editable = None;
         cx.notify();
+        let started = std::time::Instant::now();
+        let mut announced = false;
         cx.spawn_in(window, async move |this, cx| {
             while rx.next().await.is_some() {
                 // Coalesce bursts of progress into one repaint.
                 while rx.try_recv().is_ok() {}
-                if this.update_in(cx, |this, window, cx| this.refresh_results(window, cx)).is_err() {
+                let updated = this.update_in(cx, |this, window, cx| {
+                    this.refresh_results(window, cx);
+                    // A long run that finished while the window was in the background.
+                    let results = this.results();
+                    if !announced && !results.is_empty() && !this.running() && started.elapsed() >= crate::notify::LONG_QUERY {
+                        announced = true;
+                        let failed = results.iter().any(|r| matches!(r.state(), ResultState::Failed(_)));
+                        let secs = started.elapsed().as_secs();
+                        let body = format!("{} {} after {secs} s.", this.title, if failed { "failed" } else { "finished" });
+                        crate::notify::desktop("Query finished", &body, window, cx);
+                    }
+                });
+                if updated.is_err() {
                     break;
                 }
             }

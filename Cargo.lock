@@ -6626,6 +6626,7 @@ dependencies = [
  "futures",
  "gpui-kit",
  "lsp-types",
+ "notify-rust",
  "omni-core",
  "omni-engine",
  "omni-mcp",

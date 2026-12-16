@@ -16,6 +16,7 @@ mod csv_dialog;
 mod explorer;
 mod history;
 mod info_dialogs;
+mod notify;
 mod mcp;
 mod query_tab;
 mod related;

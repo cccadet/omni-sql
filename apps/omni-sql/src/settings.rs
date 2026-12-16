@@ -22,6 +22,7 @@ const FORMAT: &str = "format";
 const DENSITY: &str = "density";
 const COLUMN_COMMENTS: &str = "columnComments";
 const LINKED_TABLES: &str = "linkedTables";
+const DESKTOP_NOTIFICATIONS: &str = "desktopNotifications";
 
 #[derive(Clone, PartialEq)]
 pub struct Settings {
@@ -29,6 +30,7 @@ pub struct Settings {
     pub compact: bool,
     pub column_comments: bool,
     pub linked_tables: bool,
+    pub desktop_notifications: bool,
 }
 
 impl Global for Settings {}
@@ -47,6 +49,7 @@ impl Settings {
             compact: s.setting::<String>(DENSITY).or_else(|| legacy(engine, "density")).is_some_and(|d| d == "compact"),
             column_comments: s.setting(COLUMN_COMMENTS).or_else(|| legacy::<bool>(engine, "statusBar:columnComments")).unwrap_or(true),
             linked_tables: s.setting(LINKED_TABLES).or_else(|| legacy::<bool>(engine, "linkedTables")).unwrap_or(false),
+            desktop_notifications: s.setting(DESKTOP_NOTIFICATIONS).or_else(|| legacy::<bool>(engine, "desktopNotifications")).unwrap_or(true),
         }
     }
 
@@ -56,6 +59,7 @@ impl Settings {
         s.set_setting(DENSITY, &if self.compact { "compact" } else { "comfortable" })?;
         s.set_setting(COLUMN_COMMENTS, &self.column_comments)?;
         s.set_setting(LINKED_TABLES, &self.linked_tables)?;
+        s.set_setting(DESKTOP_NOTIFICATIONS, &self.desktop_notifications)?;
         Ok(())
     }
 
@@ -111,6 +115,13 @@ impl SettingsDialog {
 
     fn render_general(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let hint = |s: &'static str| div().pl_6().text_xs().text_color(cx.theme().muted_foreground).child(s);
+        let notifications = v_flex()
+            .gap_1()
+            .child(Checkbox::new("desktop-notifications").label("Desktop notifications").checked(self.draft.desktop_notifications).on_click(cx.listener(|this, v: &bool, _, cx| {
+                this.draft.desktop_notifications = *v;
+                cx.notify();
+            })))
+            .child(hint("While omni-sql is in the background, show a system notification and flash the taskbar when an MCP client asks for approval or a query that ran for 10 seconds or more finishes."));
         v_flex()
             .gap_3()
             .child(
@@ -126,6 +137,7 @@ impl SettingsDialog {
                         cx.notify();
                     }))),
             )
+            .child(notifications)
             .child(
                 v_flex()
                     .gap_1()
@@ -202,8 +214,8 @@ impl Render for SettingsDialog {
                 h_flex()
                     .gap_4()
                     .items_start()
-                    .child(v_flex().w(px(140.)).gap_1().child(tab("sec-general", "General", Section::General, cx)).child(tab("sec-format", "Formatting", Section::Formatting, cx)))
-                    .child(div().flex_1().min_h(px(320.)).child(body)),
+                    .child(v_flex().w(px(140.)).flex_shrink_0().gap_1().child(tab("sec-general", "General", Section::General, cx)).child(tab("sec-format", "Formatting", Section::Formatting, cx)))
+                    .child(div().flex_1().min_w_0().min_h(px(320.)).child(body)),
             )
             .child(
                 h_flex()

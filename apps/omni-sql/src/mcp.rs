@@ -249,6 +249,7 @@ fn send<T>(reply: &Reply<T>, value: T) {
 }
 
 pub fn open_approval(engine: Engine, request: ApprovalRequest, active: Option<String>, reply: oneshot::Sender<Option<String>>, window: &mut Window, cx: &mut App) {
+    crate::notify::desktop("MCP approval", "An MCP client asks to run SQL. Approve or reject it in omni-sql.", window, cx);
     let view = cx.new(|_| ApprovalView {
         engine,
         sql: request.sql.clone(),
@@ -310,6 +311,7 @@ pub fn open_proposal(
     window: &mut Window,
     cx: &mut App,
 ) {
+    crate::notify::desktop("MCP approval", "An MCP client proposes SQL for the active tab. Review it in omni-sql.", window, cx);
     let reply: Reply<Result<bool, ToolError>> = Rc::new(RefCell::new(Some(reply)));
     let (r1, r2, r3) = (reply.clone(), reply.clone(), reply.clone());
     let apply = Rc::new(apply);
