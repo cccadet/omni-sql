@@ -1,0 +1,14 @@
+[package]
+name = "omni-sql"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "SQL understanding for omni-sql: lexer, statements, completion, risk, formatting, CTE scope"
+
+[dependencies]
+omni-core.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlformat = "0.3"

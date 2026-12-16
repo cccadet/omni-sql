@@ -1,0 +1,516 @@
+//! One query tab: the SQL editor bound to a connection, and the results of
+//! its last run below it.
+
+use std::rc::Rc;
+use std::sync::Arc;
+
+use futures::StreamExt as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Editor, EditorState, InputEvent};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::resizable::{resizable_panel, v_resizable};
+use gpui_kit::component::tab::{Tab, TabBar};
+use gpui_kit::component::table::{DataTable, TableState};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, IconName, Sizable as _, WindowExt as _};
+use gpui_kit::*;
+use gpui_kit::component::Disableable as _;
+use omni_core::{Dialect, ResultSet, ResultState};
+use omni_engine::{Engine, Run};
+use omni_sql::{RiskKind, RiskLevel};
+use parking_lot::Mutex;
+
+use crate::completion::{ConnSlot, SqlCompletion};
+use crate::results::ResultTable;
+use crate::workspace::{Cancel, Explain, FormatSql, RunAll, RunStatement};
+
+pub enum QueryTabEvent {
+    /// Title, connection or text changed: persist the session.
+    Changed,
+    /// Open text (an execution plan, a definition) in a new tab.
+    Open { title: String, text: String },
+}
+
+pub struct QueryTab {
+    pub id: String,
+    pub title: String,
+    engine: Engine,
+    conn: ConnSlot,
+    pub editor: Entity<EditorState>,
+    run: Option<Run>,
+    selected_result: usize,
+    /// The failed statement was already brought to front for this run.
+    shown_failure: bool,
+    table: Option<(ResultSet, Entity<TableState<ResultTable>>)>,
+    focus: FocusHandle,
+    _subs: Vec<Subscription>,
+}
+
+impl EventEmitter<QueryTabEvent> for QueryTab {}
+
+impl Focusable for QueryTab {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl QueryTab {
+    pub fn new(
+        engine: Engine,
+        id: String,
+        title: String,
+        conn: Option<String>,
+        sql: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let slot: ConnSlot = Arc::new(Mutex::new(conn));
+        let editor = cx.new(|cx| EditorState::new(window, cx).language("sql").default_value(sql));
+        let provider = Rc::new(SqlCompletion { engine: engine.clone(), conn: slot.clone() });
+        editor.update(cx, |state, cx| {
+            state.lsp_mut().completion_provider = Some(provider);
+            cx.notify();
+        });
+        let sub = cx.subscribe(&editor, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.emit(QueryTabEvent::Changed);
+            }
+        });
+        Self {
+            id,
+            title,
+            engine,
+            conn: slot,
+            editor,
+            run: None,
+            selected_result: 0,
+            shown_failure: false,
+            table: None,
+            focus: cx.focus_handle(),
+            _subs: vec![sub],
+        }
+    }
+
+    pub fn connection(&self) -> Option<String> {
+        self.conn.lock().clone()
+    }
+
+    pub fn sql(&self, cx: &App) -> String {
+        self.editor.read(cx).value().to_string()
+    }
+
+    pub fn set_connection(&mut self, id: Option<String>, cx: &mut Context<Self>) {
+        let old = self.conn.lock().clone();
+        if old == id {
+            return;
+        }
+        if let Some(old) = old {
+            self.engine.close_session(&old, &self.id);
+        }
+        *self.conn.lock() = id;
+        cx.emit(QueryTabEvent::Changed);
+        cx.notify();
+    }
+
+    pub fn focus_editor(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor.update(cx, |e, cx| e.focus(window, cx));
+    }
+
+    fn dialect(&self) -> Dialect {
+        self.connection().and_then(|id| self.engine.connection(&id)).map_or(Dialect::Postgres, |c| c.dialect)
+    }
+
+    /// Selection, else the statement under the cursor.
+    fn current_sql(&self, cx: &App) -> String {
+        let editor = self.editor.read(cx);
+        let selected = editor.selected_text().to_string();
+        if !selected.trim().is_empty() {
+            return selected;
+        }
+        let text = editor.value().to_string();
+        let cursor = editor.cursor().min(text.len());
+        omni_sql::statement_at(&text, cursor, omni_sql::SqlDialect::get(self.dialect()))
+            .map(|s| text[s.range].to_string())
+            .unwrap_or_default()
+    }
+
+    pub fn run_statement(&mut self, _: &RunStatement, window: &mut Window, cx: &mut Context<Self>) {
+        let sql = self.current_sql(cx);
+        self.confirm_and_run(sql, window, cx);
+    }
+
+    pub fn run_all(&mut self, _: &RunAll, window: &mut Window, cx: &mut Context<Self>) {
+        let editor = self.editor.read(cx);
+        let selected = editor.selected_text().to_string();
+        let sql = if selected.trim().is_empty() { editor.value().to_string() } else { selected };
+        self.confirm_and_run(sql, window, cx);
+    }
+
+    pub fn cancel(&mut self, _: &Cancel, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(run) = &self.run {
+            run.cancel.cancel();
+        }
+        cx.notify();
+    }
+
+    pub fn format(&mut self, _: &FormatSql, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.sql(cx);
+        let formatted = omni_sql::format_sql(&text, self.dialect());
+        if formatted != text {
+            self.editor.update(cx, |e, cx| e.replace_all(formatted, window, cx));
+        }
+    }
+
+    pub fn explain(&mut self, _: &Explain, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(conn) = self.connection() else {
+            window.push_notification("Choose a connection first.", cx);
+            return;
+        };
+        let sql = self.current_sql(cx);
+        if sql.trim().is_empty() {
+            return;
+        }
+        let rx = self.engine.explain(&conn, &self.id, &sql);
+        cx.spawn_in(window, async move |this, cx| {
+            let result = rx.await;
+            this.update_in(cx, |_, window, cx| match result {
+                Ok(Ok(plan)) => cx.emit(QueryTabEvent::Open { title: "Plan".into(), text: plan.text }),
+                Ok(Err(e)) => window.push_notification(format!("Explain failed: {e:#}"), cx),
+                Err(_) => {}
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn confirm_and_run(&mut self, sql: String, window: &mut Window, cx: &mut Context<Self>) {
+        // A confirmation is already waiting: shortcuts must not stack another.
+        if sql.trim().is_empty() || window.has_active_dialog(cx) {
+            return;
+        }
+        let Some(conn) = self.connection() else {
+            window.push_notification("Choose a connection for this tab first.", cx);
+            return;
+        };
+        let risk = omni_sql::analyze_risk(&sql, self.dialect());
+        if risk.level() == RiskLevel::None {
+            self.start(conn, sql, window, cx);
+            return;
+        }
+        let env = self.engine.connection(&conn).and_then(|c| c.environment().map(str::to_string));
+        let lines: Vec<String> = risk
+            .findings
+            .iter()
+            .map(|f| {
+                let what = match f.kind {
+                    RiskKind::Truncate => "TRUNCATE removes every row",
+                    RiskKind::Drop => "DROP removes the object",
+                    RiskKind::DeleteWithoutWhere => "DELETE without WHERE removes every row",
+                    RiskKind::UpdateWithoutWhere => "UPDATE without WHERE changes every row",
+                    RiskKind::AlterDrop => "ALTER … DROP removes part of the object",
+                    RiskKind::MongoUpdate => "update without a filter changes every document",
+                    RiskKind::MongoDelete => "delete without a filter removes every document",
+                };
+                format!("• {what}{}", f.object.as_ref().map(|o| format!(": {o}")).unwrap_or_default())
+            })
+            .collect();
+        let description = format!(
+            "{}{}",
+            env.map(|e| format!("Connection environment: {e}\n")).unwrap_or_default(),
+            lines.join("\n")
+        );
+        let this = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let (this, conn, sql) = (this.clone(), conn.clone(), sql.clone());
+            // Own buttons: the default ones dispatch through an anchor that
+            // misses the first click.
+            alert.title("Run a destructive statement?").description(description.clone()).footer(
+                h_flex()
+                    .gap_2()
+                    .justify_end()
+                    .child(Button::new("risk-cancel").outline().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
+                    .child(Button::new("risk-run").danger().label("Run").on_click(move |_, window, cx| {
+                        window.close_dialog(cx);
+                        this.update(cx, |tab, cx| tab.start(conn.clone(), sql.clone(), window, cx)).ok();
+                    })),
+            )
+        });
+    }
+
+    fn start(&mut self, conn: String, sql: String, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(old) = &self.run {
+            old.cancel.cancel();
+        }
+        let (tx, mut rx) = futures::channel::mpsc::unbounded::<()>();
+        let run = self.engine.run(&conn, &self.id, &sql, Arc::new(move || {
+            let _ = tx.unbounded_send(());
+        }));
+        self.run = Some(run);
+        self.selected_result = 0;
+        self.shown_failure = false;
+        self.table = None;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            while rx.next().await.is_some() {
+                // Coalesce bursts of progress into one repaint.
+                while rx.try_recv().is_ok() {}
+                if this.update_in(cx, |this, window, cx| this.refresh_results(window, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn results(&self) -> Vec<ResultSet> {
+        self.run.as_ref().map(|r| r.results.lock().clone()).unwrap_or_default()
+    }
+
+    fn running(&self) -> bool {
+        self.results().iter().any(|r| !r.state().is_finished())
+    }
+
+    fn refresh_results(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let results = self.results();
+        // A failure is shown once, as soon as it happens; otherwise follow the
+        // running statement while the selected one has nothing to show.
+        if let Some(i) = results.iter().position(|r| matches!(r.state(), ResultState::Failed(_))) {
+            if !self.shown_failure {
+                self.shown_failure = true;
+                self.selected_result = i;
+                self.table = None;
+            }
+        } else if let Some(i) = results.iter().position(|r| r.state() == ResultState::Running) {
+            if results.get(self.selected_result).is_none_or(|r| r.state().is_finished() && !r.has_columns()) {
+                self.selected_result = i;
+                self.table = None;
+            }
+        }
+        if let Some(rs) = results.get(self.selected_result).cloned() {
+            match &self.table {
+                Some((current, table)) if Arc::ptr_eq(&current.sql, &rs.sql) && current.row_count() <= rs.row_count() => {
+                    table.update(cx, |t, cx| {
+                        t.delegate_mut().sync_columns();
+                        t.refresh(cx);
+                        cx.notify();
+                    });
+                }
+                _ => {
+                    let table = cx.new(|cx| TableState::new(ResultTable::new(rs.clone()), window, cx).cell_selectable(true));
+                    self.table = Some((rs, table));
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn select_result(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.selected_result = ix;
+        self.table = None;
+        self.refresh_results(window, cx);
+    }
+
+    fn export_csv(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((rs, _)) = &self.table else { return };
+        let rs = rs.clone();
+        let path = cx.prompt_for_new_path(&std::env::current_dir().unwrap_or_default(), Some("result.csv"));
+        cx.spawn_in(window, async move |_, cx| {
+            let Ok(Ok(Some(path))) = path.await else { return };
+            let res = (|| -> anyhow::Result<usize> {
+                let file = std::fs::File::create(&path)?;
+                let mut w = arrow::csv::WriterBuilder::new().with_header(true).build(file);
+                let mut n = 0;
+                rs.for_each_batch(|b| {
+                    n += b.num_rows();
+                    Ok(w.write(b)?)
+                })?;
+                Ok(n)
+            })();
+            cx.update(|window, cx| match res {
+                Ok(n) => window.push_notification(format!("Exported {n} rows to {}", path.display()), cx),
+                Err(e) => window.push_notification(format!("Export failed: {e:#}"), cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let engine = self.engine.clone();
+        let conn = self.connection();
+        let conn_label = conn
+            .as_ref()
+            .and_then(|id| engine.connection(id))
+            .map(|c| format!("{}  ·  {}", c.label, c.dialect.label()))
+            .unwrap_or_else(|| "No connection".into());
+        let this = cx.entity().downgrade();
+        let running = self.running();
+        h_flex()
+            .gap_1()
+            .px_2()
+            .py_1()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(
+                Button::new("run")
+                    .primary()
+                    .small()
+                    .icon(IconName::Play)
+                    .label("Run")
+                    .tooltip("Run statement or selection (Ctrl+Enter)")
+                    .disabled(running)
+                    .on_click(cx.listener(|this, _, window, cx| this.run_statement(&RunStatement, window, cx))),
+            )
+            .child(
+                Button::new("run-all")
+                    .ghost()
+                    .small()
+                    .label("Run script")
+                    .tooltip("Run every statement (F5)")
+                    .disabled(running)
+                    .on_click(cx.listener(|this, _, window, cx| this.run_all(&RunAll, window, cx))),
+            )
+            .child(
+                Button::new("cancel")
+                    .ghost()
+                    .small()
+                    .icon(IconName::Square)
+                    .label("Cancel")
+                    .tooltip("Cancel (Ctrl+Shift+C)")
+                    .disabled(!running)
+                    .on_click(cx.listener(|this, _, window, cx| this.cancel(&Cancel, window, cx))),
+            )
+            .child(
+                Button::new("explain")
+                    .ghost()
+                    .small()
+                    .label("Explain")
+                    .on_click(cx.listener(|this, _, window, cx| this.explain(&Explain, window, cx))),
+            )
+            .child(
+                Button::new("format")
+                    .ghost()
+                    .small()
+                    .label("Format")
+                    .tooltip("Format SQL (Ctrl+Alt+L)")
+                    .on_click(cx.listener(|this, _, window, cx| this.format(&FormatSql, window, cx))),
+            )
+            .child(div().flex_1())
+            .child(
+                Button::new("connection")
+                    .outline()
+                    .small()
+                    .icon(IconName::HardDrive)
+                    .label(conn_label)
+                    .dropdown_menu(move |mut menu, _, _| {
+                        for c in engine.connections() {
+                            let this = this.clone();
+                            let id = c.id.clone();
+                            menu = menu.item(
+                                PopupMenuItem::new(format!("{}  ·  {}", c.label, c.dialect.label()))
+                                    .checked(conn.as_deref() == Some(c.id.as_str()))
+                                    .on_click(move |_, _, cx| {
+                                        this.update(cx, |tab, cx| tab.set_connection(Some(id.clone()), cx)).ok();
+                                    }),
+                            );
+                        }
+                        menu
+                    }),
+            )
+    }
+
+    fn render_results(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let results = self.results();
+        if results.is_empty() {
+            return div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(cx.theme().muted_foreground)
+                .child("Run a query with Ctrl+Enter")
+                .into_any_element();
+        }
+        if self.table.is_none() {
+            self.refresh_results(window, cx);
+        }
+        let selected = self.selected_result.min(results.len() - 1);
+        let rs = results[selected].clone();
+        let tabs = TabBar::new("results")
+            .small()
+            .selected_index(selected)
+            .on_click(cx.listener(|this, ix: &usize, window, cx| this.select_result(*ix, window, cx)))
+            .children(results.iter().enumerate().map(|(i, r)| {
+                let label = match r.state() {
+                    ResultState::Failed(_) => format!("{} ✕", i + 1),
+                    ResultState::Running => format!("{} …", i + 1),
+                    _ if r.has_columns() => format!("{} · {} rows", i + 1, r.row_count()),
+                    _ => format!("{} · {} affected", i + 1, r.rows_affected().unwrap_or(0)),
+                };
+                Tab::new().label(label)
+            }));
+        let status = match rs.state() {
+            ResultState::Running => format!("Running… {} rows", rs.row_count()),
+            ResultState::Done if rs.has_columns() => format!("{} rows · {} ms", rs.row_count(), rs.elapsed().as_millis()),
+            ResultState::Done => format!("{} rows affected · {} ms", rs.rows_affected().unwrap_or(0), rs.elapsed().as_millis()),
+            ResultState::Truncated => format!("{} rows (memory limit reached; more rows on the server) · {} ms", rs.row_count(), rs.elapsed().as_millis()),
+            ResultState::Cancelled => format!("Cancelled after {} rows", rs.row_count()),
+            ResultState::Failed(_) => "Failed".into(),
+        };
+        let body: AnyElement = match (rs.state(), &self.table) {
+            (ResultState::Failed(msg), _) => div()
+                .p_3()
+                .text_color(cx.theme().danger)
+                .child(msg)
+                .into_any_element(),
+            (_, Some((_, table))) if rs.has_columns() => DataTable::new(table).stripe(true).small().into_any_element(),
+            _ => div()
+                .p_3()
+                .text_color(cx.theme().muted_foreground)
+                .child(rs.messages().join("\n"))
+                .into_any_element(),
+        };
+        v_flex()
+            .size_full()
+            .child(
+                h_flex()
+                    .px_2()
+                    .gap_2()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .child(tabs)
+                    .child(div().flex_1())
+                    .child(div().text_xs().text_color(cx.theme().muted_foreground).child(status))
+                    .child(
+                        Button::new("export")
+                            .ghost()
+                            .xsmall()
+                            .label("Export CSV")
+                            .disabled(!rs.has_columns())
+                            .on_click(cx.listener(|this, _, window, cx| this.export_csv(window, cx))),
+                    ),
+            )
+            .child(div().flex_1().min_h_0().child(body))
+            .into_any_element()
+    }
+}
+
+impl Render for QueryTab {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let results = self.render_results(window, cx);
+        v_flex()
+            .key_context("QueryTab")
+            .track_focus(&self.focus)
+            .size_full()
+            .on_action(cx.listener(Self::run_statement))
+            .on_action(cx.listener(Self::run_all))
+            .on_action(cx.listener(Self::cancel))
+            .on_action(cx.listener(Self::format))
+            .on_action(cx.listener(Self::explain))
+            .child(self.render_toolbar(cx))
+            .child(
+                v_resizable("query-split")
+                    .child(resizable_panel().size(px(360.)).child(Editor::new(&self.editor).h_full()))
+                    .child(resizable_panel().child(results)),
+            )
+    }
+}

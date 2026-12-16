@@ -1,0 +1,17 @@
+[package]
+name = "omni-store"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "omni-sql app database (rusqlite) and OS keyring"
+
+[dependencies]
+omni-core.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+dirs.workspace = true
+parking_lot.workspace = true
+rusqlite = { version = "0.44", features = ["bundled"] }
+keyring = "4.2"

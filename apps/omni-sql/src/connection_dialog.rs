@@ -1,0 +1,283 @@
+//! Create or edit a connection. The password goes to the OS keyring; the
+//! rest to the app database.
+
+use std::rc::Rc;
+
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, IconName, WindowExt as _};
+use gpui_kit::*;
+use gpui_kit::component::Disableable as _;
+use gpui_kit::prelude::FluentBuilder as _;
+use omni_core::{ConnectionConfig, Dialect, OptionValue};
+use omni_engine::Engine;
+
+type OnSaved = Rc<dyn Fn(String, &mut Window, &mut App)>;
+
+/// Dialects with a native driver today.
+const SUPPORTED: [Dialect; 5] = [Dialect::Postgres, Dialect::MySql, Dialect::MariaDb, Dialect::SqlServer, Dialect::Sqlite];
+
+pub struct ConnectionDialog {
+    engine: Engine,
+    existing: Option<ConnectionConfig>,
+    dialect: Dialect,
+    label: Entity<InputState>,
+    endpoint: Entity<InputState>,
+    user: Entity<InputState>,
+    password: Entity<InputState>,
+    environment: Entity<InputState>,
+    encrypt: bool,
+    trust_cert: bool,
+    status: Option<(bool, String)>,
+    busy: bool,
+}
+
+impl ConnectionDialog {
+    pub fn open(
+        engine: Engine,
+        existing: Option<ConnectionConfig>,
+        window: &mut Window,
+        cx: &mut App,
+        on_saved: impl Fn(String, &mut Window, &mut App) + 'static,
+    ) {
+        let form = cx.new(|cx| Self::new(engine, existing.clone(), window, cx));
+        let on_saved: OnSaved = Rc::new(on_saved);
+        let title = if existing.is_some() { "Edit connection" } else { "New connection" };
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let busy = form.read(cx).busy;
+            let (f1, f2) = (form.clone(), form.clone());
+            let on_saved = on_saved.clone();
+            dialog
+                .title(title)
+                .w(px(560.))
+                .child(form.clone())
+                .footer(
+                    h_flex()
+                        .gap_2()
+                        .justify_end()
+                        .child(
+                            Button::new("test")
+                                .outline()
+                                .label("Test")
+                                .disabled(busy)
+                                .on_click(move |_, window, cx| f1.update(cx, |f, cx| f.test(window, cx))),
+                        )
+                        .child(Button::new("cancel").ghost().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
+                        .child(Button::new("save").primary().label("Save").disabled(busy).on_click(move |_, window, cx| {
+                            let saved = f2.update(cx, |f, cx| f.save(window, cx));
+                            if let Some(id) = saved {
+                                window.close_dialog(cx);
+                                on_saved(id, window, cx);
+                            }
+                        })),
+                )
+        });
+    }
+
+    fn new(engine: Engine, existing: Option<ConnectionConfig>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let c = existing.clone().unwrap_or_else(|| ConnectionConfig::new(Dialect::Postgres));
+        let input = |placeholder: &str, value: &str, window: &mut Window, cx: &mut Context<Self>| {
+            let (placeholder, value) = (placeholder.to_string(), value.to_string());
+            cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(value))
+        };
+        let label = input("My database", &c.label, window, cx);
+        let endpoint = input("", &c.endpoint, window, cx);
+        let user = input("user", &c.user, window, cx);
+        let environment = input("development, staging, production…", c.environment().unwrap_or(""), window, cx);
+        let password = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder(if existing.is_some() { "Unchanged (stored in the system keyring)" } else { "password" })
+        });
+        let mut this = Self {
+            engine,
+            dialect: c.dialect,
+            encrypt: c.option_bool("encrypt").unwrap_or(true),
+            trust_cert: c.option_bool("trustServerCertificate").unwrap_or(false),
+            existing,
+            label,
+            endpoint,
+            user,
+            password,
+            environment,
+            status: None,
+            busy: false,
+        };
+        this.update_placeholder(window, cx);
+        this
+    }
+
+    fn update_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let hint = match self.dialect {
+            Dialect::Sqlite => "C:\\path\\to\\database.db".to_string(),
+            Dialect::SqlServer => "host[\\instance][:1433][/database]".to_string(),
+            d => format!("host:{}/database  or  {}://…", d.default_port().unwrap_or(0), if d == Dialect::Postgres { "postgres" } else { "mysql" }),
+        };
+        self.endpoint.update(cx, |s, cx| s.set_placeholder(hint, window, cx));
+    }
+
+    fn config(&self, cx: &App) -> Result<ConnectionConfig, String> {
+        let mut c = self.existing.clone().unwrap_or_else(|| ConnectionConfig::new(self.dialect));
+        c.dialect = self.dialect;
+        c.endpoint = self.endpoint.read(cx).value().trim().to_string();
+        c.user = self.user.read(cx).value().trim().to_string();
+        let label = self.label.read(cx).value().trim().to_string();
+        c.label = if label.is_empty() { c.endpoint.clone() } else { label };
+        if c.endpoint.is_empty() {
+            return Err(if self.dialect == Dialect::Sqlite { "Choose a database file." } else { "Enter the server address." }.into());
+        }
+        let env = self.environment.read(cx).value().trim().to_string();
+        if env.is_empty() {
+            c.options.remove("environment");
+        } else {
+            c.options.insert("environment".into(), OptionValue::Text(env));
+        }
+        if self.dialect == Dialect::SqlServer {
+            c.options.insert("encrypt".into(), OptionValue::Bool(self.encrypt));
+            c.options.insert("trustServerCertificate".into(), OptionValue::Bool(self.trust_cert));
+        }
+        Ok(c)
+    }
+
+    fn password(&self, cx: &App) -> Option<String> {
+        let p = self.password.read(cx).value().to_string();
+        (!p.is_empty()).then_some(p)
+    }
+
+    fn test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let config = match self.config(cx) {
+            Ok(c) => c,
+            Err(e) => {
+                self.status = Some((false, e));
+                cx.notify();
+                return;
+            }
+        };
+        // Editing without retyping the password: test with the stored one.
+        let password = self.password(cx).or_else(|| self.existing.as_ref().and_then(|c| omni_engine::omni_store::secrets::get(c).ok().flatten()));
+        self.busy = true;
+        self.status = Some((true, "Connecting…".into()));
+        cx.notify();
+        let rx = self.engine.test_connection(config, password);
+        cx.spawn_in(window, async move |this, cx| {
+            let result = rx.await;
+            this.update(cx, |this, cx| {
+                this.busy = false;
+                this.status = Some(match result {
+                    Ok(Ok(msg)) => (true, msg),
+                    Ok(Err(e)) => (false, format!("{e:#}")),
+                    Err(_) => (false, "Cancelled".into()),
+                });
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn save(&mut self, _: &mut Window, cx: &mut Context<Self>) -> Option<String> {
+        let config = match self.config(cx) {
+            Ok(c) => c,
+            Err(e) => {
+                self.status = Some((false, e));
+                cx.notify();
+                return None;
+            }
+        };
+        let id = config.id.clone();
+        match self.engine.save_connection(config, self.password(cx)) {
+            Ok(()) => Some(id),
+            Err(e) => {
+                self.status = Some((false, format!("{e:#}")));
+                cx.notify();
+                None
+            }
+        }
+    }
+
+    fn field(label: &str, input: &Entity<InputState>) -> impl IntoElement {
+        v_flex().gap_1().child(div().text_sm().child(label.to_string())).child(Input::new(input))
+    }
+}
+
+impl Render for ConnectionDialog {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = cx.entity().downgrade();
+        let dialect = self.dialect;
+        v_flex()
+            .gap_3()
+            .child(
+                v_flex().gap_1().child(div().text_sm().child("Database")).child(
+                    Button::new("dialect")
+                        .outline()
+                        .label(dialect.label())
+                        .icon(IconName::ChevronDown)
+                        .dropdown_menu(move |mut menu, _, _| {
+                            for d in SUPPORTED {
+                                let view = view.clone();
+                                menu = menu.item(PopupMenuItem::new(d.label()).checked(d == dialect).on_click(move |_, window, cx| {
+                                    view.update(cx, |this, cx| {
+                                        this.dialect = d;
+                                        this.status = None;
+                                        this.update_placeholder(window, cx);
+                                        cx.notify();
+                                    })
+                                    .ok();
+                                }));
+                            }
+                            menu
+                        }),
+                ),
+            )
+            .child(Self::field("Name", &self.label))
+            .child(Self::field(if dialect == Dialect::Sqlite { "File" } else { "Server" }, &self.endpoint))
+            .when(dialect != Dialect::Sqlite, |el| {
+                el.child(
+                    h_flex()
+                        .gap_2()
+                        .child(div().flex_1().child(Self::field("User", &self.user)))
+                        .child(
+                            div().flex_1().child(
+                                v_flex()
+                                    .gap_1()
+                                    .child(div().text_sm().child("Password"))
+                                    .child(Input::new(&self.password).mask_toggle()),
+                            ),
+                        ),
+                )
+            })
+            .when(dialect == Dialect::SqlServer, |el| {
+                el.child(
+                    h_flex()
+                        .gap_4()
+                        .child(
+                            Checkbox::new("encrypt")
+                                .label("Encrypt")
+                                .checked(self.encrypt)
+                                .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                    this.encrypt = *checked;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Checkbox::new("trust")
+                                .label("Trust server certificate")
+                                .checked(self.trust_cert)
+                                .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                    this.trust_cert = *checked;
+                                    cx.notify();
+                                })),
+                        ),
+                )
+            })
+            .child(Self::field("Environment (optional)", &self.environment))
+            .children(self.status.as_ref().map(|(ok, msg)| {
+                div()
+                    .text_sm()
+                    .text_color(if *ok { cx.theme().success } else { cx.theme().danger })
+                    .child(msg.clone())
+            }))
+    }
+}

@@ -1,0 +1,29 @@
+[package]
+name = "omni-sql-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "omni-sql: native multi-database SQL IDE"
+default-run = "omni-sql"
+
+[[bin]]
+name = "omni-sql"
+path = "src/main.rs"
+
+[dependencies]
+omni-core.workspace = true
+omni-engine.workspace = true
+omni-sql.workspace = true
+anyhow.workspace = true
+futures.workspace = true
+parking_lot.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+arrow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+gpui-kit = { version = "1", features = ["tree-sitter-sql"] }
+lsp-types = { version = "0.97.0", features = ["proposed"] }
+ropey = { version = "=2.0.0-beta.1", features = ["metric_chars"] }

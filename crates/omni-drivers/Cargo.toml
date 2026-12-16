@@ -1,0 +1,30 @@
+[package]
+name = "omni-drivers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Database drivers for omni-sql, all producing Arrow batches"
+
+[dependencies]
+omni-core.workspace = true
+anyhow.workspace = true
+async-trait.workspace = true
+futures.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+arrow.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+rusqlite = { version = "0.44", features = ["bundled", "column_decltype"] }
+tokio-postgres = { version = "0.7.19", features = ["with-chrono-0_4", "with-serde_json-1", "with-uuid-1"] }
+postgres-native-tls = "0.5"
+native-tls = "0.2"
+uuid = { version = "1" }
+rust_decimal = { version = "1.43", features = ["db-tokio-postgres"] }
+mysql_async = { version = "0.37", default-features = false, features = ["minimal-rust", "default-rustls"] }
+mssql-rs = "0.5"
+mssql-tds = "0.5"
+
+[dev-dependencies]
+tokio = { workspace = true }

@@ -1,0 +1,48 @@
+//! omni-sql: a native SQL IDE. One process: GPUI for the interface, the
+//! engine (Tokio) for the databases.
+
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+extern crate gpui_kit as gpui;
+
+mod completion;
+mod connection_dialog;
+mod explorer;
+mod query_tab;
+mod results;
+mod workspace;
+
+use gpui_kit::*;
+use omni_engine::Engine;
+
+actions!(omni, [Quit]);
+
+fn main() {
+    tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::try_from_env("OMNI_SQL_LOG").unwrap_or_else(|_| "info".into()))
+        .with_writer(std::io::stderr)
+        .init();
+
+    let engine = match Engine::open_default() {
+        Ok(e) => e,
+        Err(err) => {
+            eprintln!("omni-sql: cannot open the app database: {err:#}");
+            std::process::exit(1);
+        }
+    };
+
+    gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(move |cx| {
+        gpui_kit::init(cx);
+        workspace::init(cx);
+        cx.bind_keys([KeyBinding::new("ctrl-q", Quit, None)]);
+        cx.on_action(|_: &Quit, cx| cx.quit());
+        let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitlebarOptions { title: Some("omni-sql".into()), ..Default::default() }),
+            ..Default::default()
+        };
+        gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| workspace::Workspace::new(engine, window, cx)))
+            .detach_and_log_err(cx);
+    });
+}

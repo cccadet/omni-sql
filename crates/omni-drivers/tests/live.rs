@@ -1,0 +1,81 @@
+//! Runs every native driver against the docker/test-dbs fixtures.
+//! Opt-in: `OMNI_SQL_LIVE=1 cargo test -p omni-drivers --test live`.
+//! With the variable set, a missing database is a failure, not a skip.
+
+use omni_core::{CancellationToken, ConnectParams, ConnectionConfig, Dialect, OptionValue, ResultSet};
+
+fn live() -> bool {
+    std::env::var("OMNI_SQL_LIVE").is_ok_and(|v| v == "1")
+}
+
+fn config(dialect: Dialect, endpoint: &str, user: &str) -> ConnectionConfig {
+    let mut c = ConnectionConfig::new(dialect);
+    c.endpoint = endpoint.into();
+    c.user = user.into();
+    c
+}
+
+async fn exercise(config: ConnectionConfig, password: &str, select: &str, expect_schema: &str) {
+    let driver = omni_drivers::driver_for(config.dialect).expect("driver");
+    let label = config.dialect.label();
+    let mut c = driver
+        .connect(&ConnectParams { config, password: Some(password.into()) })
+        .await
+        .unwrap_or_else(|e| panic!("{label}: connect: {e:#}"));
+    c.ping().await.unwrap();
+
+    let rs = ResultSet::new(select);
+    c.execute(select, &rs, &CancellationToken::new()).await.unwrap_or_else(|e| panic!("{label}: {e:#}"));
+    assert_eq!(rs.row_count(), 3, "{label}");
+    let cols = rs.columns();
+    assert_eq!(cols.iter().map(|c| c.name.to_lowercase()).collect::<Vec<_>>(), ["n", "label", "amount", "nothing"], "{label}");
+    assert_eq!(rs.cell_text(0, 0).as_deref(), Some("1"), "{label}");
+    assert_eq!(rs.cell_text(2, 1).as_deref(), Some("três"), "{label}");
+    assert_eq!(rs.cell_text(1, 2).as_deref(), Some("12345678901234.56"), "{label}: exact decimals");
+    assert!(rs.is_null(0, 3), "{label}");
+
+    let bad = ResultSet::new("select * from no_such_table_xyz");
+    let err = c.execute("select * from no_such_table_xyz", &bad, &CancellationToken::new()).await.unwrap_err();
+    assert!(format!("{err:#}").to_lowercase().contains("no_such_table_xyz"), "{label}: {err:#}");
+    c.ping().await.expect("connection still usable after an error");
+
+    let schemas = c.list_schemas().await.unwrap();
+    assert!(schemas.iter().any(|s| s.eq_ignore_ascii_case(expect_schema)), "{label}: {schemas:?}");
+    let meta = c.introspect(&[expect_schema.to_string()]).await.unwrap();
+    assert!(!meta.is_empty(), "{label}");
+    let plan = c.explain("select 1").await;
+    assert!(plan.is_ok(), "{label}: explain: {:?}", plan.err());
+}
+
+const VALUES: &str = "(1, 'um', 1.5, NULL), (2, 'dois', 12345678901234.56, NULL), (3, 'três', 0, NULL)";
+
+#[tokio::test]
+async fn postgres() {
+    if !live() {
+        return;
+    }
+    let sql = format!("select n, label, amount::numeric(20,2) as amount, nothing::text as nothing from (values {VALUES}) v(n, label, amount, nothing) order by n");
+    exercise(config(Dialect::Postgres, "127.0.0.1:5432/omni_test", "omni"), "omni", &sql, "public").await;
+}
+
+#[tokio::test]
+async fn mysql() {
+    if !live() {
+        return;
+    }
+    let sql = "select 1 as n, 'um' as label, cast(1.5 as decimal(20,2)) as amount, null as nothing union all \
+               select 2, 'dois', cast(12345678901234.56 as decimal(20,2)), null union all \
+               select 3, 'três', cast(0 as decimal(20,2)), null order by n";
+    exercise(config(Dialect::MySql, "127.0.0.1:3306/omni_test", "omni"), "omni", sql, "omni_test").await;
+}
+
+#[tokio::test]
+async fn sqlserver() {
+    if !live() {
+        return;
+    }
+    let mut c = config(Dialect::SqlServer, "127.0.0.1:1433/master", "sa");
+    c.options.insert("trustServerCertificate".into(), OptionValue::Bool(true));
+    let sql = format!("select n, label, cast(amount as decimal(20,2)) as amount, cast(nothing as nvarchar(10)) as nothing from (values (1, N'um', 1.5, NULL), (2, N'dois', 12345678901234.56, NULL), (3, N'três', 0, NULL)) v(n, label, amount, nothing) order by n");
+    exercise(c, "Omni!2024", &sql, "dbo").await;
+}
