@@ -29,6 +29,8 @@ mssql-tds = "0.5"
 oracledb = "=26.0.0-beta.6"
 # Official driver (RUST_MIGRATION.md plans 3.8.x; 3.11 is that line's current release).
 mongodb = "3.11"
+# Plan: odbc-api 28.x. No "prompt" (it pulls in winit).
+odbc-api = { version = "28.2", default-features = false, features = ["odbc_version_3_80"] }
 
 [dev-dependencies]
 omni-sql.workspace = true

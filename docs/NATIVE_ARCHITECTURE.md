@@ -160,7 +160,20 @@ IME/NVDA vem depois dele.
 3. **Feito (2026-12-16):** edição de linhas na grade (ver "Edição de linhas").
 4. **Feito (2026-12-16), exceto o modo SQL:** MongoDB (ver "MongoDB"). O
    modo SQL (consulta executada no DuckDB sobre o Mongo) fica para a etapa 6.
-5. ODBC (`odbc-api`).
+5. **Feito (2026-12-16):** ODBC com `odbc-api` 28.2 (`omni-drivers/src/odbc.rs`).
+   DSN ou connection string no campo Servidor; usuário e senha viram
+   `UID`/`PWD` entre chaves, e senhas são mascaradas nas mensagens. Valores
+   lidos como texto UTF-16 (decimais exatos, acentos certos no Windows) e
+   guardados no tipo Arrow da coluna; vírgula decimal de drivers que seguem
+   as configurações regionais (o "SQL Server" do Windows no processo do app)
+   vira ponto. Metadados por `SQLTables`/`SQLColumns`/`SQLPrimaryKeys`;
+   explain, índices e definições não são portáveis (como antes). As chamadas
+   bloqueiam e rodam no pool de bloqueio do Tokio; cancelar é checado entre
+   blocos de linhas, e um comando que não devolve nada é interrompido pelo
+   engine ao descartar a sessão. Sem a feature `prompt` do crate (que traria
+   o `winit`). Teste ao vivo: no Windows usa o driver "SQL Server" contra o
+   SQL Server do fixture; em outros sistemas exige
+   `OMNI_SQL_ODBC_CONNECTION` e, sem ela, é pulado com aviso.
 6. DuckDB/S3 (`omni-analysis`).
 7. JDBC pela JVM via stdio.
 8. MCP com `rmcp`.

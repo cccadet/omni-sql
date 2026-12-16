@@ -162,3 +162,52 @@ async fn mongodb() {
     assert_eq!(meta[0].relations[0].name, "items");
     let _ = c.execute(&format!(r#"{{"database":"{db}","collection":"items","operation":"deleteMany","filter":{{}}}}"#), &ResultSet::new(""), &CancellationToken::new()).await;
 }
+
+/// ODBC through an installed driver. Windows ships "SQL Server", used
+/// against the fixture's SQL Server; elsewhere set OMNI_SQL_ODBC_CONNECTION
+/// (a connection string reaching the same fixture) or the test is skipped
+/// with a message.
+#[tokio::test]
+async fn odbc() {
+    if !live() {
+        return;
+    }
+    let endpoint = match std::env::var("OMNI_SQL_ODBC_CONNECTION") {
+        Ok(cs) => cs,
+        Err(_) if cfg!(windows) => "DRIVER={SQL Server};SERVER=127.0.0.1,1433;DATABASE=master".to_string(),
+        Err(_) => {
+            eprintln!("SKIPPED odbc: set OMNI_SQL_ODBC_CONNECTION to an ODBC connection string for the SQL Server fixture");
+            return;
+        }
+    };
+    let driver = omni_drivers::driver_for(Dialect::Odbc).expect("driver");
+    let cfg = config(Dialect::Odbc, &endpoint, "sa");
+    let mut c = driver.connect(&ConnectParams { config: cfg.clone(), password: Some("Omni!2024".into()) }).await.expect("connect");
+    c.ping().await.unwrap();
+    let sql = format!("select n, label, cast(amount as decimal(20,2)) as amount, cast(nothing as nvarchar(10)) as nothing from (values {}) v(n, label, amount, nothing) order by n", VALUES.replace("'t", "N't").replace("'u", "N'u").replace("'d", "N'd"));
+    let rs = ResultSet::new(sql.as_str());
+    c.execute(&sql, &rs, &CancellationToken::new()).await.unwrap();
+    assert_eq!(rs.row_count(), 3);
+    assert_eq!(rs.cell_text(2, 1).as_deref(), Some("três"));
+    assert_eq!(rs.cell_text(1, 2).as_deref(), Some("12345678901234.56"), "exact decimals");
+    assert!(rs.is_null(0, 3));
+    assert_eq!(rs.columns()[0].data_type, "INTEGER");
+
+    let table = format!("omni_odbc_{}", std::process::id());
+    let ddl = ResultSet::new("");
+    c.execute(&format!("create table {table} (id int primary key, name nvarchar(20))"), &ddl, &CancellationToken::new()).await.unwrap();
+    let ins = ResultSet::new("");
+    c.execute(&format!("insert into {table} values (1, N'ação'), (2, N'b')"), &ins, &CancellationToken::new()).await.unwrap();
+    assert_eq!(ins.rows_affected(), Some(2));
+    let meta = c.introspect(&["dbo".to_string()]).await.unwrap();
+    let rel = meta.iter().flat_map(|s| &s.relations).find(|r| r.name == table).expect("table in metadata");
+    assert_eq!(rel.columns.iter().map(|c| (c.name.as_str(), c.is_primary_key)).collect::<Vec<_>>(), [("id", true), ("name", false)]);
+    c.execute(&format!("drop table {table}"), &ResultSet::new(""), &CancellationToken::new()).await.unwrap();
+
+    let bad = ResultSet::new("");
+    let err = c.execute("select * from no_such_table_xyz", &bad, &CancellationToken::new()).await.unwrap_err();
+    assert!(format!("{err:#}").contains("no_such_table_xyz"), "{err:#}");
+    c.ping().await.expect("usable after an error");
+    let wrong = driver.connect(&ConnectParams { config: cfg, password: Some("wrong-pass".into()) }).await.err().expect("login fails");
+    assert!(!format!("{wrong:#}").contains("wrong-pass"), "{wrong:#}");
+}

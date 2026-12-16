@@ -7,6 +7,7 @@ pub mod endpoint;
 pub mod mongo;
 pub mod mssql;
 pub mod mysql;
+pub mod odbc;
 pub mod oracle;
 pub mod postgres;
 pub mod sqlite;
@@ -25,6 +26,7 @@ pub fn driver_for(dialect: Dialect) -> Option<Arc<dyn Driver>> {
         Dialect::Sqlite => Arc::new(sqlite::SqliteDriver),
         Dialect::Oracle => Arc::new(oracle::OracleDriver),
         Dialect::MongoDb => Arc::new(mongo::MongoDriver),
+        Dialect::Odbc => Arc::new(odbc::OdbcDriver),
         _ => return None,
     })
 }

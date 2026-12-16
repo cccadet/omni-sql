@@ -17,8 +17,8 @@ use omni_engine::Engine;
 type OnSaved = Rc<dyn Fn(String, &mut Window, &mut App)>;
 
 /// Dialects with a native driver today.
-const SUPPORTED: [Dialect; 7] =
-    [Dialect::Postgres, Dialect::MySql, Dialect::MariaDb, Dialect::SqlServer, Dialect::Oracle, Dialect::Sqlite, Dialect::MongoDb];
+const SUPPORTED: [Dialect; 8] =
+    [Dialect::Postgres, Dialect::MySql, Dialect::MariaDb, Dialect::SqlServer, Dialect::Oracle, Dialect::Sqlite, Dialect::MongoDb, Dialect::Odbc];
 
 pub struct ConnectionDialog {
     engine: Engine,
@@ -115,6 +115,7 @@ impl ConnectionDialog {
             Dialect::Sqlite => "C:\\path\\to\\database.db".to_string(),
             Dialect::SqlServer => "host[\\instance][:1433][/database]".to_string(),
             Dialect::Oracle => "host:1521/service  (e.g. localhost:1521/XEPDB1)".to_string(),
+            Dialect::Odbc => "DSN name, or DRIVER={…};SERVER=…;DATABASE=…  (user and password below)".to_string(),
             Dialect::MongoDb => "mongodb://host:27017/[database][?authSource=admin]  (user and password below)".to_string(),
             d => format!("host:{}/database  or  {}://…", d.default_port().unwrap_or(0), if d == Dialect::Postgres { "postgres" } else { "mysql" }),
         };
