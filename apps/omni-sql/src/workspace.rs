@@ -1,11 +1,14 @@
-//! The main window: explorer on the left, query tabs on the right, status
-//! bar below. Tabs and their SQL are restored from the app database.
+//! The main window, laid out as the old app (docs/LAYOUT_0.md): title bar
+//! with the connection pill, explorer on the left, query tabs on the right,
+//! status bar below. Tabs and their SQL are restored from the app database.
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
-use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, IconName, Sizable as _, Theme, ThemeMode};
+use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::TitleBar;
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, IconName, Sizable as _, Theme, ThemeMode};
+use gpui_kit::prelude::FluentBuilder as _;
 use futures::StreamExt as _;
 use gpui_kit::*;
 use omni_engine::omni_store::TabRecord;
@@ -17,7 +20,7 @@ use crate::explorer::{Explorer, ExplorerEvent};
 use crate::mcp::{McpPanel, McpService, UiRequest};
 use crate::query_tab::{QueryTab, QueryTabEvent};
 
-actions!(omni, [RunStatement, RunAll, Cancel, Explain, FormatSql, NewTab, CloseTab, ToggleTheme, NextTab]);
+actions!(omni, [RunStatement, RunAll, Cancel, Explain, FormatSql, NewTab, CloseTab, ToggleTheme, NextTab, FocusSearch]);
 
 pub fn init(cx: &mut App) {
     cx.bind_keys([
@@ -31,6 +34,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-t", NewTab, Some("Workspace")),
         KeyBinding::new("ctrl-w", CloseTab, Some("Workspace")),
         KeyBinding::new("ctrl-tab", NextTab, Some("Workspace")),
+        KeyBinding::new("ctrl-p", FocusSearch, Some("Workspace")),
     ]);
 }
 
@@ -72,6 +76,7 @@ impl Workspace {
                 this.add_tab_with_id(t.id.clone(), t.title.clone(), conn, t.sql.clone(), window, cx);
             }
             this.active = saved.iter().position(|t| t.active).unwrap_or(0);
+            this.sync_explorer(cx);
         }
         this
     }
@@ -157,6 +162,7 @@ impl Workspace {
         let id = format!("tab-{}", uuid::Uuid::new_v4());
         self.add_tab_with_id(id, title, conn, sql, window, cx);
         self.active = self.tabs.len() - 1;
+        self.sync_explorer(cx);
         self.schedule_save(cx);
     }
 
@@ -164,7 +170,10 @@ impl Workspace {
         let engine = self.engine.clone();
         let tab = cx.new(|cx| QueryTab::new(engine, id, title, conn, sql, window, cx));
         let sub = cx.subscribe_in(&tab, window, |this, tab, event: &QueryTabEvent, window, cx| match event {
-            QueryTabEvent::Changed => this.schedule_save(cx),
+            QueryTabEvent::Changed => {
+                this.schedule_save(cx);
+                this.sync_explorer(cx);
+            }
             QueryTabEvent::Open { title, text } => {
                 let conn = tab.read(cx).connection();
                 this.add_tab(title.clone(), conn, text.clone(), window, cx);
@@ -175,6 +184,8 @@ impl Workspace {
             QueryTabEvent::ColumnComment => cx.notify(),
         });
         self._subs.push(sub);
+        // The status bar shows the cursor position of the active tab.
+        self._subs.push(cx.observe(&tab, |_, _, cx| cx.notify()));
         self.tabs.push(tab);
     }
 
@@ -228,6 +239,7 @@ impl Workspace {
             self.add_tab("Query 1".into(), conn, String::new(), window, cx);
         }
         self.active = self.active.min(self.tabs.len() - 1);
+        self.sync_explorer(cx);
         self.schedule_save(cx);
         cx.notify();
     }
@@ -238,6 +250,7 @@ impl Workspace {
 
     fn next_tab(&mut self, _: &NextTab, window: &mut Window, cx: &mut Context<Self>) {
         self.active = (self.active + 1) % self.tabs.len().max(1);
+        self.sync_explorer(cx);
         self.focus_active(window, cx);
         cx.notify();
     }
@@ -287,29 +300,44 @@ impl Workspace {
         }
     }
 
+    /// The explorer follows the active tab's connection.
+    fn sync_explorer(&mut self, cx: &mut Context<Self>) {
+        let conn = self.tabs.get(self.active).and_then(|t| t.read(cx).connection());
+        self.explorer.update(cx, |e, cx| e.set_active(conn, cx));
+    }
+
+    fn active_connection(&self, cx: &App) -> Option<omni_core::ConnectionConfig> {
+        self.tabs.get(self.active).and_then(|t| t.read(cx).connection()).and_then(|id| self.engine.connection(&id))
+    }
+
+    fn set_tab_connection(&mut self, conn: String, cx: &mut Context<Self>) {
+        if let Some(tab) = self.tabs.get(self.active) {
+            tab.update(cx, |t, cx| t.set_connection(Some(conn), cx));
+        }
+        self.sync_explorer(cx);
+        cx.notify();
+    }
+
+    fn focus_search(&mut self, _: &FocusSearch, window: &mut Window, cx: &mut Context<Self>) {
+        self.explorer.update(cx, |e, cx| e.focus_search(window, cx));
+    }
+
     fn on_explorer(&mut self, _: &Entity<Explorer>, event: &ExplorerEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
-            ExplorerEvent::Use(conn) => {
-                if let Some(tab) = self.tabs.get(self.active) {
-                    tab.update(cx, |t, cx| t.set_connection(Some(conn.clone()), cx));
-                }
-            }
             ExplorerEvent::NewQuery { conn, title, sql } => {
                 self.add_tab(title.clone(), Some(conn.clone()), sql.clone(), window, cx);
+                self.sync_explorer(cx);
                 self.focus_active(window, cx);
             }
             ExplorerEvent::NewConnection => self.open_connection_dialog(None, window, cx),
-            ExplorerEvent::EditConnection(id) => self.open_connection_dialog(Some(id.clone()), window, cx),
         }
         cx.notify();
     }
 
     fn open_connection_dialog(&mut self, id: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let existing = id.and_then(|id| self.engine.connection(&id));
-        let explorer = self.explorer.downgrade();
         let workspace = cx.entity().downgrade();
         ConnectionDialog::open(self.engine.clone(), existing, window, cx, move |saved, window, cx| {
-            explorer.update(cx, |e, cx| e.rebuild(cx)).ok();
             workspace
                 .update(cx, |this, cx| {
                     // A new connection becomes the active tab's when it has none.
@@ -317,30 +345,244 @@ impl Workspace {
                         && tab.read(cx).connection().is_none() {
                             tab.update(cx, |t, cx| t.set_connection(Some(saved.clone()), cx));
                         }
-                    this.explorer.update(cx, |e, cx| e.refresh(saved.clone(), window, cx));
+                    this.sync_explorer(cx);
+                    this.explorer.update(cx, |e, cx| {
+                        e.rebuild(cx);
+                        e.refresh(saved.clone(), window, cx);
+                    });
+                    cx.notify();
                 })
                 .ok();
         });
     }
 
-    fn render_status(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let conn = self.tabs.get(self.active).and_then(|t| t.read(cx).connection()).and_then(|id| self.engine.connection(&id));
-        let text = match &conn {
-            Some(c) => {
-                let synced = self
-                    .engine
-                    .synced_at(&c.id)
-                    .map(|ms| {
-                        let mins = (omni_engine::omni_store::now_ms() - ms) / 60_000;
-                        if mins < 1 { "metadata just synced".to_string() } else { format!("metadata synced {mins} min ago") }
-                    })
-                    .unwrap_or_else(|| "metadata not loaded".into());
-                format!("{} · {} · {}", c.label, c.dialect.label(), synced)
-            }
-            None => "No connection".into(),
-        };
-        let comment = self.tabs.get(self.active).and_then(|t| t.read(cx).column_comment.clone());
+    /// `☰`: what is not about one tab or one connection.
+    fn render_app_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let workspace = cx.entity().downgrade();
+        let (engine, mcp) = (self.engine.clone(), self.mcp.clone());
+        let dialect = self.active_connection(cx).map_or(Dialect::Postgres, |c| c.dialect);
+        Button::new("app-menu").ghost().small().icon(Icon::new(Lucide::Menu)).tooltip("Menu").dropdown_menu(move |menu, _, _| {
+            let (w1, w2) = (workspace.clone(), workspace.clone());
+            let (e1, e2, e3) = (engine.clone(), engine.clone(), engine.clone());
+            let mcp = mcp.clone();
+            menu.item(PopupMenuItem::new("New tab (Ctrl+T)").on_click(move |_, window, cx| {
+                w1.update(cx, |this, cx| this.new_tab(&NewTab, window, cx)).ok();
+            }))
+            .item(PopupMenuItem::new("History…").on_click(move |_, window, cx| {
+                w2.update(cx, |this, cx| this.open_history(window, cx)).ok();
+            }))
+            .separator()
+            .item(PopupMenuItem::new("MCP server…").on_click(move |_, window, cx| {
+                McpPanel::open(mcp.clone(), e1.clone(), window, cx);
+            }))
+            .item(PopupMenuItem::new("Background processes…").on_click(move |_, window, cx| {
+                crate::info_dialogs::Processes::open(e2.clone(), window, cx);
+            }))
+            .item(PopupMenuItem::new("Settings…").on_click(move |_, window, cx| {
+                let saved: crate::settings::OnSaved = std::rc::Rc::new(|window, _| window.refresh());
+                crate::settings::SettingsDialog::open(e3.clone(), dialect, saved, window, cx);
+            }))
+            .separator()
+            .item(PopupMenuItem::label(format!("omni-sql {}", env!("CARGO_PKG_VERSION"))))
+        })
+    }
+
+    /// The connection pill: `name | engine | database | environment | ● state ⌄`;
+    /// its menu picks the tab's connection and manages connections.
+    fn render_connection_pill(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme().clone();
+        let conn = self.active_connection(cx);
         let env = conn.as_ref().and_then(|c| crate::environments::Environments::of(cx, c)).cloned();
+        let sep = || div().w(px(1.)).h(px(16.)).bg(theme.border);
+        let content = match &conn {
+            Some(c) => {
+                let connected = self.engine.is_connected(&c.id);
+                let db = crate::chrome::database_name(c);
+                h_flex()
+                    .gap_2()
+                    .text_sm()
+                    .child(crate::chrome::dialect_icon(c.dialect))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).max_w(px(220.)).truncate().child(c.label.clone()))
+                    .child(sep())
+                    .child(div().text_color(theme.muted_foreground).child(c.dialect.label()))
+                    .when(!db.is_empty(), |el| el.child(sep()).child(div().text_color(theme.muted_foreground).max_w(px(160.)).truncate().child(db)))
+                    .when_some(env, |el, e| el.child(sep()).child(crate::environments::badge(&e)))
+                    .child(sep())
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .text_color(if connected { theme.success } else { theme.muted_foreground })
+                            .child(div().size(px(7.)).rounded_full().bg(if connected { theme.success } else { theme.muted_foreground }))
+                            .child(if connected { "Connected" } else { "Not connected" }),
+                    )
+                    .into_any_element()
+            }
+            None => div().text_sm().text_color(theme.muted_foreground).child("Choose a connection").into_any_element(),
+        };
+        let workspace = cx.entity().downgrade();
+        let (engine, explorer) = (self.engine.clone(), self.explorer.downgrade());
+        let active = conn.as_ref().map(|c| c.id.clone());
+        Button::new("connection-pill").outline().small().child(content).dropdown_caret(true).dropdown_menu(move |mut menu, _, _| {
+            let groups = engine.store().groups().unwrap_or_default();
+            let conns = engine.connections();
+            let item = |c: &omni_core::ConnectionConfig| {
+                let (w, id) = (workspace.clone(), c.id.clone());
+                PopupMenuItem::new(format!("{}  ·  {}", c.label, c.dialect.label()))
+                    .checked(active.as_deref() == Some(c.id.as_str()))
+                    .on_click(move |_, _, cx| {
+                        w.update(cx, |this, cx| this.set_tab_connection(id.clone(), cx)).ok();
+                    })
+            };
+            for g in &groups {
+                let members: Vec<_> = conns.iter().filter(|c| c.group_id.as_deref() == Some(g.id.as_str())).collect();
+                if members.is_empty() {
+                    continue;
+                }
+                menu = menu.label(g.name.clone());
+                for c in members {
+                    menu = menu.item(item(c));
+                }
+                menu = menu.separator();
+            }
+            for c in conns.iter().filter(|c| c.group_id.as_ref().is_none_or(|g| !groups.iter().any(|x| &x.id == g))) {
+                menu = menu.item(item(c));
+            }
+            let w = workspace.clone();
+            menu = menu.separator().item(PopupMenuItem::new("New connection…").on_click(move |_, window, cx| {
+                w.update(cx, |this, cx| this.open_connection_dialog(None, window, cx)).ok();
+            }));
+            if let Some(id) = active.clone() {
+                let (w, e1, e2, i1, i2, i3) = (workspace.clone(), explorer.clone(), explorer.clone(), id.clone(), id.clone(), id);
+                menu = menu
+                    .item(PopupMenuItem::new("Edit connection…").on_click(move |_, window, cx| {
+                        w.update(cx, |this, cx| this.open_connection_dialog(Some(i1.clone()), window, cx)).ok();
+                    }))
+                    .item(PopupMenuItem::new("Sync metadata").on_click(move |_, window, cx| {
+                        e1.update(cx, |e, cx| e.refresh(i2.clone(), window, cx)).ok();
+                    }))
+                    .item(PopupMenuItem::new("Delete connection…").danger().on_click(move |_, window, cx| {
+                        e2.update(cx, |e, cx| e.delete_connection(i3.clone(), window, cx)).ok();
+                    }));
+            }
+            let (e1, e2, x) = (engine.clone(), engine.clone(), explorer.clone());
+            menu.separator()
+                .item(PopupMenuItem::new("Import connections…").on_click(move |_, window, cx| {
+                    let x = x.clone();
+                    let done: crate::connection_import::OnImported = std::rc::Rc::new(move |_, cx| {
+                        x.update(cx, |e, cx| e.rebuild(cx)).ok();
+                    });
+                    crate::connection_import::ConnectionImport::open(e1.clone(), done, window, cx);
+                }))
+                .item(PopupMenuItem::new("Export connections…").on_click(move |_, window, cx| {
+                    crate::connection_import::export(&e2, window, cx);
+                }))
+        })
+    }
+
+    fn render_title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        TitleBar::new()
+            .child(
+                h_flex()
+                    .gap_3()
+                    .child(self.render_app_menu(cx))
+                    .child(h_flex().gap_2().child(crate::chrome::logo(px(24.))).child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("omni-sql")))
+                    .child(self.render_connection_pill(cx)),
+            )
+            .child(
+                // On Windows the title bar's move loop swallows the release, so
+                // this acts on the press (menus there open on the press too).
+                h_flex().pr_2().child(
+                    Button::new("theme")
+                        .ghost()
+                        .small()
+                        .icon(if cx.theme().mode.is_dark() { IconName::Sun } else { IconName::Moon })
+                        .tooltip("Toggle theme")
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, window, cx| {
+                                window.prevent_default();
+                                cx.stop_propagation();
+                                this.toggle_theme(&ToggleTheme, window, cx);
+                            }),
+                        ),
+                ),
+            )
+    }
+
+    /// Query tabs in two lines (title; `connection · database`), the
+    /// database icon, the active one underlined in amber.
+    fn render_tabs(&self, active: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme().clone();
+        let amber = crate::chrome::amber();
+        let tabs = self.tabs.iter().enumerate().map(|(i, t)| {
+            let t = t.read(cx);
+            let conn = t.connection().and_then(|id| self.engine.connection(&id));
+            let selected = i == active;
+            h_flex()
+                .id(("query-tab", i))
+                .h_full()
+                .flex_shrink_0()
+                .pl_3()
+                .pr_1()
+                .gap_2()
+                .border_b_2()
+                .border_color(if selected { amber } else { transparent_black() })
+                .when(selected, |el| el.bg(theme.background))
+                .cursor_pointer()
+                .hover(|s| s.bg(theme.list_hover))
+                .children(conn.as_ref().map(|c| crate::chrome::dialect_icon(c.dialect)))
+                .child(
+                    v_flex()
+                        .max_w(px(200.))
+                        .child(div().text_sm().truncate().when(selected, |el| el.font_weight(FontWeight::SEMIBOLD)).child(t.title.clone()))
+                        .child(div().text_xs().truncate().text_color(theme.muted_foreground).child(crate::chrome::tab_subtitle(conn.as_ref()))),
+                )
+                .child(
+                    Button::new(("close-tab", i))
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::Close)
+                        .tooltip("Close (Ctrl+W)")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.close_tab_at(i, window, cx);
+                        })),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.active = i;
+                    this.sync_explorer(cx);
+                    this.focus_active(window, cx);
+                    this.schedule_save(cx);
+                    cx.notify();
+                }))
+        });
+        h_flex()
+            .h(px(46.))
+            .flex_shrink_0()
+            .bg(theme.title_bar)
+            .border_b_1()
+            .border_color(theme.border)
+            .child(h_flex().id("query-tabs").h_full().min_w_0().overflow_x_scroll().children(tabs))
+            .child(
+                div().px_1().child(
+                    Button::new("new-tab")
+                        .ghost()
+                        .small()
+                        .icon(IconName::Plus)
+                        .tooltip("New tab (Ctrl+T)")
+                        .on_click(cx.listener(|this, _, window, cx| this.new_tab(&NewTab, window, cx))),
+                ),
+            )
+            .child(div().flex_1())
+    }
+
+    /// Engine, MCP state, the column under the cursor, DuckDB memory and the
+    /// cursor position. Row counts are in the results bar only.
+    fn render_status(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme().clone();
+        let conn = self.active_connection(cx);
+        let comment = self.tabs.get(self.active).and_then(|t| t.read(cx).column_comment.clone());
+        let line_col = self.tabs.get(self.active).map(|t| t.read(cx).line_col(cx));
         // Connections that run on the local DuckDB engine show its memory limit.
         let analysis = conn.as_ref().is_some_and(|c| matches!(c.dialect, Dialect::DuckDb | Dialect::S3 | Dialect::MongoDb));
         let memory = analysis.then(|| {
@@ -359,90 +601,46 @@ impl Workspace {
                     crate::info_dialogs::MemoryLimit::open(engine.clone(), saved, window, cx);
                 })
         });
+        let (mcp_ok, mcp_error) = match &self.mcp.read(cx).local {
+            Ok(_) => (true, None),
+            Err(e) => (false, Some(e.clone())),
+        };
         h_flex()
+            .h(px(26.))
             .px_3()
-            .py_1()
-            .gap_3()
+            .gap_4()
             .text_xs()
             .border_t_1()
-            .border_color(cx.theme().border)
-            .bg(env.as_ref().map_or(cx.theme().secondary, |e| e.color.hsla().opacity(0.15)))
-            .text_color(cx.theme().muted_foreground)
-            .children(env.as_ref().map(crate::environments::badge))
-            .child(div().flex_shrink_0().child(text))
+            .border_color(theme.border)
+            .bg(theme.title_bar)
+            .text_color(theme.muted_foreground)
+            .child(match &conn {
+                Some(c) => h_flex().gap_1p5().child(crate::chrome::dialect_icon(c.dialect).xsmall()).child(c.dialect.label()).into_any_element(),
+                None => div().child("No connection").into_any_element(),
+            })
+            .child(
+                h_flex()
+                    .id("mcp-status")
+                    .gap_1p5()
+                    .cursor_pointer()
+                    .text_color(if mcp_ok { theme.foreground } else { theme.danger })
+                    .child(div().size(px(7.)).rounded_full().bg(if mcp_ok { theme.success } else { theme.danger }))
+                    .child(if mcp_ok { "MCP ready · listening" } else { "MCP unavailable" })
+                    .tooltip(move |window, cx| {
+                        let tip = mcp_error.clone().unwrap_or_else(|| "MCP server: click for clients, access and history".into());
+                        gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx)
+                    })
+                    .on_click(cx.listener(|this, _, window, cx| McpPanel::open(this.mcp.clone(), this.engine.clone(), window, cx))),
+            )
             .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().children(comment))
             .children(memory)
-            .child(format!("omni-sql {}", env!("CARGO_PKG_VERSION")))
+            .children(line_col.map(|(l, c)| div().flex_shrink_0().child(format!("Ln {l}, Col {c}"))))
     }
 }
 
 impl Render for Workspace {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let active = self.active.min(self.tabs.len().saturating_sub(1));
-        let tabs = TabBar::new("query-tabs")
-            .small()
-            .selected_index(active)
-            .on_click(cx.listener(|this, ix: &usize, window, cx| {
-                this.active = *ix;
-                this.focus_active(window, cx);
-                this.schedule_save(cx);
-                cx.notify();
-            }))
-            .children(self.tabs.iter().enumerate().map(|(i, t)| {
-                let title = t.read(cx).title.clone();
-                Tab::new().label(title).suffix(
-                    Button::new(("close-tab", i))
-                        .ghost()
-                        .xsmall()
-                        .icon(IconName::Close)
-                        .on_click(cx.listener(move |this, _, window, cx| this.close_tab_at(i, window, cx))),
-                )
-            }))
-            .suffix(
-                h_flex()
-                    .gap_1()
-                    .child(
-                        Button::new("new-tab")
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::Plus)
-                            .tooltip("New tab (Ctrl+T)")
-                            .on_click(cx.listener(|this, _, window, cx| this.new_tab(&NewTab, window, cx))),
-                    )
-                    .child(
-                        Button::new("mcp")
-                            .ghost()
-                            .xsmall()
-                            .label("MCP")
-                            .tooltip("MCP server")
-                            .on_click(cx.listener(|this, _, window, cx| McpPanel::open(this.mcp.clone(), this.engine.clone(), window, cx))),
-                    )
-                    .child({
-                        let engine = self.engine.clone();
-                        let dialect = self.tabs.get(self.active).and_then(|t| t.read(cx).connection()).and_then(|id| self.engine.connection(&id)).map_or(Dialect::Postgres, |c| c.dialect);
-                        Button::new("app-more").ghost().xsmall().icon(IconName::Ellipsis).tooltip("More").dropdown_menu(move |menu, _, _| {
-                            let e = engine.clone();
-                            menu.item(PopupMenuItem::new("Background processes…").on_click(move |_, window, cx| {
-                                crate::info_dialogs::Processes::open(e.clone(), window, cx);
-                            }))
-                            .item(PopupMenuItem::new("Settings…").on_click({
-                                let engine = engine.clone();
-                                move |_, window, cx| {
-                                    let saved: crate::settings::OnSaved = std::rc::Rc::new(|window, _| window.refresh());
-                                    crate::settings::SettingsDialog::open(engine.clone(), dialect, saved, window, cx);
-                                }
-                            }))
-                        })
-                    })
-                    .child(
-                        Button::new("theme")
-                            .ghost()
-                            .xsmall()
-                            .icon(if cx.theme().mode.is_dark() { IconName::Sun } else { IconName::Moon })
-                            .tooltip("Toggle theme")
-                            .on_click(cx.listener(|this, _, window, cx| this.toggle_theme(&ToggleTheme, window, cx))),
-                    ),
-            );
         let current = self.tabs.get(active).cloned();
         v_flex()
             .key_context("Workspace")
@@ -454,15 +652,17 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::close_tab))
             .on_action(cx.listener(Self::next_tab))
             .on_action(cx.listener(Self::toggle_theme))
+            .on_action(cx.listener(Self::focus_search))
+            .child(self.render_title_bar(cx))
             .child(
                 div().flex_1().min_h_0().child(
                     h_resizable("main-split")
-                        .child(resizable_panel().size(px(280.)).size_range(px(180.)..px(600.)).child(self.explorer.clone()))
+                        .child(resizable_panel().size(px(300.)).size_range(px(200.)..px(600.)).child(self.explorer.clone()))
                         .child(
                             resizable_panel().child(
                                 v_flex()
                                     .size_full()
-                                    .child(tabs)
+                                    .child(self.render_tabs(active, cx))
                                     .child(div().flex_1().min_h_0().children(current)),
                             ),
                         ),

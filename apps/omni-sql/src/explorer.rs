@@ -1,38 +1,39 @@
-//! The explorer: groups → connections → schemas → tables/views → columns,
-//! from each connection's cached catalog. Columns are added when a table is
-//! expanded, so large catalogs stay cheap.
+//! The explorer, as in the old app: OBJECTS of the active tab's connection
+//! (schema → Tables / Views / Functions → columns) from its cached catalog,
+//! with a search, and LOCAL ANALYSIS (the DuckDB datasets) below. Columns
+//! are added when a table is expanded, so large catalogs stay cheap.
+//! Connections themselves are picked and managed from the title bar.
 
 use std::collections::HashSet;
 use std::rc::Rc;
 
+use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::list::ListItem;
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::tree::{tree, TreeEvent, TreeItem, TreeState};
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _};
 use gpui_kit::*;
 use gpui_kit::prelude::FluentBuilder as _;
-use omni_core::{ConnectionConfig, DefinitionKind, Dialect, RelationKind};
+use omni_core::{DefinitionKind, Dialect, RelationKind};
 use omni_engine::Engine;
 
 const SEP: char = '\u{1}';
 
 pub enum ExplorerEvent {
-    /// Use this connection in the active tab.
-    Use(String),
     /// Open a new tab with this SQL on this connection.
     NewQuery { conn: String, title: String, sql: String },
     NewConnection,
-    EditConnection(String),
 }
 
 #[derive(Debug, Clone, PartialEq)]
 enum Node {
-    Group,
-    Connection(String),
     Schema(String, String),
+    /// Tables, views or functions of a schema: (connection, schema, kind).
+    Category(String, String, char),
     Relation(String, String, String, RelationKind),
+    Function(String, String, String),
     Column,
     Placeholder(String),
 }
@@ -40,15 +41,15 @@ enum Node {
 fn parse(id: &str) -> Node {
     let parts: Vec<&str> = id.splitn(5, SEP).collect();
     match parts.as_slice() {
-        ["g", ..] => Node::Group,
-        ["c", c] => Node::Connection(c.to_string()),
         ["s", c, s] => Node::Schema(c.to_string(), s.to_string()),
+        ["g", c, s, k] => Node::Category(c.to_string(), s.to_string(), k.chars().next().unwrap_or('t')),
         ["r", c, s, r, k] => Node::Relation(
             c.to_string(),
             s.to_string(),
             r.to_string(),
             if *k == "v" { RelationKind::View } else { RelationKind::Table },
         ),
+        ["f", c, s, f] => Node::Function(c.to_string(), s.to_string(), f.to_string()),
         ["x", c] => Node::Placeholder(c.to_string()),
         _ => Node::Column,
     }
@@ -72,11 +73,15 @@ fn id(parts: &[&str]) -> SharedString {
 
 pub struct Explorer {
     engine: Engine,
+    /// The active tab's connection.
+    active: Option<String>,
     tree: Entity<TreeState>,
     filter: Entity<InputState>,
     expanded: HashSet<SharedString>,
     collapsed: HashSet<SharedString>,
     loading: HashSet<String>,
+    datasets: Vec<omni_engine::omni_analysis::DatasetRef>,
+    analysis_open: bool,
     _subs: Vec<Subscription>,
 }
 
@@ -85,7 +90,7 @@ impl EventEmitter<ExplorerEvent> for Explorer {}
 impl Explorer {
     pub fn new(engine: Engine, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let tree = cx.new(|cx| TreeState::new(cx));
-        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter tables"));
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Search tables, columns…"));
         let subs = vec![
             cx.subscribe(&tree, |this, _, event: &TreeEvent, cx| {
                 match event {
@@ -110,72 +115,105 @@ impl Explorer {
                 }
             }),
         ];
-        let mut this = Self { engine, tree, filter, expanded: HashSet::new(), collapsed: HashSet::new(), loading: HashSet::new(), _subs: subs };
+        let mut this = Self {
+            engine,
+            active: None,
+            tree,
+            filter,
+            expanded: HashSet::new(),
+            collapsed: HashSet::new(),
+            loading: HashSet::new(),
+            datasets: vec![],
+            analysis_open: false,
+            _subs: subs,
+        };
+        this.load_datasets(cx);
         this.rebuild(cx);
         this
     }
 
+    /// Shows the objects of `conn` (the active tab's connection).
+    pub fn set_active(&mut self, conn: Option<String>, cx: &mut Context<Self>) {
+        if self.active != conn {
+            self.active = conn;
+            self.rebuild(cx);
+        }
+    }
+
+    pub fn focus_search(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.filter.update(cx, |f, cx| f.focus(window, cx));
+    }
+
+    fn load_datasets(&mut self, cx: &mut Context<Self>) {
+        self.datasets = self.engine.datasets(omni_engine::LOCAL_WORKSPACE).unwrap_or_default();
+        cx.notify();
+    }
+
     pub fn rebuild(&mut self, cx: &mut Context<Self>) {
         let filter = self.filter.read(cx).value().to_lowercase();
-        let groups = self.engine.store().groups().unwrap_or_default();
-        let conns = self.engine.connections();
-        let conn_item = |c: &ConnectionConfig| -> TreeItem {
-            let cid = id(&["c", &c.id]);
+        let mut items: Vec<TreeItem> = Vec::new();
+        if let Some(c) = self.active.as_ref().and_then(|id| self.engine.connection(id)) {
             let catalog = self.engine.catalog(&c.id);
-            let mut children = Vec::new();
             if self.loading.contains(&c.id) {
-                children.push(TreeItem::new(id(&["x", &c.id]), "Loading metadata…").disabled(true));
+                items.push(TreeItem::new(id(&["x", &c.id]), "Loading metadata…").disabled(true));
             } else if catalog.schemas.is_empty() {
-                children.push(TreeItem::new(id(&["x", &c.id]), "Load metadata (right-click → Refresh)"));
+                items.push(TreeItem::new(id(&["x", &c.id]), "Load metadata (click here)"));
             }
+            let single = catalog.schemas.len() == 1;
             for s in &catalog.schemas {
                 let sid = id(&["s", &c.id, &s.name]);
-                let rels: Vec<TreeItem> = s
-                    .relations
+                let matches = |name: &str, cols: &[omni_core::ColumnMeta]| {
+                    filter.is_empty() || name.to_lowercase().contains(&filter) || cols.iter().any(|col| col.name.to_lowercase().contains(&filter))
+                };
+                let relations = |kind: RelationKind| -> Vec<TreeItem> {
+                    s.relations
+                        .iter()
+                        .filter(|r| r.kind == kind && matches(&r.name, &r.columns))
+                        .map(|r| {
+                            let k = if r.kind == RelationKind::View { "v" } else { "t" };
+                            let rid = id(&["r", &c.id, &s.name, &r.name, k]);
+                            let open = self.expanded.contains(&rid);
+                            let cols: Vec<TreeItem> = if open {
+                                r.columns
+                                    .iter()
+                                    .map(|col| {
+                                        let mut label = format!("{}  {}", col.name, col.data_type);
+                                        if col.is_primary_key {
+                                            label.push_str("  PK");
+                                        } else if col.foreign_key_to.is_some() {
+                                            label.push_str("  FK");
+                                        }
+                                        TreeItem::new(id(&["k", &c.id, &s.name, &r.name, &col.name]), label)
+                                    })
+                                    .collect()
+                            } else {
+                                vec![]
+                            };
+                            TreeItem::new(rid, r.name.clone()).folder(true).children(cols).expanded(open)
+                        })
+                        .collect()
+                };
+                let tables = relations(RelationKind::Table);
+                let views = relations(RelationKind::View);
+                let functions: Vec<TreeItem> = s
+                    .functions
                     .iter()
-                    .filter(|r| filter.is_empty() || r.name.to_lowercase().contains(&filter))
-                    .map(|r| {
-                        let kind = if r.kind == RelationKind::View { "v" } else { "t" };
-                        let rid = id(&["r", &c.id, &s.name, &r.name, kind]);
-                        let open = self.expanded.contains(&rid);
-                        let cols: Vec<TreeItem> = if open {
-                            r.columns
-                                .iter()
-                                .map(|col| {
-                                    let mut label = format!("{}  {}", col.name, col.data_type);
-                                    if col.is_primary_key {
-                                        label.push_str("  PK");
-                                    } else if col.foreign_key_to.is_some() {
-                                        label.push_str("  FK");
-                                    }
-                                    TreeItem::new(id(&["k", &c.id, &s.name, &r.name, &col.name]), label)
-                                })
-                                .collect()
-                        } else {
-                            vec![]
-                        };
-                        TreeItem::new(rid, r.name.clone()).folder(true).children(cols).expanded(open)
-                    })
+                    .filter(|f| filter.is_empty() || f.name.to_lowercase().contains(&filter))
+                    .map(|f| TreeItem::new(id(&["f", &c.id, &s.name, &f.name]), f.name.clone()))
                     .collect();
-                if !filter.is_empty() && rels.is_empty() {
+                if !filter.is_empty() && tables.is_empty() && views.is_empty() && functions.is_empty() {
                     continue;
                 }
-                let open = !filter.is_empty() || self.expanded.contains(&sid);
-                children.push(TreeItem::new(sid, s.name.clone()).children(rels).expanded(open));
+                let mut groups = Vec::new();
+                for (k, label, children) in [("t", "Tables", tables), ("v", "Views", views), ("f", "Functions", functions)] {
+                    let gid = id(&["g", &c.id, &s.name, k]);
+                    let open = !filter.is_empty() || self.expanded.contains(&gid);
+                    groups.push(TreeItem::new(gid, format!("{label} ({})", children.len())).folder(true).children(children).expanded(open));
+                }
+                // A connection with one schema starts open; others are remembered.
+                let open = !filter.is_empty() || self.expanded.contains(&sid) || (single && !self.collapsed.contains(&sid));
+                items.push(TreeItem::new(sid, s.name.clone()).folder(true).children(groups).expanded(open));
             }
-            let open = !filter.is_empty() || self.expanded.contains(&cid);
-            TreeItem::new(cid, c.label.clone()).folder(true).children(children).expanded(open)
-        };
-        let mut items: Vec<TreeItem> = Vec::new();
-        for g in &groups {
-            let gid = id(&["g", &g.id]);
-            let members: Vec<TreeItem> = conns.iter().filter(|c| c.group_id.as_deref() == Some(g.id.as_str())).map(&conn_item).collect();
-            // Groups start open; collapsing one is remembered.
-            let open = !self.collapsed.contains(&gid);
-            items.push(TreeItem::new(gid, g.name.clone()).folder(true).children(members).expanded(open));
-        }
-        for c in conns.iter().filter(|c| c.group_id.as_ref().is_none_or(|g| !groups.iter().any(|x| &x.id == g))) {
-            items.push(conn_item(c));
         }
         self.tree.update(cx, |t, cx| t.set_items(items, cx));
         cx.notify();
@@ -185,7 +223,6 @@ impl Explorer {
         if !self.loading.insert(conn.clone()) {
             return;
         }
-        self.expanded.insert(id(&["c", &conn]));
         self.rebuild(cx);
         let rx = self.engine.refresh_metadata(&conn);
         let label = self.engine.connection(&conn).map(|c| c.label).unwrap_or_default();
@@ -208,6 +245,7 @@ impl Explorer {
     /// Reloads the tables of the DuckDB and S3 connections already loaded,
     /// after a dataset was added or removed.
     pub fn refresh_analysis(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.load_datasets(cx);
         for c in self.engine.connections() {
             if matches!(c.dialect, Dialect::DuckDb | Dialect::S3) && !self.engine.catalog(&c.id).schemas.is_empty() {
                 self.refresh(c.id, window, cx);
@@ -216,7 +254,7 @@ impl Explorer {
     }
 
     /// Copies a CSV, Parquet or JSON file into the local datasets.
-    fn import_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn import_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let paths = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some("Import".into()) });
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = paths.await else { return };
@@ -311,24 +349,6 @@ impl Explorer {
         }
     }
 
-    fn activate(&mut self, node_id: &str, double: bool, window: &mut Window, cx: &mut Context<Self>) {
-        match parse(node_id) {
-            Node::Connection(c) => {
-                cx.emit(ExplorerEvent::Use(c.clone()));
-                if double && self.engine.catalog(&c).schemas.is_empty() {
-                    self.refresh(c, window, cx);
-                }
-            }
-            Node::Placeholder(c) => self.refresh(c, window, cx),
-            Node::Relation(c, s, r, _) if double => {
-                let dialect = self.engine.connection(&c).map_or(Dialect::Postgres, |x| x.dialect);
-                cx.emit(ExplorerEvent::NewQuery { conn: c, title: r.clone(), sql: Self::select_sql(dialect, &s, &r) });
-            }
-            Node::Schema(c, _) | Node::Relation(c, ..) => cx.emit(ExplorerEvent::Use(c)),
-            _ => {}
-        }
-    }
-
     fn show_definition(&mut self, conn: String, kind: DefinitionKind, schema: String, name: String, window: &mut Window, cx: &mut Context<Self>) {
         let rx = self.engine.definition(&conn, kind, &schema, &name);
         cx.spawn_in(window, async move |this, cx| {
@@ -343,7 +363,7 @@ impl Explorer {
         .detach();
     }
 
-    fn delete_connection(&mut self, conn: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn delete_connection(&mut self, conn: String, window: &mut Window, cx: &mut Context<Self>) {
         let label = self.engine.connection(&conn).map(|c| c.label).unwrap_or_default();
         let this = cx.entity().downgrade();
         window.open_alert_dialog(cx, move |alert, _, _| {
@@ -369,121 +389,206 @@ impl Explorer {
                 )
         });
     }
+
+    fn activate(&mut self, node_id: &str, double: bool, window: &mut Window, cx: &mut Context<Self>) {
+        match parse(node_id) {
+            Node::Placeholder(c) => self.refresh(c, window, cx),
+            Node::Relation(c, s, r, _) if double => {
+                let dialect = self.engine.connection(&c).map_or(Dialect::Postgres, |x| x.dialect);
+                cx.emit(ExplorerEvent::NewQuery { conn: c, title: r.clone(), sql: Self::select_sql(dialect, &s, &r) });
+            }
+            _ => {}
+        }
+    }
+
+    /// Opens a local dataset in a new tab of the DuckDB connection.
+    fn open_dataset(&mut self, relation: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(duck) = self.engine.connections().into_iter().find(|c| c.dialect == Dialect::DuckDb) else {
+            window.push_notification("Create a DuckDB connection to query local datasets.", cx);
+            return;
+        };
+        let sql = Self::select_sql(Dialect::DuckDb, "main", &relation);
+        cx.emit(ExplorerEvent::NewQuery { conn: duck.id, title: relation, sql });
+    }
+
+    fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let synced = self.active.as_ref().map(|c| match self.engine.synced_at(c) {
+            Some(ms) => (format!("synced {}", crate::chrome::age(ms)), omni_engine::omni_store::now_ms() - ms > 24 * 3_600_000),
+            None => ("not synced".to_string(), true),
+        });
+        let loading = self.active.as_ref().is_some_and(|c| self.loading.contains(c));
+        h_flex()
+            .h(px(36.))
+            .flex_shrink_0()
+            .px_3()
+            .gap_2()
+            .child(Icon::new(IconName::ChevronDown).xsmall().text_color(theme.muted_foreground))
+            .child(div().flex_1().text_xs().font_weight(FontWeight::BOLD).text_color(theme.muted_foreground).child("OBJECTS"))
+            .children(synced.map(|(text, stale)| {
+                h_flex()
+                    .gap_1()
+                    .text_xs()
+                    .text_color(if stale { theme.warning } else { theme.muted_foreground })
+                    .when(stale, |el| el.child(Icon::new(Lucide::TriangleAlert).xsmall()))
+                    .child(text)
+            }))
+            .when_some(self.active.clone(), |el, conn| {
+                el.child(
+                    Button::new("sync")
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::RefreshCw)
+                        .loading(loading)
+                        .tooltip("Sync metadata")
+                        .on_click(cx.listener(move |this, _, window, cx| this.refresh(conn.clone(), window, cx))),
+                )
+            })
+    }
+
+    fn render_analysis(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let open = self.analysis_open;
+        v_flex()
+            .flex_shrink_0()
+            .border_t_1()
+            .border_color(theme.border)
+            .when(open, |el| el.max_h(px(260.)))
+            .child(
+                h_flex()
+                    .id("analysis-toggle")
+                    .h(px(36.))
+                    .px_3()
+                    .gap_2()
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.analysis_open = !this.analysis_open;
+                        cx.notify();
+                    }))
+                    .child(Icon::new(if open { Lucide::ChevronDown } else { Lucide::ChevronRight }).xsmall().text_color(theme.muted_foreground))
+                    .child(div().flex_1().text_xs().font_weight(FontWeight::BOLD).text_color(theme.muted_foreground).child("LOCAL ANALYSIS"))
+                    .when(!self.datasets.is_empty(), |el| el.child(div().text_xs().text_color(theme.muted_foreground).child(self.datasets.len().to_string())))
+                    .child(
+                        Button::new("import-file")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Plus)
+                            .tooltip("Import a CSV, Parquet or JSON file")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.import_file(window, cx);
+                            })),
+                    ),
+            )
+            .when(open, |el| {
+                let view = cx.entity().downgrade();
+                el.child(
+                    div().id("datasets").flex_1().min_h_0().overflow_y_scroll().pb_2().child(if self.datasets.is_empty() {
+                        div().px_3().py_1().text_xs().text_color(theme.muted_foreground).child("No datasets. Import a file, or send a result with Analyze locally.").into_any_element()
+                    } else {
+                        v_flex()
+                            .children(self.datasets.iter().enumerate().map(|(i, d)| {
+                                let relation = d.relation_name.clone();
+                                let (open_rel, drop_rel, open_view, drop_view) = (relation.clone(), relation.clone(), view.clone(), view.clone());
+                                h_flex()
+                                    .id(("dataset", i))
+                                    .px_3()
+                                    .py_1()
+                                    .gap_2()
+                                    .text_sm()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(theme.list_hover))
+                                    .child(Icon::new(Lucide::Table).small().text_color(theme.muted_foreground))
+                                    .child(div().flex_1().min_w_0().truncate().child(d.name.clone()))
+                                    .child(div().text_xs().text_color(theme.muted_foreground).child(format!("{} rows", d.row_count)))
+                                    .on_click(move |_, window, cx| {
+                                        open_view.update(cx, |this, cx| this.open_dataset(open_rel.clone(), window, cx)).ok();
+                                    })
+                                    .context_menu(move |menu, _, _| {
+                                        let (view, relation) = (drop_view.clone(), drop_rel.clone());
+                                        menu.item(PopupMenuItem::new("Delete dataset…").danger().on_click(move |_, window, cx| {
+                                            view.update(cx, |this, cx| this.drop_dataset(relation.clone(), window, cx)).ok();
+                                        }))
+                                    })
+                            }))
+                            .into_any_element()
+                    }),
+                )
+            })
+    }
 }
 
 impl Render for Explorer {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.entity().downgrade();
         let menu_view = view.clone();
-        // Environment color of each connection, for its row.
-        let env_colors: std::collections::HashMap<String, crate::environments::EnvColor> = self
-            .engine
-            .connections()
-            .iter()
-            .filter_map(|c| crate::environments::Environments::of(cx, c).map(|e| (c.id.clone(), e.color)))
-            .collect();
         let engine = self.engine.clone();
-        v_flex()
-            .size_full()
-            .child(
-                h_flex()
-                    .gap_1()
-                    .p_2()
-                    .child(div().flex_1().text_sm().font_weight(FontWeight::SEMIBOLD).child("Connections"))
-                    .child(
-                        Button::new("new-conn")
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::Plus)
-                            .tooltip("New connection")
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(ExplorerEvent::NewConnection))),
-                    )
-                    .child({
-                        let (view, engine) = (cx.entity().downgrade(), self.engine.clone());
-                        Button::new("conn-more").ghost().xsmall().icon(IconName::Ellipsis).tooltip("More").dropdown_menu(move |menu, _, _| {
-                            let (view, e1, e2) = (view.clone(), engine.clone(), engine.clone());
-                            menu.item(PopupMenuItem::new("Import connections…").on_click(move |_, window, cx| {
-                                let view = view.clone();
-                                let done: crate::connection_import::OnImported = Rc::new(move |_, cx| {
-                                    view.update(cx, |this, cx| this.rebuild(cx)).ok();
-                                });
-                                crate::connection_import::ConnectionImport::open(e1.clone(), done, window, cx);
-                            }))
-                            .item(PopupMenuItem::new("Export connections…").on_click(move |_, window, cx| {
-                                crate::connection_import::export(&e2, window, cx);
-                            }))
-                        })
-                    }),
-            )
-            .child(div().px_2().pb_2().child(Input::new(&self.filter).small().cleanable(true)))
-            .child(
-                div().flex_1().min_h_0().child(
+        let header = self.render_header(cx);
+        let analysis = self.render_analysis(cx);
+        let body: AnyElement = if self.active.is_none() {
+            v_flex()
+                .flex_1()
+                .p_3()
+                .gap_2()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child("This tab has no connection. Pick one in the connection menu at the top.")
+                .child(
+                    Button::new("new-conn")
+                        .outline()
+                        .small()
+                        .icon(IconName::Plus)
+                        .label("New connection")
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(ExplorerEvent::NewConnection))),
+                )
+                .into_any_element()
+        } else {
+            div()
+                .flex_1()
+                .min_h_0()
+                .child(
                     tree(&self.tree, move |ix, entry, _selected, _, cx| {
                         let item = entry.item();
                         let node = parse(&item.id);
-                        let icon = match &node {
-                            Node::Group => IconName::Folder,
-                            Node::Connection(_) => IconName::HardDrive,
-                            Node::Schema(..) => IconName::FolderOpen,
-                            Node::Relation(.., RelationKind::View) => IconName::Eye,
-                            Node::Relation(..) => IconName::LayoutDashboard,
-                            Node::Column => IconName::Minus,
-                            Node::Placeholder(_) => IconName::RefreshCw,
+                        let icon: Icon = match &node {
+                            Node::Schema(..) => Icon::new(Lucide::Database),
+                            Node::Category(.., 'v') => Icon::new(IconName::Eye),
+                            Node::Category(.., 'f') => Icon::new(Lucide::SquareFunction),
+                            Node::Category(..) => Icon::new(Lucide::Grid3x3),
+                            Node::Relation(.., RelationKind::View) => Icon::new(IconName::Eye),
+                            Node::Relation(..) => Icon::new(Lucide::Table),
+                            Node::Function(..) => Icon::new(Lucide::SquareFunction),
+                            Node::Column => Icon::new(IconName::Minus),
+                            Node::Placeholder(_) => Icon::new(IconName::RefreshCw),
                         };
                         let node_id = item.id.clone();
                         let view = view.clone();
+                        let bold = matches!(node, Node::Schema(..));
                         ListItem::new(ix)
                             .pl(px(8. + entry.depth() as f32 * 14.))
                             .child(
                                 h_flex()
                                     .gap_1p5()
                                     .text_sm()
-                                    .child(Icon::new(icon).small().text_color(cx.theme().muted_foreground))
-                                    .child(item.label.clone())
-                                    .children(match &node {
-                                        Node::Connection(c) => env_colors.get(c).map(|color| crate::environments::dot(*color)),
-                                        _ => None,
-                                    }),
+                                    .when(bold, |el| el.font_weight(FontWeight::SEMIBOLD))
+                                    .child(icon.small().text_color(cx.theme().muted_foreground))
+                                    .child(item.label.clone()),
                             )
                             .on_click(move |event: &ClickEvent, window, cx| {
                                 let double = event.click_count() >= 2;
                                 view.update(cx, |this, cx| this.activate(&node_id, double, window, cx)).ok();
                             })
                     })
-                    .context_menu(move |_, entry, menu, _, cx| {
+                    .context_menu(move |_, entry, menu, _, _| {
                         let view = menu_view.clone();
                         let node = parse(&entry.item().id);
                         match node {
-                            Node::Connection(c) | Node::Placeholder(c) => {
-                                let (v1, v2, v3, v4, v5) = (view.clone(), view.clone(), view.clone(), view.clone(), view.clone());
-                                let (c1, c2, c3, c4) = (c.clone(), c.clone(), c.clone(), c.clone());
-                                let local = engine.connection(&c).is_some_and(|x| x.dialect == Dialect::DuckDb);
-                                menu.item(PopupMenuItem::new("New query").on_click(move |_, _, cx| {
-                                    v1.update(cx, |_, cx| cx.emit(ExplorerEvent::NewQuery { conn: c1.clone(), title: "Query".into(), sql: String::new() })).ok();
-                                }))
-                                .when(local, |menu| {
-                                    menu.item(PopupMenuItem::new("Import file…").on_click(move |_, window, cx| {
-                                        v5.update(cx, |this, cx| this.import_file(window, cx)).ok();
-                                    }))
-                                })
-                                .item(PopupMenuItem::new("Refresh metadata").on_click(move |_, window, cx| {
-                                    v2.update(cx, |this, cx| this.refresh(c2.clone(), window, cx)).ok();
-                                }))
-                                .item(PopupMenuItem::new("Edit…").on_click(move |_, _, cx| {
-                                    v3.update(cx, |_, cx| cx.emit(ExplorerEvent::EditConnection(c3.clone()))).ok();
-                                }))
-                                .separator()
-                                .item(PopupMenuItem::new("Delete…").danger().on_click(move |_, window, cx| {
-                                    v4.update(cx, |this, cx| this.delete_connection(c4.clone(), window, cx)).ok();
-                                }))
-                            }
                             Node::Relation(c, s, r, kind) => {
                                 let dialect = engine.connection(&c).map_or(Dialect::Postgres, |x| x.dialect);
                                 let sql = Explorer::select_sql(dialect, &s, &r);
                                 let (v1, v2) = (view.clone(), view.clone());
                                 let (c1, c2, s2, r1, r2) = (c.clone(), c.clone(), s.clone(), r.clone(), r.clone());
                                 let qualified = format!("{}.{}", omni_sql::SqlDialect::get(dialect).ident(&s, true), omni_sql::SqlDialect::get(dialect).ident(&r, true));
-                                let _ = cx;
                                 // A dataset: a table of the DuckDB connection, or under `local` in an S3 one.
                                 let dataset = (dialect == Dialect::DuckDb || (dialect == Dialect::S3 && s == "local")).then(|| r.clone());
                                 let v3 = view.clone();
@@ -532,6 +637,24 @@ impl Render for Explorer {
                                     }))
                                 })
                             }
+                            Node::Function(c, s, f) => {
+                                let dialect = engine.connection(&c).map_or(Dialect::Postgres, |x| x.dialect);
+                                let qualified = format!("{}.{}", omni_sql::SqlDialect::get(dialect).ident(&s, true), omni_sql::SqlDialect::get(dialect).ident(&f, true));
+                                let procedure = engine
+                                    .catalog(&c)
+                                    .schemas
+                                    .iter()
+                                    .find(|x| x.name == s)
+                                    .and_then(|x| x.functions.iter().find(|x| x.name == f))
+                                    .is_some_and(|x| x.kind == omni_core::FunctionKind::Procedure);
+                                menu.item(PopupMenuItem::new("Show DDL").on_click(move |_, window, cx| {
+                                    let kind = if procedure { DefinitionKind::Procedure } else { DefinitionKind::Function };
+                                    view.update(cx, |this, cx| this.show_definition(c.clone(), kind, s.clone(), f.clone(), window, cx)).ok();
+                                }))
+                                .item(PopupMenuItem::new("Copy name").on_click(move |_, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(qualified.clone()));
+                                }))
+                            }
                             Node::Schema(c, s) if engine.connection(&c).is_some_and(|x| dumpable(x.dialect)) => {
                                 let dialect = engine.connection(&c).map_or(Dialect::Postgres, |x| x.dialect);
                                 let (e1, c1, s1) = (engine.clone(), c.clone(), s.clone());
@@ -546,7 +669,16 @@ impl Render for Explorer {
                             _ => menu,
                         }
                     }),
-                ),
-            )
+                )
+                .into_any_element()
+        };
+        v_flex()
+            .size_full()
+            .child(header)
+            .when(self.active.is_some(), |el| {
+                el.child(div().px_2().pb_2().child(Input::new(&self.filter).small().cleanable(true).prefix(Icon::new(Lucide::Search).small()).suffix(div().text_xs().text_color(cx.theme().muted_foreground).child("Ctrl+P"))))
+            })
+            .child(body)
+            .child(analysis)
     }
 }

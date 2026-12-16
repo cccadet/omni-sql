@@ -6,7 +6,8 @@ do app nativo atual (2026-12-16, perfil de teste, fixture Oracle).
 
 **Decidido em 2026-12-16** (seção [Decisões](#decisões-2026-12-16)): a base é
 a tela do app antigo, com seis mudanças pontuais; as propostas P1–P9 abaixo
-ficam só como registro da avaliação. Nada foi implementado ainda.
+ficam só como registro da avaliação. Implementado em 2026-12-16 (seção
+[Implementação](#implementação-2026-12-16)).
 
 ## O que comparar
 
@@ -183,3 +184,50 @@ três propostas de ícone: artefato privado
 **Ainda em aberto:** como os itens 1 e 2 do plano (dock e persistência) se
 encaixam na base; a ordem de implementação; os testes de IME e NVDA com o
 usuário.
+
+## Implementação (2026-12-16)
+
+![App nativo com o layout decidido](images/layout/native-layout-0.jpg)
+
+Conferido na janela (perfil temporário, fixture PostgreSQL): conexão nova,
+consulta, script com quatro instruções, EXPLAIN, busca por coluna, Ctrl+P,
+LOCAL ANALYSIS, tema, minimapa (clicar rola o editor) e régua de erros.
+
+- **Barra de cima** (`TitleBar` do gpui-kit, `workspace.rs`): menu ☰ (nova
+  aba, histórico, MCP, processos, configurações, versão), logo, pílula
+  `nome | engine | banco | ambiente | ● estado ⌄` (mudança 1) cujo menu troca
+  a conexão da aba e reúne novo/editar/sincronizar/excluir e
+  importar/exportar conexões, tema e botões da janela. No Windows a área de
+  arrastar engole o soltar do mouse: botões ali agem no apertar.
+- **Explorer** (`explorer.rs`): só a conexão da aba ativa, como o antigo:
+  `OBJECTS`, "synced há X" (aviso após 24 h), sincronizar, busca por tabela
+  ou coluna (`Ctrl+P`), schema → Tables/Views/Functions (n) → colunas; menus
+  de contexto de antes, mais DDL de função. `LOCAL ANALYSIS` recolhível com os
+  datasets, `+` para importar, clique abre na conexão DuckDB.
+- **Abas** em duas linhas com ícone do banco, `conexão · banco` (mudança 2),
+  sublinhado âmbar.
+- **Toolbar** (`query_tab.rs`): Run âmbar com `Ctrl+↵` (vira Cancel ao
+  rodar), EXPLAIN, SQL mode no MongoDB; à direita Analyze locally (o antigo
+  "To DuckDB") e ⋮ (Run script, Format, Command library, History).
+- **Editor**: minimapa nosso (`chrome::minimap`, mudança 6) e marcas dos
+  diagnósticos na barra de rolagem (`OverviewRulerDecoration` do gpui-kit).
+- **Resultados**: Data / Messages / Plan (mudança 3; "Open in a tab" mantém
+  o comportamento antigo), "Completed · tempo · N rows" como única contagem
+  (mudança 5), seletor de instrução quando há várias, Add row, editar,
+  excluir e exportar; linha "Editable/Read-only" com `ⓘ Shortcuts` em
+  tooltip (mudança 4); cabeçalho com tipo (`123`, `abc`, `date`…) e lápis
+  nas colunas editáveis.
+- **Barra de status**: engine, `MCP ready · listening` (abre o painel),
+  comentário da coluna, memória do DuckDB, `Ln, Col`. O selo de ambiente saiu
+  daqui para a pílula.
+- **Ícone**: disco de acreção em `apps/omni-sql/assets/omni-sql.svg`, na barra
+  de cima. Ícones Lucide além dos 101 padrão do gpui-kit são embutidos um a
+  um (`icon_assets!` em `chrome.rs`).
+
+Diferenças da base, por não existirem no app nativo (não foram criadas):
+`Row limit` (o nativo lê em fluxo com limite de memória), salvar aba (as abas
+se salvam sozinhas), filtro, `Columns`, "Pending changes" e paginação da
+grade (a edição é pelo diálogo de linha), aviso de atualização (sem
+atualizador, item 23). A régua de erros fica na barra de rolagem do editor,
+entre o texto e o minimapa. O `.ico` do executável não foi feito. Banco novo
+abre no tema claro (o escolhido fica salvo).

@@ -6,6 +6,7 @@ use std::rc::Rc;
 use gpui_kit::component::table::{Column, TableDelegate, TableState};
 use gpui_kit::component::{h_flex, ActiveTheme as _, Icon, IconName, Sizable as _};
 use gpui_kit::*;
+use gpui_kit::prelude::FluentBuilder as _;
 use omni_core::{ColumnRef, ResultColumn, ResultSet};
 
 /// Opens the row a foreign-key cell points to: (row, column).
@@ -18,11 +19,31 @@ pub struct ResultTable {
     /// Per column, the key it references (single-column foreign keys).
     foreign_keys: Vec<Option<ColumnRef>>,
     on_related: Option<OnRelated>,
+    /// Per column, whether the row editor can change it (pencil in the header).
+    editable: Vec<bool>,
+}
+
+/// Short type label of a header, as in the old grid: `123`, `abc`, …
+fn type_badge(c: &ResultColumn) -> &'static str {
+    let t = c.data_type.to_ascii_lowercase();
+    if c.numeric {
+        "123"
+    } else if t.contains("bool") || t == "bit" {
+        "bool"
+    } else if t.contains("date") || t.contains("time") {
+        "date"
+    } else if t.contains("json") || t.contains("struct") || t.contains("map") || t.contains("list") || t.contains("document") {
+        "{ }"
+    } else if t.contains("binary") || t.contains("blob") || t.contains("bytea") || t.contains("raw") {
+        "bin"
+    } else {
+        "abc"
+    }
 }
 
 impl ResultTable {
     pub fn new(rs: ResultSet) -> Self {
-        let mut t = Self { rs, columns: vec![], widths: vec![], foreign_keys: vec![], on_related: None };
+        let mut t = Self { rs, columns: vec![], widths: vec![], foreign_keys: vec![], on_related: None, editable: vec![] };
         t.sync_columns();
         t
     }
@@ -36,7 +57,7 @@ impl ResultTable {
                 .map(|c| {
                     let header = self.columns[c].name.chars().count().max(self.columns[c].data_type.chars().count());
                     let longest = (0..sample).filter_map(|r| self.rs.cell_text(r, c)).map(|s| s.chars().count()).max().unwrap_or(4);
-                    ((header.max(longest) as f32) * 7.5 + 28.).clamp(64., 420.)
+                    ((header.max(longest) as f32) * 7.5 + 56.).clamp(80., 440.)
                 })
                 .collect();
             return true;
@@ -49,6 +70,10 @@ impl ResultTable {
     pub fn set_foreign_keys(&mut self, keys: Vec<Option<ColumnRef>>, on_related: OnRelated) {
         self.foreign_keys = keys;
         self.on_related = Some(on_related);
+    }
+
+    pub fn set_editable(&mut self, editable: Vec<bool>) {
+        self.editable = editable;
     }
 
     pub fn foreign_key(&self, col: usize) -> Option<&ColumnRef> {
@@ -77,6 +102,29 @@ impl TableDelegate for ResultTable {
     fn column(&self, col: usize, _: &App) -> Column {
         let c = &self.columns[col];
         Column::new(format!("c{col}"), c.name.clone()).width(px(self.widths.get(col).copied().unwrap_or(120.)))
+    }
+
+    fn render_th(&mut self, col: usize, _: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
+        let c = &self.columns[col];
+        let badge = type_badge(c);
+        let tip: SharedString = c.data_type.clone().into();
+        h_flex()
+            .w_full()
+            .gap_1p5()
+            .child(
+                div()
+                    .id(("type", col))
+                    .flex_shrink_0()
+                    .text_xs()
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(crate::chrome::amber())
+                    .child(badge)
+                    .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)),
+            )
+            .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).text_color(cx.theme().foreground).child(c.name.clone()))
+            .when(self.editable.get(col).copied().unwrap_or(false), |el| {
+                el.child(Icon::new(gpui_kit::assets::IconName::Pencil).xsmall().text_color(cx.theme().muted_foreground))
+            })
     }
 
     fn cell_label(&self, row: usize, col: usize, _: &App) -> Option<SharedString> {

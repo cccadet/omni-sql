@@ -6,12 +6,12 @@ use std::sync::Arc;
 
 use futures::StreamExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState};
+use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState, OverviewRulerDecoration, OverviewRulerDecorationCollection, OverviewRulerLane, RopeExt as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::resizable::{resizable_panel, v_resizable};
-use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::table::{DataTable, TableEvent, TableState};
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, IconName, Sizable as _, WindowExt as _};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _};
 use gpui_kit::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::component::Disableable as _;
@@ -50,12 +50,26 @@ enum Destination {
     JoinLink,
 }
 
+/// What the results area shows.
+#[derive(Clone, Copy, PartialEq)]
+enum ResultView {
+    Data,
+    Messages,
+    Plan,
+}
+
 pub struct QueryTab {
     pub id: String,
     pub title: String,
     engine: Engine,
     conn: ConnSlot,
     pub editor: Entity<EditorState>,
+    /// Diagnostic marks on the editor's scrollbar.
+    ruler: OverviewRulerDecorationCollection,
+    view: ResultView,
+    /// The last EXPLAIN, shown in the Plan view.
+    plan: Option<Result<String, String>>,
+    plan_loading: bool,
     run: Option<Run>,
     selected_result: usize,
     /// The failed statement was already brought to front for this run.
@@ -107,10 +121,11 @@ impl QueryTab {
                 dialect: Rc::new(move |_| slot.lock().clone().and_then(|id| engine.connection(&id)).map_or(Dialect::Postgres, |c| c.dialect)),
             })
         };
-        editor.update(cx, |state, cx| {
+        let ruler = editor.update(cx, |state, cx| {
             state.lsp_mut().completion_provider = Some(provider);
             state.lsp_mut().code_action_providers.push(convert);
             cx.notify();
+            state.create_overview_ruler_decorations_collection(vec![], cx)
         });
         let sub = cx.subscribe(&editor, |this: &mut Self, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
@@ -125,6 +140,10 @@ impl QueryTab {
             engine,
             conn: slot,
             editor,
+            ruler,
+            view: ResultView::Data,
+            plan: None,
+            plan_loading: false,
             run: None,
             selected_result: 0,
             shown_failure: false,
@@ -139,7 +158,11 @@ impl QueryTab {
             focus: cx.focus_handle(),
             _subs: vec![sub],
         };
-        let observe = cx.observe(&this.editor, |this: &mut Self, _, cx| this.update_column_comment(cx));
+        // Also repaints the minimap and the cursor position on scroll and edits.
+        let observe = cx.observe(&this.editor, |this: &mut Self, _, cx| {
+            this.update_column_comment(cx);
+            cx.notify();
+        });
         this._subs.push(observe);
         this.check_sql(None, cx);
         this
@@ -153,6 +176,15 @@ impl QueryTab {
         placed.extend(extra);
         *self.diags.borrow_mut() = placed.clone();
         self.editor.update(cx, |e, cx| crate::sql_diagnostics::show(e, &placed, cx));
+        let (danger, warning) = (cx.theme().danger, cx.theme().warning);
+        let marks = placed
+            .iter()
+            .map(|p| {
+                let color = if p.diagnostic.severity == omni_sql::Severity::Error { danger } else { warning };
+                OverviewRulerDecoration::new(p.range.clone()).with_lane(OverviewRulerLane::Full).with_color(color)
+            })
+            .collect();
+        self.ruler.set(marks, cx);
     }
 
     /// After `rs` failed: offer a conversion when the database rejected its syntax.
@@ -320,13 +352,21 @@ impl QueryTab {
         if sql.trim().is_empty() {
             return;
         }
+        // The plan shows in the results' Plan view, not in a new tab.
+        self.view = ResultView::Plan;
+        self.plan_loading = true;
+        cx.notify();
         let rx = self.engine.explain(&conn, &self.id, &sql);
         cx.spawn_in(window, async move |this, cx| {
             let result = rx.await;
-            this.update_in(cx, |_, window, cx| match result {
-                Ok(Ok(plan)) => cx.emit(QueryTabEvent::Open { title: "Plan".into(), text: plan.text }),
-                Ok(Err(e)) => window.push_notification(format!("Explain failed: {e:#}"), cx),
-                Err(_) => {}
+            this.update(cx, |this, cx| {
+                this.plan_loading = false;
+                match result {
+                    Ok(Ok(plan)) => this.plan = Some(Ok(plan.text)),
+                    Ok(Err(e)) => this.plan = Some(Err(format!("Explain failed: {e:#}"))),
+                    Err(_) => {}
+                }
+                cx.notify();
             })
             .ok();
         })
@@ -478,6 +518,7 @@ impl QueryTab {
             self.engine.run(&conn, &self.id, &sql, notify)
         };
         self.run = Some(run);
+        self.view = ResultView::Data;
         self.selected_result = 0;
         self.shown_failure = false;
         self.table = None;
@@ -587,6 +628,13 @@ impl QueryTab {
                     cx.notify();
                 });
             }
+        }
+        if let (Ok(target), Some((_, table))) = (&editable, &self.table) {
+            let columns: Vec<bool> = target.columns.iter().map(Option::is_some).collect();
+            table.update(cx, |t, cx| {
+                t.delegate_mut().set_editable(columns);
+                cx.notify();
+            });
         }
         self.editable = Some(editable);
         cx.notify();
@@ -789,65 +837,79 @@ impl QueryTab {
         });
     }
 
+    fn open_history(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(QueryTabEvent::OpenHistory);
+    }
+
+    fn run_script(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_all(&RunAll, window, cx);
+    }
+
+    fn format_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.format(&FormatSql, window, cx);
+    }
+
+    /// Line and column of the cursor, from 1, for the status bar.
+    pub fn line_col(&self, cx: &App) -> (u32, u32) {
+        let e = self.editor.read(cx);
+        let p = e.text().offset_to_position(e.cursor().min(e.text().len()));
+        (p.line + 1, p.character + 1)
+    }
+
+    /// Run (or Cancel while running), EXPLAIN; on the right Analyze locally
+    /// and the tab's menu, as in the old app.
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let engine = self.engine.clone();
-        let conn = self.connection();
-        let conn_label = conn
-            .as_ref()
-            .and_then(|id| engine.connection(id))
-            .map(|c| format!("{}  ·  {}", c.label, c.dialect.label()))
-            .unwrap_or_else(|| "No connection".into());
-        let this = cx.entity().downgrade();
         let running = self.running();
+        let has_conn = self.connection().is_some();
+        let run: AnyElement = if running {
+            Button::new("cancel")
+                .danger()
+                .small()
+                .icon(IconName::Square)
+                .label("Cancel")
+                .tooltip("Cancel (Ctrl+Shift+C)")
+                .on_click(cx.listener(|this, _, window, cx| this.cancel(&Cancel, window, cx)))
+                .into_any_element()
+        } else {
+            div()
+                .id("run")
+                .flex()
+                .items_center()
+                .gap_2()
+                .h(px(28.))
+                .px_3()
+                .rounded_md()
+                .bg(crate::chrome::amber())
+                .text_color(black())
+                .text_sm()
+                .font_weight(FontWeight::SEMIBOLD)
+                .when(has_conn, |d| d.cursor_pointer().hover(|s| s.bg(rgb(0xffc94d))))
+                .when(!has_conn, |d| d.opacity(0.5))
+                .child(Icon::new(IconName::Play).xsmall())
+                .child("Run")
+                .child(div().text_xs().font_weight(FontWeight::NORMAL).opacity(0.7).child("Ctrl+↵"))
+                .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Run statement or selection (Ctrl+Enter)").build(window, cx))
+                .on_click(cx.listener(|this, _, window, cx| this.run_statement(&RunStatement, window, cx)))
+                .into_any_element()
+        };
+        let local = matches!(self.dialect(), Dialect::DuckDb | Dialect::S3);
+        let ready = self.table.as_ref().is_some_and(|(rs, _)| rs.has_columns() && rs.state().is_finished());
         h_flex()
-            .gap_1()
+            .gap_2()
             .px_2()
             .py_1()
             .border_b_1()
             .border_color(cx.theme().border)
-            .child(
-                Button::new("run")
-                    .primary()
-                    .small()
-                    .icon(IconName::Play)
-                    .label("Run")
-                    .tooltip("Run statement or selection (Ctrl+Enter)")
-                    .disabled(running)
-                    .on_click(cx.listener(|this, _, window, cx| this.run_statement(&RunStatement, window, cx))),
-            )
-            .child(
-                Button::new("run-all")
-                    .ghost()
-                    .small()
-                    .label("Run script")
-                    .tooltip("Run every statement (F5)")
-                    .disabled(running)
-                    .on_click(cx.listener(|this, _, window, cx| this.run_all(&RunAll, window, cx))),
-            )
-            .child(
-                Button::new("cancel")
-                    .ghost()
-                    .small()
-                    .icon(IconName::Square)
-                    .label("Cancel")
-                    .tooltip("Cancel (Ctrl+Shift+C)")
-                    .disabled(!running)
-                    .on_click(cx.listener(|this, _, window, cx| this.cancel(&Cancel, window, cx))),
-            )
+            .child(run)
             .child(
                 Button::new("explain")
                     .ghost()
                     .small()
-                    .label("Explain")
+                    .icon(Icon::new(Lucide::Wrench))
+                    .label("EXPLAIN")
+                    .tooltip("Show the plan of the statement (Ctrl+E)")
+                    .disabled(!has_conn || running)
                     .on_click(cx.listener(|this, _, window, cx| this.explain(&Explain, window, cx))),
-            )
-            .child(
-                Button::new("format")
-                    .ghost()
-                    .small()
-                    .label("Format")
-                    .tooltip("Format SQL (Ctrl+Alt+L)")
-                    .on_click(cx.listener(|this, _, window, cx| this.format(&FormatSql, window, cx))),
             )
             .when(self.dialect() == Dialect::MongoDb, |el| {
                 el.child(
@@ -863,13 +925,42 @@ impl QueryTab {
                         })),
                 )
             })
+            .child(div().flex_1())
+            .when(!local, |el| {
+                let view = cx.entity().downgrade();
+                // Mongo SQL mode's statement runs in DuckDB, not on the connection.
+                let rerunnable = !(self.mongo_sql && self.dialect() == Dialect::MongoDb);
+                let linked = crate::settings::Settings::get(cx).linked_tables;
+                el.child(
+                    Button::new("analyze")
+                        .outline()
+                        .small()
+                        .icon(crate::chrome::dialect_icon(Dialect::DuckDb))
+                        .label("Analyze locally")
+                        .tooltip(if ready { "Send this result to local analysis (DuckDB)" } else { "Run a query first" })
+                        .disabled(!ready || running)
+                        .dropdown_menu(move |menu, _, _| {
+                            let item = |label: &'static str, to: Destination| {
+                                let view = view.clone();
+                                PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                                    view.update(cx, |this, cx| this.send_to_analysis(to, window, cx)).ok();
+                                })
+                            };
+                            menu.item(item("Copy into DuckDB…", Destination::Local)).when(rerunnable, |menu| {
+                                menu.separator()
+                                    .item(item("Copy for S3 joins…", Destination::JoinCopy))
+                                    .when(linked, |menu| menu.item(item("Link for S3 joins…", Destination::JoinLink)))
+                            })
+                        }),
+                )
+            })
             .child({
                 let view = cx.entity().downgrade();
                 Button::new("more")
                     .ghost()
                     .small()
-                    .label("More")
-                    .icon(IconName::ChevronDown)
+                    .icon(Icon::new(Lucide::EllipsisVertical))
+                    .tooltip("More actions")
                     .dropdown_menu(move |menu, _, _| {
                         let item = |label: &'static str, f: fn(&mut QueryTab, &mut Window, &mut Context<QueryTab>)| {
                             let view = view.clone();
@@ -877,201 +968,310 @@ impl QueryTab {
                                 view.update(cx, |this, cx| f(this, window, cx)).ok();
                             })
                         };
-                        menu.item(item("Command library…", Self::open_commands))
+                        menu.item(item("Run script (F5)", Self::run_script))
+                            .item(item("Format SQL (Ctrl+Alt+L)", Self::format_menu))
+                            .separator()
+                            .item(item("Command library…", Self::open_commands))
+                            .item(item("History…", Self::open_history))
                     })
             })
-            .child(div().flex_1())
-            .child(
-                Button::new("history")
-                    .ghost()
-                    .small()
-                    .icon(IconName::Inbox)
-                    .label("History")
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(QueryTabEvent::OpenHistory))),
-            )
-            .child(
-                Button::new("connection")
-                    .outline()
-                    .small()
-                    .icon(IconName::HardDrive)
-                    .label(conn_label)
-                    .dropdown_menu(move |mut menu, _, _| {
-                        for c in engine.connections() {
-                            let this = this.clone();
-                            let id = c.id.clone();
-                            menu = menu.item(
-                                PopupMenuItem::new(format!("{}  ·  {}", c.label, c.dialect.label()))
-                                    .checked(conn.as_deref() == Some(c.id.as_str()))
-                                    .on_click(move |_, _, cx| {
-                                        this.update(cx, |tab, cx| tab.set_connection(Some(id.clone()), cx)).ok();
-                                    }),
-                            );
-                        }
-                        menu
-                    }),
-            )
     }
 
+    fn result_label(i: usize, r: &ResultSet) -> String {
+        match r.state() {
+            ResultState::Failed(_) => format!("Statement {} · failed", i + 1),
+            ResultState::Running => format!("Statement {} · running", i + 1),
+            ResultState::Cancelled => format!("Statement {} · cancelled", i + 1),
+            _ if r.has_columns() => format!("Statement {} · {} rows", i + 1, r.row_count()),
+            _ => format!("Statement {} · {} affected", i + 1, r.rows_affected().unwrap_or(0)),
+        }
+    }
+
+    /// Data / Messages / Plan, the run's state with its row count (the only
+    /// place it is shown), and the row actions.
     fn render_results(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let results = self.results();
-        if results.is_empty() {
+        if !results.is_empty() && self.table.is_none() {
+            self.refresh_results(window, cx);
+        }
+        let selected = self.selected_result.min(results.len().saturating_sub(1));
+        let rs = results.get(selected).cloned();
+        let theme = cx.theme().clone();
+        let amber = crate::chrome::amber();
+        let view_tab = |id: &'static str, view: ResultView, label: &'static str, icon: Lucide, cx: &mut Context<Self>| {
+            let active = self.view == view;
+            div()
+                .id(id)
+                .h_full()
+                .px_2()
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .text_sm()
+                .border_b_2()
+                .border_color(if active { amber } else { transparent_black() })
+                .text_color(if active { theme.foreground } else { theme.muted_foreground })
+                .when(active, |d| d.font_weight(FontWeight::SEMIBOLD))
+                .cursor_pointer()
+                .child(Icon::new(icon).small())
+                .child(label)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.view = view;
+                    cx.notify();
+                }))
+        };
+        let (status_icon, status_color, status) = match rs.as_ref().map(|r| r.state()) {
+            None => (None, theme.muted_foreground, String::new()),
+            Some(ResultState::Running) => (Some(Lucide::LoaderCircle), theme.muted_foreground, format!("Running… {} rows", rs.as_ref().map_or(0, |r| r.row_count()))),
+            Some(ResultState::Failed(_)) => (Some(Lucide::CircleX), theme.danger, "Failed".into()),
+            Some(ResultState::Cancelled) => (Some(Lucide::CircleX), theme.muted_foreground, format!("Cancelled after {} rows", rs.as_ref().map_or(0, |r| r.row_count()))),
+            Some(state) => {
+                let r = rs.as_ref().expect("result");
+                let ms = r.elapsed().as_millis();
+                let count = if r.has_columns() { format!("{} rows", r.row_count()) } else { format!("{} rows affected", r.rows_affected().unwrap_or(0)) };
+                let note = if state == ResultState::Truncated { " (memory limit reached; more rows on the server)" } else { "" };
+                (Some(Lucide::CircleCheck), theme.success, format!("Completed · {ms} ms · {count}{note}"))
+            }
+        };
+        let statements = (results.len() > 1).then(|| {
+            let view = cx.entity().downgrade();
+            let labels: Vec<String> = results.iter().enumerate().map(|(i, r)| Self::result_label(i, r)).collect();
+            Button::new("statement")
+                .ghost()
+                .xsmall()
+                .label(format!("Statement {} of {}", selected + 1, results.len()))
+                .icon(IconName::ChevronDown)
+                .dropdown_menu(move |mut menu, _, _| {
+                    for (i, label) in labels.iter().enumerate() {
+                        let view = view.clone();
+                        menu = menu.item(PopupMenuItem::new(label.clone()).checked(i == selected).on_click(move |_, window, cx| {
+                            view.update(cx, |this, cx| this.select_result(i, window, cx)).ok();
+                        }));
+                    }
+                    menu
+                })
+        });
+        let has_rows = rs.as_ref().is_some_and(|r| r.has_columns());
+        let actions = h_flex()
+            .gap_1()
+            .when_some(match &self.editable {
+                Some(Ok(t)) if self.view == ResultView::Data => Some(format!("{}.{}", t.schema, t.table)),
+                _ => None,
+            }, |el, table| {
+                el.child(
+                    Button::new("insert-row")
+                        .outline()
+                        .small()
+                        .icon(IconName::Plus)
+                        .label("Add row")
+                        .tooltip(format!("Insert a row into {table}"))
+                        .on_click(cx.listener(|this, _, window, cx| this.insert_row(window, cx))),
+                )
+                .child(
+                    Button::new("edit-row")
+                        .ghost()
+                        .small()
+                        .icon(Icon::new(Lucide::Pencil))
+                        .tooltip("Edit the selected row (or double-click a cell)")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            if let Some(row) = this.selected_row(window, cx) {
+                                this.edit_row(row, None, window, cx);
+                            }
+                        })),
+                )
+                .child(
+                    Button::new("delete-row")
+                        .ghost()
+                        .small()
+                        .icon(Icon::new(Lucide::Trash))
+                        .tooltip("Delete the selected row")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            if let Some(row) = this.selected_row(window, cx) {
+                                this.delete_row(row, window, cx);
+                            }
+                        })),
+                )
+            })
+            .child(
+                Button::new("export")
+                    .ghost()
+                    .small()
+                    .icon(Icon::new(Lucide::Download))
+                    .tooltip("Export CSV")
+                    .disabled(!has_rows)
+                    .on_click(cx.listener(|this, _, window, cx| this.export_csv(window, cx))),
+            );
+        let header = h_flex()
+            .h(px(38.))
+            .flex_shrink_0()
+            .px_3()
+            .gap_3()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(view_tab("view-data", ResultView::Data, "Data", Lucide::Table, cx))
+            .child(view_tab("view-messages", ResultView::Messages, "Messages", Lucide::MessageSquare, cx))
+            .child(view_tab("view-plan", ResultView::Plan, "Plan", Lucide::Network, cx))
+            .children(statements)
+            .child(
+                h_flex()
+                    .gap_1p5()
+                    .min_w_0()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .children(status_icon.map(|i| Icon::new(i).small().text_color(status_color)))
+                    .child(div().truncate().child(status)),
+            )
+            .child(div().flex_1())
+            .child(actions);
+        let body: AnyElement = match self.view {
+            ResultView::Data => self.render_data(rs.as_ref(), cx),
+            ResultView::Messages => self.render_messages(&results, cx),
+            ResultView::Plan => self.render_plan(cx),
+        };
+        v_flex().size_full().child(header).child(div().flex_1().min_h_0().child(body)).into_any_element()
+    }
+
+    fn render_data(&self, rs: Option<&ResultSet>, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let Some(rs) = rs else {
             return div()
                 .size_full()
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_color(cx.theme().muted_foreground)
+                .text_color(theme.muted_foreground)
                 .child("Run a query with Ctrl+Enter")
                 .into_any_element();
-        }
-        if self.table.is_none() {
-            self.refresh_results(window, cx);
-        }
-        let selected = self.selected_result.min(results.len() - 1);
-        let rs = results[selected].clone();
-        let tabs = TabBar::new("results")
-            .small()
-            .selected_index(selected)
-            .on_click(cx.listener(|this, ix: &usize, window, cx| this.select_result(*ix, window, cx)))
-            .children(results.iter().enumerate().map(|(i, r)| {
-                let label = match r.state() {
-                    ResultState::Failed(_) => format!("{} ✕", i + 1),
-                    ResultState::Running => format!("{} …", i + 1),
-                    ResultState::Cancelled => format!("{} · cancelled", i + 1),
-                    _ if r.has_columns() => format!("{} · {} rows", i + 1, r.row_count()),
-                    _ => format!("{} · {} affected", i + 1, r.rows_affected().unwrap_or(0)),
+        };
+        match (rs.state(), &self.table) {
+            (ResultState::Failed(msg), _) => div().p_3().text_color(theme.danger).child(msg).into_any_element(),
+            (_, Some((_, table))) if rs.has_columns() => {
+                let shortcuts = "Arrow keys, Home/End and Page Up/Down move between cells. Double-click a cell to edit its row. Escape clears the selection.";
+                let editable: Option<AnyElement> = match &self.editable {
+                    Some(Ok(t)) => Some(div().child(format!("Editable: {}.{}", t.schema, t.table)).into_any_element()),
+                    Some(Err(reason)) => Some(
+                        div()
+                            .id("read-only")
+                            .max_w(px(520.))
+                            .truncate()
+                            .child(format!("Read-only: {reason}"))
+                            .tooltip({
+                                let reason = reason.clone();
+                                move |window, cx| gpui_kit::component::tooltip::Tooltip::new(reason.clone()).build(window, cx)
+                            })
+                            .into_any_element(),
+                    ),
+                    None => None,
                 };
-                Tab::new().label(label)
-            }));
-        let status = match rs.state() {
-            ResultState::Running => format!("Running… {} rows", rs.row_count()),
-            ResultState::Done if rs.has_columns() => format!("{} rows · {} ms", rs.row_count(), rs.elapsed().as_millis()),
-            ResultState::Done => format!("{} rows affected · {} ms", rs.rows_affected().unwrap_or(0), rs.elapsed().as_millis()),
-            ResultState::Truncated => format!("{} rows (memory limit reached; more rows on the server) · {} ms", rs.row_count(), rs.elapsed().as_millis()),
-            ResultState::Cancelled => format!("Cancelled after {} rows", rs.row_count()),
-            ResultState::Failed(_) => "Failed".into(),
-        };
-        let body: AnyElement = match (rs.state(), &self.table) {
-            (ResultState::Failed(msg), _) => div()
-                .p_3()
-                .text_color(cx.theme().danger)
-                .child(msg)
-                .into_any_element(),
-            (_, Some((_, table))) if rs.has_columns() => DataTable::new(table).stripe(true).with_size(if crate::settings::Settings::get(cx).compact { gpui_kit::component::Size::XSmall } else { gpui_kit::component::Size::Small }).into_any_element(),
-            _ => div()
-                .p_3()
-                .text_color(cx.theme().muted_foreground)
-                .child(rs.messages().join("\n"))
-                .into_any_element(),
-        };
-        v_flex()
+                v_flex()
+                    .size_full()
+                    .child(
+                        h_flex()
+                            .h(px(26.))
+                            .flex_shrink_0()
+                            .px_3()
+                            .gap_2()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .border_b_1()
+                            .border_color(theme.border)
+                            .child(div().flex_1().min_w_0().children(editable))
+                            .child(
+                                h_flex()
+                                    .id("shortcuts")
+                                    .gap_1()
+                                    .cursor_default()
+                                    .child(Icon::new(Lucide::Info).xsmall())
+                                    .child("Shortcuts")
+                                    .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(shortcuts).build(window, cx)),
+                            ),
+                    )
+                    .child(
+                        div().flex_1().min_h_0().child(
+                            DataTable::new(table)
+                                .stripe(true)
+                                .with_size(if crate::settings::Settings::get(cx).compact { gpui_kit::component::Size::XSmall } else { gpui_kit::component::Size::Small }),
+                        ),
+                    )
+                    .into_any_element()
+            }
+            _ => div().p_3().text_color(theme.muted_foreground).child(rs.messages().join("\n")).into_any_element(),
+        }
+    }
+
+    /// Every statement of the run with its outcome and the database's messages.
+    fn render_messages(&self, results: &[ResultSet], cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        if results.is_empty() {
+            return div().p_3().text_color(theme.muted_foreground).child("No messages yet.").into_any_element();
+        }
+        div()
+            .id("messages")
             .size_full()
-            .child(
-                h_flex()
-                    .px_2()
-                    .gap_2()
-                    .border_b_1()
-                    .border_color(cx.theme().border)
-                    .child(tabs)
-                    .child(div().flex_1())
-                    .child(div().text_xs().text_color(cx.theme().muted_foreground).child(status))
-                    .children(match &self.editable {
-                        Some(Ok(t)) => Some(
-                            h_flex()
-                                .gap_1()
-                                .child(
-                                    Button::new("edit-row")
-                                        .ghost()
-                                        .xsmall()
-                                        .label("Edit row")
-                                        .tooltip(format!("Edit the selected row of {}.{} (or double-click a cell)", t.schema, t.table))
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            if let Some(row) = this.selected_row(window, cx) {
-                                                this.edit_row(row, None, window, cx);
-                                            }
-                                        })),
-                                )
-                                .child(
-                                    Button::new("insert-row")
-                                        .ghost()
-                                        .xsmall()
-                                        .label("Insert row")
-                                        .on_click(cx.listener(|this, _, window, cx| this.insert_row(window, cx))),
-                                )
-                                .child(
-                                    Button::new("delete-row")
-                                        .ghost()
-                                        .xsmall()
-                                        .label("Delete row")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            if let Some(row) = this.selected_row(window, cx) {
-                                                this.delete_row(row, window, cx);
-                                            }
-                                        })),
-                                )
-                                .into_any_element(),
-                        ),
-                        Some(Err(reason)) => Some(
-                            div()
-                                .id("read-only")
-                                .max_w(px(420.))
-                                .truncate()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(format!("read-only: {reason}"))
-                                .tooltip({
-                                    let reason = reason.clone();
-                                    move |window, cx| gpui_kit::component::tooltip::Tooltip::new(reason.clone()).build(window, cx)
-                                })
-                                .into_any_element(),
-                        ),
-                        None => None,
-                    })
-                    .when(!matches!(self.dialect(), Dialect::DuckDb | Dialect::S3), |el| {
-                        let view = cx.entity().downgrade();
-                        // Mongo SQL mode's statement runs in DuckDB, not on the connection.
-                        let rerunnable = !(self.mongo_sql && self.dialect() == Dialect::MongoDb);
-                        let linked = crate::settings::Settings::get(cx).linked_tables;
-                        el.child(
-                            Button::new("to-duckdb")
+            .overflow_y_scroll()
+            .p_3()
+            .child(v_flex().gap_3().children(results.iter().enumerate().map(|(i, r)| {
+                let sql: String = r.sql.trim().lines().next().unwrap_or("").chars().take(160).collect();
+                let failed = match r.state() {
+                    ResultState::Failed(msg) => Some(msg.to_string()),
+                    _ => None,
+                };
+                v_flex()
+                    .gap_1()
+                    .text_sm()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(format!("{} · {} ms", Self::result_label(i, r), r.elapsed().as_millis())))
+                    .child(div().text_xs().font_family(theme.mono_font_family.clone()).text_color(theme.muted_foreground).child(sql))
+                    .children(failed.map(|m| div().text_color(theme.danger).child(m)))
+                    .children(r.messages().into_iter().map(|m| div().child(m)))
+            })))
+            .into_any_element()
+    }
+
+    fn render_plan(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let muted = |text: &'static str| div().p_3().text_color(theme.muted_foreground).child(text).into_any_element();
+        if self.plan_loading {
+            return muted("Running EXPLAIN…");
+        }
+        match &self.plan {
+            None => muted("EXPLAIN (Ctrl+E) shows here the plan of the statement under the cursor."),
+            Some(Err(e)) => div().p_3().text_color(theme.danger).child(e.clone()).into_any_element(),
+            Some(Ok(text)) => {
+                let lines: Vec<String> = text.lines().map(str::to_string).collect();
+                let open = text.clone();
+                v_flex()
+                    .size_full()
+                    .child(
+                        h_flex().px_3().pt_2().justify_end().child(
+                            Button::new("plan-open")
                                 .ghost()
                                 .xsmall()
-                                .label("To DuckDB")
-                                .icon(IconName::ChevronDown)
-                                .disabled(!rs.has_columns() || !rs.state().is_finished())
-                                .dropdown_menu(move |menu, _, _| {
-                                    let item = |label: &'static str, to: Destination| {
-                                        let view = view.clone();
-                                        PopupMenuItem::new(label).on_click(move |_, window, cx| {
-                                            view.update(cx, |this, cx| this.send_to_analysis(to, window, cx)).ok();
-                                        })
-                                    };
-                                    menu.item(item("Copy into DuckDB…", Destination::Local))
-                                        .when(rerunnable, |menu| {
-                                            menu.separator()
-                                                .item(item("Copy for S3 joins…", Destination::JoinCopy))
-                                                .when(linked, |menu| menu.item(item("Link for S3 joins…", Destination::JoinLink)))
-                                        })
-                                }),
-                        )
-                    })
+                                .label("Open in a tab")
+                                .on_click(cx.listener(move |_, _, _, cx| cx.emit(QueryTabEvent::Open { title: "Plan".into(), text: open.clone() }))),
+                        ),
+                    )
                     .child(
-                        Button::new("export")
-                            .ghost()
-                            .xsmall()
-                            .label("Export CSV")
-                            .disabled(!rs.has_columns())
-                            .on_click(cx.listener(|this, _, window, cx| this.export_csv(window, cx))),
-                    ),
-            )
-            .child(div().flex_1().min_h_0().child(body))
-            .into_any_element()
+                        div()
+                            .id("plan")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_scroll()
+                            .px_3()
+                            .pb_3()
+                            .font_family(theme.mono_font_family.clone())
+                            .text_sm()
+                            .children(lines.into_iter().map(|l| div().whitespace_nowrap().child(if l.is_empty() { " ".to_string() } else { l }))),
+                    )
+                    .into_any_element()
+            }
+        }
     }
 }
 
 impl Render for QueryTab {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let results = self.render_results(window, cx);
+        let minimap = crate::chrome::minimap(&self.editor, cx);
         v_flex()
             .key_context("QueryTab")
             .track_focus(&self.focus)
@@ -1084,7 +1284,14 @@ impl Render for QueryTab {
             .child(self.render_toolbar(cx))
             .child(
                 v_resizable("query-split")
-                    .child(resizable_panel().size(px(360.)).child(Editor::new(&self.editor).h_full()))
+                    .child(
+                        resizable_panel().size(px(360.)).child(
+                            h_flex()
+                                .size_full()
+                                .child(div().flex_1().min_w_0().h_full().child(Editor::new(&self.editor).bordered(false).h_full()))
+                                .child(minimap),
+                        ),
+                    )
                     .child(resizable_panel().child(results)),
             )
     }

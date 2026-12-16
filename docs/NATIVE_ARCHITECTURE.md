@@ -278,8 +278,9 @@ A linha "layout em dock" acima ainda não está feita: o app usa divisões fixas
    **Decidido (2026-12-16):** a base é a tela do app antigo, com seis
    mudanças (selo de ambiente, subtítulo das abas, aba Plan, atalhos da grade
    em tooltip, contagem de linhas uma vez só, minimapa) e ícone de buraco
-   negro em disco de acreção; detalhes em LAYOUT_0.md, "Decisões". Nada
-   implementado ainda.
+   negro em disco de acreção; detalhes em LAYOUT_0.md, "Decisões".
+   **Implementado (2026-12-16):** LAYOUT_0.md, "Implementação" (o que
+   ficou de fora da base por não existir no nativo está listado lá).
 1. Dock do `gpui-kit` com painéis explorer, editor e resultados, que podem
    ser movidos e redimensionados.
 2. Layout do dock e posição/tamanho da janela salvos no `omni-sql.db` (hoje a
