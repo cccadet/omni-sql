@@ -66,6 +66,31 @@ fn kind_of(decl: Option<&str>) -> Kind {
     }
 }
 
+/// Rows read before choosing the type of undeclared columns.
+const INFER_ROWS: usize = 1000;
+
+/// Integer if every sampled value is an integer, real if they are numbers,
+/// blob if they are all blobs; anything mixed or textual stays text.
+fn infer_kind<'a>(vals: impl Iterator<Item = &'a Val>) -> Kind {
+    let mut kind: Option<Kind> = None;
+    for v in vals {
+        let k = match v {
+            Val::Null => continue,
+            Val::Int(_) => Kind::Int,
+            Val::Float(_) => Kind::Float,
+            Val::Bytes(_) => Kind::Bytes,
+            _ => return Kind::Text,
+        };
+        kind = Some(match (kind, k) {
+            (None, k) => k,
+            (Some(a), b) if a == b => a,
+            (Some(Kind::Int | Kind::Float), Kind::Int | Kind::Float) => Kind::Float,
+            _ => return Kind::Text,
+        });
+    }
+    kind.unwrap_or(Kind::Text)
+}
+
 fn val(v: ValueRef<'_>) -> Val {
     match v {
         ValueRef::Null => Val::Null,
@@ -104,7 +129,7 @@ impl Connection for SqliteConnection {
                     out.set_rows_affected(n as u64);
                     return Ok(());
                 }
-                let specs: Vec<ColSpec> = st
+                let mut specs: Vec<ColSpec> = st
                     .columns()
                     .map(|col| ColSpec {
                         name: col.name().to_string(),
@@ -113,8 +138,35 @@ impl Connection for SqliteConnection {
                     })
                     .collect();
                 let n = specs.len();
-                let mut w = BatchWriter::new(&out, &specs);
+                // Columns without a declared type (`count(*)`, expressions) take
+                // the type of the values in the first rows, as the old app did.
+                let undeclared: Vec<usize> = (0..n).filter(|&i| specs[i].db_type.is_empty()).collect();
                 let mut rows = st.query([])?;
+                let mut head: Vec<Vec<Val>> = Vec::new();
+                let mut done = false;
+                if !undeclared.is_empty() {
+                    while head.len() < INFER_ROWS {
+                        match rows.next()? {
+                            Some(row) => head.push((0..n).map(|i| row.get_ref(i).map(val).unwrap_or(Val::Null)).collect()),
+                            None => {
+                                done = true;
+                                break;
+                            }
+                        }
+                    }
+                    for &i in &undeclared {
+                        specs[i].kind = infer_kind(head.iter().map(|r| &r[i]));
+                    }
+                }
+                let mut w = BatchWriter::new(&out, &specs);
+                for vals in head {
+                    if !w.push_row(vals) {
+                        return Ok(());
+                    }
+                }
+                if done {
+                    return Ok(());
+                }
                 while let Some(row) = rows.next()? {
                     let vals: Vec<Val> = (0..n).map(|i| row.get_ref(i).map(val).unwrap_or(Val::Null)).collect();
                     if !w.push_row(vals) {
@@ -271,6 +323,13 @@ mod tests {
         assert_eq!(rs.row_count(), 3);
         assert_eq!(rs.cell_text(2, 1).as_deref(), Some("ç"));
         assert_eq!(rs.cell_text(1, 2), None);
+        let agg = ResultSet::new("agg");
+        c.execute("SELECT count(*) AS n, avg(score) AS a, 'x' || name AS s FROM t", &agg, &cancel).await.unwrap();
+        let schema = agg.schema().unwrap();
+        assert_eq!(schema.field(0).data_type(), &arrow::datatypes::DataType::Int64);
+        assert_eq!(schema.field(1).data_type(), &arrow::datatypes::DataType::Float64);
+        assert_eq!(schema.field(2).data_type(), &arrow::datatypes::DataType::Utf8);
+        assert_eq!(agg.cell_text(0, 0).as_deref(), Some("3"));
         let meta = c.introspect(&[]).await.unwrap();
         let t = &meta[0].relations[0];
         assert_eq!(t.primary_key(), vec!["id"]);

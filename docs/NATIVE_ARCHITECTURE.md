@@ -258,8 +258,8 @@ services/jvm-sidecar        só JDBC, por stdio
   GPUI, como diz esta arquitetura. O token HTTP não vem mais de
   `OMNI_SQL_MCP_HTTP_TOKEN`: é digitado no painel. Origens extras
   (túneis) existem na API, mas não no painel. No SQLite, colunas sem tipo
-  declarado (`count(*)`, expressões) vêm como texto, no MCP e na grade:
-  limitação do driver, anterior a esta etapa.
+  declarado (`count(*)`, expressões) ganham o tipo dos valores das primeiras
+  1000 linhas, como no app antigo (item 1 de "Lacunas de paridade").
 - Correção encontrada no teste da janela (vale também para a etapa 6): num
   bucket com duas tabelas do mesmo nome (`delta/orders` e `iceberg/orders`),
   toda consulta que carregava as duas falhava (`View with name "orders"
