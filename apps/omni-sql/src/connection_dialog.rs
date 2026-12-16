@@ -39,7 +39,8 @@ pub struct ConnectionDialog {
     endpoint: Entity<InputState>,
     user: Entity<InputState>,
     password: Entity<InputState>,
-    environment: Entity<InputState>,
+    /// Environment id (or a value saved before environments had ids).
+    environment: Option<String>,
     /// S3: region and a custom endpoint (MinIO and other S3-compatible stores).
     region: Entity<InputState>,
     s3_endpoint: Entity<InputState>,
@@ -115,7 +116,7 @@ impl ConnectionDialog {
         let jar_path = input("C:\\drivers\\vendor-jdbc.jar", &text("jarPath"), window, cx);
         let driver_class = input("com.vendor.jdbc.Driver", &text("driverClassName"), window, cx);
         let user = input("user", &c.user, window, cx);
-        let environment = input("development, staging, production…", c.environment().unwrap_or(""), window, cx);
+        let environment = c.environment().map(str::to_string);
         let password = cx.new(|cx| {
             InputState::new(window, cx)
                 .masked(true)
@@ -228,12 +229,10 @@ impl ConnectionDialog {
             }
             .into());
         }
-        let env = self.environment.read(cx).value().trim().to_string();
-        if env.is_empty() {
-            c.options.remove("environment");
-        } else {
-            c.options.insert("environment".into(), OptionValue::Text(env));
-        }
+        match &self.environment {
+            None => c.options.remove("environment"),
+            Some(env) => c.options.insert("environment".into(), OptionValue::Text(env.clone())),
+        };
         c.options.insert("mcpAccess".into(), OptionValue::Text(self.mcp_access.into()));
         c.options.insert("mcpApproval".into(), OptionValue::Text(self.mcp_approval.into()));
         if self.dialect == Dialect::SqlServer {
@@ -337,6 +336,46 @@ impl ConnectionDialog {
                     }));
                 }
                 menu
+            }),
+        )
+    }
+
+    fn environment_picker(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let list = crate::environments::Environments::get(cx).to_vec();
+        let current = self.environment.clone();
+        let found = current.as_ref().and_then(|v| list.iter().find(|e| &e.id == v || e.name().eq_ignore_ascii_case(v)).cloned());
+        let shown: AnyElement = match (&current, &found) {
+            (_, Some(e)) => h_flex().gap_2().child(crate::environments::dot(e.color)).child(e.name()).into_any_element(),
+            (Some(v), None) => div().child(format!("{v} (not defined)")).into_any_element(),
+            (None, None) => div().child("None").into_any_element(),
+        };
+        let view = cx.entity().downgrade();
+        let engine = self.engine.clone();
+        v_flex().gap_1().child(div().text_sm().child("Environment")).child(
+            Button::new("environment").outline().child(h_flex().gap_2().child(shown).child(gpui_kit::component::Icon::new(IconName::ChevronDown))).dropdown_menu(move |mut menu, _, _| {
+                let pick = |value: Option<String>, view: WeakEntity<Self>| {
+                    move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                        view.update(cx, |this, cx| {
+                            this.environment = value.clone();
+                            cx.notify();
+                        })
+                        .ok();
+                    }
+                };
+                menu = menu.item(PopupMenuItem::new("None").checked(current.is_none()).on_click(pick(None, view.clone())));
+                for e in &list {
+                    let checked = found.as_ref().is_some_and(|f| f.id == e.id);
+                    menu = menu.item(PopupMenuItem::new(e.name()).checked(checked).on_click(pick(Some(e.id.clone()), view.clone())));
+                }
+                let (view, engine) = (view.clone(), engine.clone());
+                menu.separator().item(PopupMenuItem::new("Manage environments…").on_click(move |_, window, cx| {
+                    let view = view.clone();
+                    let saved: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new(move |window, cx| {
+                        view.update(cx, |_, cx| cx.notify()).ok();
+                        window.refresh();
+                    });
+                    crate::environments::EnvironmentsDialog::open(engine.clone(), saved, window, cx);
+                }))
             }),
         )
     }
@@ -451,7 +490,7 @@ impl Render for ConnectionDialog {
                         ),
                 )
             })
-            .child(Self::field("Environment (optional)", &self.environment))
+            .child(self.environment_picker(cx))
             .child(
                 h_flex()
                     .gap_2()

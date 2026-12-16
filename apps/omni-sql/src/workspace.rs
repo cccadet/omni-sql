@@ -335,13 +335,12 @@ impl Workspace {
                         if mins < 1 { "metadata just synced".to_string() } else { format!("metadata synced {mins} min ago") }
                     })
                     .unwrap_or_else(|| "metadata not loaded".into());
-                let env = c.environment().map(|e| format!(" · {e}")).unwrap_or_default();
-                format!("{} · {}{} · {}", c.label, c.dialect.label(), env, synced)
+                format!("{} · {} · {}", c.label, c.dialect.label(), synced)
             }
             None => "No connection".into(),
         };
         let comment = self.tabs.get(self.active).and_then(|t| t.read(cx).column_comment.clone());
-        let production = conn.as_ref().and_then(|c| c.environment()).is_some_and(|e| e.eq_ignore_ascii_case("production"));
+        let env = conn.as_ref().and_then(|c| crate::environments::Environments::of(cx, c)).cloned();
         // Connections that run on the local DuckDB engine show its memory limit.
         let analysis = conn.as_ref().is_some_and(|c| matches!(c.dialect, Dialect::DuckDb | Dialect::S3 | Dialect::MongoDb));
         let memory = analysis.then(|| {
@@ -367,8 +366,9 @@ impl Workspace {
             .text_xs()
             .border_t_1()
             .border_color(cx.theme().border)
-            .bg(if production { cx.theme().danger.opacity(0.15) } else { cx.theme().secondary })
+            .bg(env.as_ref().map_or(cx.theme().secondary, |e| e.color.hsla().opacity(0.15)))
             .text_color(cx.theme().muted_foreground)
+            .children(env.as_ref().map(crate::environments::badge))
             .child(div().flex_shrink_0().child(text))
             .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().children(comment))
             .children(memory)

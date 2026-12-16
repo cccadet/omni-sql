@@ -360,7 +360,7 @@ Funções:
 16. Diálogo de estrutura da tabela (colunas e índices, gera o SQL). **Feito (2026-12-16):** menu da tabela "Structure…": abas Columns (com descrição, FK e uma linha de exemplo), Indexes e DDL; "Edit…" gera ALTER TABLE ou os comandos de índice por dialeto e abre numa aba.
 17. Configurações: formatação (caixa, indentação), densidade, notificações,
     versões beta, tabelas vinculadas, comentários de coluna. **Feito (2026-12-16), em parte:** "…" → "Settings…": caixa de palavras-chave, funções, tipos e identificadores e indentação (2, 4 ou tab, aplicados sobre a saída do polyglot com o lexer; o estilo "tabular" do sql-formatter não existe), densidade da grade, comentário da coluna sob o cursor na barra de status, tabelas vinculadas (esconde "Link for S3 joins…" quando desligado). Lê os valores do app anterior. Pendente: notificações do sistema (precisa de biblioteca, perguntar) e versões beta (depende do atualizador, item 23).
-18. Ambientes com cor por ambiente.
+18. Ambientes com cor por ambiente. **Feito (2026-12-16):** development, staging e production (ids fixos) e ambientes próprios, 9 cores; diálogo "Manage environments…" no seletor da conexão (renomear, cor, ordem, remover com contagem de conexões); ponto colorido no explorer, selo e fundo na barra de status. Lê a lista do app anterior; valor antigo em texto livre casa pelo nome.
 
 Para o fim:
 

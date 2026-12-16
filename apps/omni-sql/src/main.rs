@@ -8,6 +8,7 @@ extern crate gpui_kit as gpui;
 mod commands;
 mod completion;
 mod dump_dialog;
+mod environments;
 mod sql_diagnostics;
 mod connection_dialog;
 mod connection_import;
@@ -58,6 +59,7 @@ fn main() {
         gpui_kit::init(cx);
         workspace::init(cx);
         cx.set_global(settings::Settings::load(&engine));
+        cx.set_global(environments::Environments::load(&engine));
         cx.bind_keys([KeyBinding::new("ctrl-q", Quit, None)]);
         cx.on_action(|_: &Quit, cx| cx.quit());
         let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);

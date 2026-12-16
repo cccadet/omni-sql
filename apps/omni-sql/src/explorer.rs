@@ -375,6 +375,13 @@ impl Render for Explorer {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.entity().downgrade();
         let menu_view = view.clone();
+        // Environment color of each connection, for its row.
+        let env_colors: std::collections::HashMap<String, crate::environments::EnvColor> = self
+            .engine
+            .connections()
+            .iter()
+            .filter_map(|c| crate::environments::Environments::of(cx, c).map(|e| (c.id.clone(), e.color)))
+            .collect();
         let engine = self.engine.clone();
         v_flex()
             .size_full()
@@ -432,7 +439,11 @@ impl Render for Explorer {
                                     .gap_1p5()
                                     .text_sm()
                                     .child(Icon::new(icon).small().text_color(cx.theme().muted_foreground))
-                                    .child(item.label.clone()),
+                                    .child(item.label.clone())
+                                    .children(match &node {
+                                        Node::Connection(c) => env_colors.get(c).map(|color| crate::environments::dot(*color)),
+                                        _ => None,
+                                    }),
                             )
                             .on_click(move |event: &ClickEvent, window, cx| {
                                 let double = event.click_count() >= 2;
