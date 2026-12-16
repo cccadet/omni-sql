@@ -614,12 +614,17 @@ impl QueryTab {
     fn export_csv(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((rs, _)) = &self.table else { return };
         let rs = rs.clone();
+        let on_done: crate::csv_dialog::OnDelimiter = Rc::new(move |delimiter, window, cx| Self::write_csv(rs.clone(), delimiter, window, cx));
+        crate::csv_dialog::CsvOptions::open(self.engine.clone(), None, on_done, window, cx);
+    }
+
+    fn write_csv(rs: ResultSet, delimiter: String, window: &mut Window, cx: &mut App) {
         let path = cx.prompt_for_new_path(&std::env::current_dir().unwrap_or_default(), Some("result.csv"));
-        cx.spawn_in(window, async move |_, cx| {
+        window.spawn(cx, async move |cx| {
             let Ok(Ok(Some(path))) = path.await else { return };
             let res = (|| -> anyhow::Result<usize> {
                 let file = std::fs::File::create(&path)?;
-                let mut w = arrow::csv::WriterBuilder::new().with_header(true).build(file);
+                let mut w = arrow::csv::WriterBuilder::new().with_header(true).with_delimiter(delimiter.as_bytes()[0]).build(file);
                 let mut n = 0;
                 rs.for_each_batch(|b| {
                     n += b.num_rows();

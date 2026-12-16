@@ -3,6 +3,7 @@
 //! expanded, so large catalogs stay cheap.
 
 use std::collections::HashSet;
+use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -210,22 +211,49 @@ impl Explorer {
     /// Copies a CSV, Parquet or JSON file into the local datasets.
     fn import_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let paths = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some("Import".into()) });
-        let engine = self.engine.clone();
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = paths.await else { return };
-            for path in paths {
-                let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("dataset").to_string();
-                let result = engine.import_file(path.clone(), &name).await;
-                this.update_in(cx, |_, window, cx| match result {
-                    Ok(Ok(d)) => window.push_notification(format!("{} imported: {} rows as {}", path.display(), d.row_count, d.relation_name), cx),
-                    Ok(Err(e)) => window.push_notification(format!("{}: {e:#}", path.display()), cx),
-                    Err(_) => {}
-                })
-                .ok();
-            }
-            this.update_in(cx, |this, window, cx| this.refresh_analysis(window, cx)).ok();
+            this.update_in(cx, |this, window, cx| this.import_paths(paths, window, cx)).ok();
         })
         .detach();
+    }
+
+    /// Imports the files one by one; a CSV first asks for its delimiter.
+    fn import_paths(&mut self, mut paths: Vec<std::path::PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        if paths.is_empty() {
+            self.refresh_analysis(window, cx);
+            return;
+        }
+        let path = paths.remove(0);
+        let csv = path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("csv") || e.eq_ignore_ascii_case("tsv"));
+        let this = cx.entity().downgrade();
+        let engine = self.engine.clone();
+        let preview_path = path.clone();
+        let import = Rc::new(move |delimiter: Option<String>, window: &mut Window, cx: &mut App| {
+            let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("dataset").to_string();
+            let rx = engine.import_file(path.clone(), &name, delimiter);
+            let (this, path, rest) = (this.clone(), path.clone(), paths.clone());
+            window
+                .spawn(cx, async move |cx| {
+                    let result = rx.await;
+                    this.update_in(cx, |this, window, cx| {
+                        match result {
+                            Ok(Ok(d)) => window.push_notification(format!("{} imported: {} rows as {}", path.display(), d.row_count, d.relation_name), cx),
+                            Ok(Err(e)) => window.push_notification(format!("{}: {e:#}", path.display()), cx),
+                            Err(_) => {}
+                        }
+                        this.import_paths(rest, window, cx);
+                    })
+                    .ok();
+                })
+                .detach();
+        });
+        if csv {
+            let on_done: crate::csv_dialog::OnDelimiter = Rc::new(move |d, window, cx| import(Some(d), window, cx));
+            crate::csv_dialog::CsvOptions::open(self.engine.clone(), Some(preview_path), on_done, window, cx);
+        } else {
+            import(None, window, cx);
+        }
     }
 
     fn drop_dataset(&mut self, relation: String, window: &mut Window, cx: &mut Context<Self>) {

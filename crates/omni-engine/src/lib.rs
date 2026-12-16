@@ -681,16 +681,25 @@ impl Engine {
         })
     }
 
-    /// Imports a CSV (`;`, tab or `,` delimited), Parquet or JSON file into
-    /// the DuckDB connection's datasets.
-    pub fn import_file(&self, path: std::path::PathBuf, name: &str) -> oneshot::Receiver<Result<omni_analysis::DatasetRef>> {
+    /// The first rows of a CSV file read with `delimiter` (`None`: detected).
+    pub fn preview_csv(&self, path: std::path::PathBuf, delimiter: Option<String>) -> oneshot::Receiver<Result<omni_analysis::CsvPreview>> {
+        self.spawn(async move {
+            tokio::task::spawn_blocking(move || omni_analysis::preview_csv(omni_analysis::CsvPreviewRequest { path, delimiter }))
+                .await?
+                .map_err(|e| anyhow!(e))
+        })
+    }
+
+    /// Imports a CSV, Parquet or JSON file into the DuckDB connection's
+    /// datasets. A CSV uses `delimiter`, else the one sniffed (`;`, tab or `,`).
+    pub fn import_file(&self, path: std::path::PathBuf, name: &str, delimiter: Option<String>) -> oneshot::Receiver<Result<omni_analysis::DatasetRef>> {
         let (this, name) = (self.clone(), name.to_string());
         self.spawn(async move {
             let data = this.analysis()?;
             let extension = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
             let (format, delimiter) = match extension.as_str() {
-                "csv" => (omni_analysis::FileFormat::Csv, Some(analysis::sniff_delimiter(&path))),
-                "tsv" => (omni_analysis::FileFormat::Csv, Some("\t".to_string())),
+                "csv" => (omni_analysis::FileFormat::Csv, Some(delimiter.unwrap_or_else(|| analysis::sniff_delimiter(&path)))),
+                "tsv" => (omni_analysis::FileFormat::Csv, Some(delimiter.unwrap_or_else(|| "\t".to_string()))),
                 "parquet" => (omni_analysis::FileFormat::Parquet, None),
                 "json" | "jsonl" | "ndjson" => (omni_analysis::FileFormat::Json, None),
                 _ => anyhow::bail!("import CSV, TSV, Parquet or JSON files"),
