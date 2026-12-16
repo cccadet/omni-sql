@@ -52,8 +52,28 @@ pub fn default_options(d: Dialect) -> &'static [&'static str] {
     }
 }
 
+/// A name read from the catalog: written exactly as stored.
 fn q(d: Dialect, name: &str) -> String {
     SqlDialect::get(d).ident(name, true)
+}
+
+/// A name the user typed: written as SQL would read it (unquoted names fold).
+fn qt(d: Dialect, name: &str) -> String {
+    SqlDialect::get(d).ident(name, false)
+}
+
+impl DraftColumn {
+    fn quoted(&self, d: Dialect) -> String {
+        let name = self.name.trim();
+        if self.original.as_deref() == Some(name) { q(d, name) } else { qt(d, name) }
+    }
+}
+
+impl DraftIndex {
+    fn quoted(&self, d: Dialect) -> String {
+        let name = self.name.trim();
+        if self.original.as_deref() == Some(name) { q(d, name) } else { qt(d, name) }
+    }
 }
 
 fn target(d: Dialect, schema: &str, table: &str) -> String {
@@ -61,10 +81,11 @@ fn target(d: Dialect, schema: &str, table: &str) -> String {
 }
 
 pub fn create_table_sql(d: Dialect, schema: &str, table: &str, columns: &[DraftColumn]) -> String {
+    let schema_part = if schema.trim().is_empty() { String::new() } else { format!("{}.", q(d, schema.trim())) };
     let mut defs: Vec<String> = columns
         .iter()
         .map(|c| {
-            let mut s = format!("  {} {}", q(d, c.name.trim()), c.data_type.trim());
+            let mut s = format!("  {} {}", c.quoted(d), c.data_type.trim());
             if !c.nullable {
                 s.push_str(" NOT NULL");
             }
@@ -74,15 +95,15 @@ pub fn create_table_sql(d: Dialect, schema: &str, table: &str, columns: &[DraftC
             s
         })
         .collect();
-    let pk: Vec<String> = columns.iter().filter(|c| c.primary_key).map(|c| q(d, c.name.trim())).collect();
+    let pk: Vec<String> = columns.iter().filter(|c| c.primary_key).map(|c| c.quoted(d)).collect();
     if !pk.is_empty() {
         defs.push(format!("  PRIMARY KEY ({})", pk.join(", ")));
     }
-    format!("CREATE TABLE {} (\n{}\n);", target(d, schema, table), defs.join(",\n"))
+    format!("CREATE TABLE {schema_part}{} (\n{}\n);", qt(d, table.trim()), defs.join(",\n"))
 }
 
 fn column_definition(d: Dialect, c: &DraftColumn, with_default: bool) -> String {
-    let mut s = format!("{} {} {}", q(d, &c.name), c.data_type.trim(), if c.nullable { "NULL" } else { "NOT NULL" });
+    let mut s = format!("{} {} {}", c.quoted(d), c.data_type.trim(), if c.nullable { "NULL" } else { "NOT NULL" });
     if with_default && !c.default_value.trim().is_empty() {
         s.push_str(&format!(" DEFAULT {}", c.default_value.trim()));
     }
@@ -120,7 +141,7 @@ pub fn alter_table_sql(d: Dialect, schema: &str, table: &str, original: &[Column
                 let path = [schema, table, &prev.name].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(".").replace('\'', "''");
                 out.push(format!("EXEC sp_rename N'{path}', N'{}', 'COLUMN';", cur.name.replace('\'', "''")));
             } else {
-                out.push(format!("ALTER TABLE {t} RENAME COLUMN {} TO {};", q(d, &prev.name), q(d, &cur.name)));
+                out.push(format!("ALTER TABLE {t} RENAME COLUMN {} TO {};", q(d, &prev.name), cur.quoted(d)));
             }
         }
         let prev_default = prev.default_value.clone().unwrap_or_default();
@@ -130,7 +151,7 @@ pub fn alter_table_sql(d: Dialect, schema: &str, table: &str, original: &[Column
         if !(type_changed || null_changed || default_changed) {
             continue;
         }
-        let name = q(d, &cur.name);
+        let name = cur.quoted(d);
         match d {
             Dialect::Sqlite => out.push(format!("-- SQLite cannot change the type, NULL or default of {name} with ALTER TABLE; recreate the table.")),
             Dialect::Postgres => {
@@ -163,7 +184,7 @@ pub fn alter_table_sql(d: Dialect, schema: &str, table: &str, original: &[Column
         });
     }
     if pk_changed && !new_pk.is_empty() && d != Dialect::Sqlite {
-        let cols = new_pk.iter().map(|c| q(d, c)).collect::<Vec<_>>().join(", ");
+        let cols = draft.iter().filter(|c| c.primary_key).map(|c| c.quoted(d)).collect::<Vec<_>>().join(", ");
         let named = match pk_constraint {
             Some(n) if !mysql_like && d != Dialect::Oracle => format!("CONSTRAINT {} ", q(d, n)),
             _ => String::new(),
@@ -177,24 +198,29 @@ pub fn alter_table_sql(d: Dialect, schema: &str, table: &str, original: &[Column
 pub fn alter_indexes_sql(d: Dialect, schema: &str, table: &str, original: &[IndexMeta], draft: &[DraftIndex]) -> String {
     let t = target(d, schema, table);
     let mysql_like = matches!(d, Dialect::MySql | Dialect::MariaDb);
-    let index_target = |name: &str| {
+    // `name` comes quoted.
+    let index_target = |name: String| {
         if !schema.trim().is_empty() && matches!(d, Dialect::Postgres | Dialect::Oracle | Dialect::Sqlite) {
-            format!("{}.{}", q(d, schema.trim()), q(d, name))
+            format!("{}.{name}", q(d, schema.trim()))
         } else {
-            q(d, name)
+            name
         }
     };
     let drop_index = |name: &str| match d {
         Dialect::MySql | Dialect::MariaDb => format!("ALTER TABLE {t} DROP INDEX {};", q(d, name)),
         Dialect::SqlServer => format!("DROP INDEX {} ON {t};", q(d, name)),
-        _ => format!("DROP INDEX {};", index_target(name)),
+        _ => format!("DROP INDEX {};", index_target(q(d, name))),
     };
-    let cols = |i: &DraftIndex| i.columns.iter().map(|c| q(d, c.trim())).collect::<Vec<_>>().join(", ");
+    // A column the index already had is a catalog name; others were typed.
+    let cols = |i: &DraftIndex| {
+        let had = original.iter().find(|o| i.original.as_deref() == Some(o.name.as_str())).map(|o| o.columns.as_slice()).unwrap_or(&[]);
+        i.columns.iter().map(|c| if had.iter().any(|h| h == c.trim()) { q(d, c.trim()) } else { qt(d, c.trim()) }).collect::<Vec<_>>().join(", ")
+    };
     let unique = |i: &DraftIndex| if i.unique { "UNIQUE " } else { "" };
     // SQLite qualifies the index with the schema and forbids qualifying the table.
     let create_index = |i: &DraftIndex| match d {
-        Dialect::Sqlite => format!("CREATE {}INDEX {} ON {} ({});", unique(i), index_target(i.name.trim()), q(d, table), cols(i)),
-        _ => format!("CREATE {}INDEX {} ON {t} ({});", unique(i), q(d, i.name.trim()), cols(i)),
+        Dialect::Sqlite => format!("CREATE {}INDEX {} ON {} ({});", unique(i), index_target(i.quoted(d)), q(d, table), cols(i)),
+        _ => format!("CREATE {}INDEX {} ON {t} ({});", unique(i), i.quoted(d), cols(i)),
     };
     let current = |name: &str| draft.iter().find(|i| i.original.as_deref() == Some(name));
     let mut out = Vec::new();
@@ -207,7 +233,7 @@ pub fn alter_indexes_sql(d: Dialect, schema: &str, table: &str, original: &[Inde
             out.push("-- SQLite cannot change the primary key with ALTER TABLE; recreate the table with the new key.".into());
         } else {
             out.push(if mysql_like { format!("ALTER TABLE {t} DROP PRIMARY KEY;") } else { format!("ALTER TABLE {t} DROP CONSTRAINT {};", q(d, &prev.name)) });
-            let named = if mysql_like { String::new() } else { format!("CONSTRAINT {} ", q(d, cur.name.trim())) };
+            let named = if mysql_like { String::new() } else { format!("CONSTRAINT {} ", cur.quoted(d)) };
             out.push(format!("ALTER TABLE {t} ADD {named}PRIMARY KEY ({});", cols(cur)));
         }
     }
@@ -245,7 +271,7 @@ mod tests {
         cols[1].default_value = "'x'".into();
         assert_eq!(
             create_table_sql(Dialect::Postgres, "public", "t", &cols),
-            "CREATE TABLE public.t (\n  id integer NOT NULL,\n  \"Name\" text DEFAULT 'x',\n  PRIMARY KEY (id)\n);"
+            "CREATE TABLE public.t (\n  id integer NOT NULL,\n  Name text DEFAULT 'x',\n  PRIMARY KEY (id)\n);"
         );
     }
 
@@ -261,6 +287,18 @@ mod tests {
         assert!(sql.starts_with("EXEC sp_rename N'dbo.t.a', N'b', 'COLUMN';\nALTER TABLE dbo.t ALTER COLUMN b varchar(10) NOT NULL;"), "{sql}");
         assert!(alter_table_sql(Dialect::Sqlite, "main", "t", &original[..2], &changes[..2], None).contains("-- SQLite cannot change"));
         assert_eq!(alter_table_sql(Dialect::Oracle, "S", "T", &original[..1], &changes[..1], None), "");
+    }
+
+    #[test]
+    fn typed_names_follow_sql_rules_and_catalog_names_stay_exact() {
+        let cols = [draft(None, "id", "NUMBER(10)", false, true)];
+        assert_eq!(create_table_sql(Dialect::Oracle, "OMNI", "notes", &cols), "CREATE TABLE OMNI.notes (\n  id NUMBER(10) NOT NULL,\n  PRIMARY KEY (id)\n);");
+        let original = [meta("Mixed", "text", true, false)];
+        let keep = [draft(Some("Mixed"), "Mixed", "varchar(5)", true, false)];
+        assert_eq!(alter_table_sql(Dialect::Postgres, "public", "t", &original, &keep, None), "ALTER TABLE public.t ALTER COLUMN \"Mixed\" TYPE varchar(5);");
+        let idx = [IndexMeta { name: "IX".into(), unique: false, primary: false, columns: vec!["CUSTOMER_ID".into()] }];
+        let changed = [DraftIndex { original: Some("IX".into()), name: "IX".into(), columns: vec!["CUSTOMER_ID".into(), "total".into()], unique: false, primary: false }];
+        assert_eq!(alter_indexes_sql(Dialect::Oracle, "OMNI", "ORDERS", &idx, &changed), "DROP INDEX OMNI.IX;\nCREATE INDEX IX ON OMNI.ORDERS (CUSTOMER_ID, total);");
     }
 
     #[test]
