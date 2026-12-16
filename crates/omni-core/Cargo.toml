@@ -8,7 +8,6 @@ description = "Domain types, sessions, query execution and result sets for omni-
 
 [dependencies]
 anyhow.workspace = true
-thiserror.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 arrow.workspace = true

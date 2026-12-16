@@ -72,6 +72,15 @@ impl Engine {
                 _ => {}
             }
         }
+        if let Some(location) = omni_store::local_storage::default_location() {
+            match store.import_local_storage_once(&location) {
+                Ok(n) if n != Default::default() => {
+                    tracing::info!("imported from the previous app's localStorage: {} tabs, {} history entries, {} settings", n.tabs, n.history, n.settings)
+                }
+                Err(e) => tracing::warn!("localStorage import failed: {e:#}"),
+                _ => {}
+            }
+        }
         Self::with_store(store)
     }
 

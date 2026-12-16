@@ -15,6 +15,7 @@ use parking_lot::Mutex;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
+pub mod local_storage;
 pub mod secrets;
 
 const SCHEMA: &str = r#"

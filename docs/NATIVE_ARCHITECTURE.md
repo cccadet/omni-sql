@@ -58,6 +58,17 @@ services/jvm-sidecar        só JDBC, por stdio
 - Na primeira execução, conexões e grupos são importados do
   `~/.local/share/omni-sql/metadata.db` do app antigo; o cache de metadados é
   refeito na primeira sincronização.
+- Também na primeira execução, o `localStorage` do app antigo é importado:
+  abas (acrescentadas às atuais), histórico (com horário e falha/sucesso),
+  tema e idioma; toda chave `omni-sql:*` fica ainda guardada como
+  `legacy:<chave>` em `settings`, para as etapas que vierem depois (layout,
+  ambientes). Windows: LevelDB do WebView2 em
+  `%LOCALAPPDATA%\dev.omnisql\EBWebView\Default\Local Storage\leveldb`, lido
+  com `rusty-leveldb`; macOS/Linux: arquivos SQLite do WebKit (`ItemTable`).
+  A leitura é feita numa cópia temporária, então o original não muda e o app
+  antigo pode estar aberto. `OMNI_SQL_LEGACY_LOCAL_STORAGE` aponta outro
+  local (testes). Testado só com LevelDB e SQLite gerados nos testes; macOS e
+  Linux não foram testados com dados reais.
 - Senhas continuam no keyring do SO com o mesmo serviço e slot
   (`dev.omnisql` / `connection:<id>`): nada a migrar (spike 1).
 
@@ -78,7 +89,29 @@ A linha "layout em dock" acima ainda não está feita: o app usa divisões fixas
    grade, diálogos), com capturas de tela.
 4. Testes manuais de acessibilidade e IME (NVDA), com o usuário.
 
-A ordem desta etapa em relação às outras pendentes é decisão do usuário.
+## Ordem das etapas pendentes
+
+Decidida pelo usuário em 2026-12-16: o layout fica por último, e o teste de
+IME/NVDA vem depois dele.
+
+1. **Feito (2026-12-16):** Oracle testado na janela do app (conexão,
+   metadados, autocomplete, consulta, erro com linha/coluna, plano,
+   cancelamento, edição de linhas). A confirmação de risco não foi repetida
+   com Oracle (testada com Postgres).
+2. **Feito (2026-12-16):** importação do `localStorage` do app antigo (ver
+   "Dados do usuário"). Biblioteca `rusty-leveldb` aprovada pelo usuário em
+   2026-12-16.
+3. Edição de linhas na grade.
+4. MongoDB, com tradução SQL → Mongo pelo `polyglot-sql`.
+5. ODBC (`odbc-api`).
+6. DuckDB/S3 (`omni-analysis`).
+7. JDBC pela JVM via stdio.
+8. MCP com `rmcp`.
+9. Remoção de Node, Tauri e React.
+10. Layout, itens 0 a 3 acima (o item 0 continua sendo um ponto de parada).
+11. Testes manuais de IME e NVDA (item 4 acima). Continua sendo o critério
+    eliminatório do spike 5: se o GPUI falhar só em acessibilidade/IME, a
+    reserva é o egui, e os crates `omni-*` não mudam.
 
 ## Executar
 

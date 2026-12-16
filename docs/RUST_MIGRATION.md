@@ -248,6 +248,11 @@ rodando só para elas; ao fim de cada fase o app está lançável.
    mesmos crates `omni-*`, eliminando o transporte núcleo ↔ UI. Só depois dos
    testes manuais de IME e leitor de tela do spike 5.
 
+Na prática a UI em GPUI já existe (adiantada por decisão do usuário) e as
+fases 4–7 seguem sobre ela. A ordem do que falta está em
+[NATIVE_ARCHITECTURE.md](NATIVE_ARCHITECTURE.md#ordem-das-etapas-pendentes):
+layout por último, e o teste de IME/NVDA depois do layout.
+
 ## Testes
 
 - Os testes Node atuais servem de oráculo de comportamento durante o port e
