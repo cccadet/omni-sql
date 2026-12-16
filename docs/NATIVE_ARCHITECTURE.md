@@ -40,9 +40,13 @@ crates/
   omni-sql                  dialetos, lexer, autocomplete, polyglot-sql
                             (CTE, diagnósticos, editabilidade, formatação)
   omni-store                rusqlite (omni-sql.db) + keyring
+  omni-engine               fachada que a UI usa: runtime tokio, conexões
+                            abertas, execução/cancelamento, sincronização de
+                            metadados; devolve futures que a UI aguarda
   omni-analysis             DuckDB local, S3, DuckLake (vem de src-tauri)
   omni-mcp                  rmcp: HTTP no app + ponte stdio
-apps/omni-sql               binário GPUI (subcomando `mcp` para stdio)
+apps/omni-sql               pacote `omni-sql-app`, binário `omni-sql` (GPUI;
+                            subcomando `mcp` para stdio)
 services/jvm-sidecar        só JDBC, por stdio
 ```
 
@@ -57,10 +61,40 @@ services/jvm-sidecar        só JDBC, por stdio
 - Senhas continuam no keyring do SO com o mesmo serviço e slot
   (`dev.omnisql` / `connection:<id>`): nada a migrar (spike 1).
 
+## Layout (etapa pendente)
+
+A linha "layout em dock" acima ainda não está feita: o app usa divisões fixas
+(barra lateral de 280 px, editor/resultados na vertical). A etapa de layout é:
+
+0. **Avaliar o design do app antigo** (React/Fluent): o que funciona, o que
+   não funciona e propostas concretas, com capturas de tela. **Ponto de
+   parada:** nada desta etapa (dock incluído) é implementado antes da
+   confirmação explícita do usuário sobre o design avaliado.
+1. Dock do `gpui-kit` com painéis explorer, editor e resultados, que podem
+   ser movidos e redimensionados.
+2. Layout do dock e posição/tamanho da janela salvos no `omni-sql.db` (hoje a
+   janela pode abrir parcialmente fora da tela).
+3. Revisão visual comparando com o app antigo (toolbar, barra de status,
+   grade, diálogos), com capturas de tela.
+4. Testes manuais de acessibilidade e IME (NVDA), com o usuário.
+
+A ordem desta etapa em relação às outras pendentes é decisão do usuário.
+
 ## Executar
 
 ```powershell
-$env:CARGO_BUILD_JOBS=2; cargo run -p omni-sql
+$env:CARGO_BUILD_JOBS=2; cargo run
+```
+
+`cargo run` na raiz roda o app (`default-members`); pelo nome do pacote,
+`cargo run -p omni-sql-app`. `OMNI_SQL_LOG` ajusta o log (filtro do
+`tracing-subscriber`, ex.: `omni_engine=debug`).
+
+Testes reais contra os bancos do `docker/test-dbs` (Postgres, MySQL, SQL
+Server, Oracle):
+
+```powershell
+$env:OMNI_SQL_LIVE=1; cargo test -p omni-drivers --test live
 ```
 
 Requer Rust ≥1.100 (fixado em `rust-toolchain.toml`).

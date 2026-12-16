@@ -79,3 +79,37 @@ async fn sqlserver() {
     let sql = format!("select n, label, cast(amount as decimal(20,2)) as amount, cast(nothing as nvarchar(10)) as nothing from (values (1, N'um', 1.5, NULL), (2, N'dois', 12345678901234.56, NULL), (3, N'três', 0, NULL)) v(n, label, amount, nothing) order by n");
     exercise(c, "Omni!2024", &sql, "dbo").await;
 }
+
+#[tokio::test]
+async fn oracle() {
+    if !live() {
+        return;
+    }
+    let sql = "select * from (select 1 as n, 'um' as label, cast(1.5 as number(20,2)) as amount, cast(null as varchar2(10)) as nothing from dual union all \
+               select 2, 'dois', 12345678901234.56, null from dual union all \
+               select 3, 'três', 0, null from dual) order by n";
+    let config = config(Dialect::Oracle, "127.0.0.1:1521/XEPDB1", "omni");
+    exercise(config.clone(), "omni", sql, "OMNI").await;
+
+    // Cancel frees the caller at once and the connection keeps working. (The
+    // fixture user lacks ALTER SYSTEM, so the server finishes the sleep in
+    // the abandoned session.)
+    let mut c = omni_drivers::driver_for(Dialect::Oracle)
+        .unwrap()
+        .connect(&ConnectParams { config, password: Some("omni".into()) })
+        .await
+        .unwrap();
+    let cancel = CancellationToken::new();
+    let t = cancel.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        t.cancel();
+    });
+    let started = std::time::Instant::now();
+    let rs = ResultSet::new("long");
+    let r = c.execute("begin dbms_session.sleep(8); end;", &rs, &cancel).await;
+    assert!(r.is_err() && started.elapsed().as_secs() < 5, "{r:?} after {:?}", started.elapsed());
+    let rs = ResultSet::new("after");
+    c.execute("select 42 as x from dual", &rs, &CancellationToken::new()).await.unwrap();
+    assert_eq!(rs.cell_text(0, 0).as_deref(), Some("42"));
+}

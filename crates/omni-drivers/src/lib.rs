@@ -6,6 +6,7 @@ pub mod ddl;
 pub mod endpoint;
 pub mod mssql;
 pub mod mysql;
+pub mod oracle;
 pub mod postgres;
 pub mod sqlite;
 
@@ -21,6 +22,7 @@ pub fn driver_for(dialect: Dialect) -> Option<Arc<dyn Driver>> {
         Dialect::MySql | Dialect::MariaDb => Arc::new(mysql::MySqlDriver),
         Dialect::SqlServer => Arc::new(mssql::MssqlDriver),
         Dialect::Sqlite => Arc::new(sqlite::SqliteDriver),
+        Dialect::Oracle => Arc::new(oracle::OracleDriver),
         _ => return None,
     })
 }

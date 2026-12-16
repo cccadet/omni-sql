@@ -16,6 +16,7 @@ tokio-util.workspace = true
 arrow.workspace = true
 serde_json.workspace = true
 chrono.workspace = true
+tracing.workspace = true
 rusqlite = { version = "0.44", features = ["bundled", "column_decltype"] }
 tokio-postgres = { version = "0.7.19", features = ["with-chrono-0_4", "with-serde_json-1", "with-uuid-1"] }
 postgres-native-tls = "0.5"
@@ -25,6 +26,7 @@ rust_decimal = { version = "1.43", features = ["db-tokio-postgres"] }
 mysql_async = { version = "0.37", default-features = false, features = ["minimal-rust", "default-rustls"] }
 mssql-rs = "0.5"
 mssql-tds = "0.5"
+oracledb = "=26.0.0-beta.6"
 
 [dev-dependencies]
 tokio = { workspace = true }
