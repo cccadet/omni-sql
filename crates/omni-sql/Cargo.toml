@@ -11,4 +11,4 @@ omni-core.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-sqlformat = "0.3"
+polyglot-sql = "=0.14.8"

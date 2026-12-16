@@ -14,6 +14,7 @@ use omni_core::{ColumnMeta, Dialect, FunctionMeta, RelationKind, RelationMeta, S
 
 use crate::dialect::SqlDialect;
 use crate::lexer::{tokenize, Token, TokenKind};
+use crate::scope;
 use crate::split::span_at;
 
 // ───────────────────────── catalog
@@ -408,6 +409,9 @@ impl<'a> Tree<'a> {
 
 struct Resolver<'a> {
     tree: &'a Tree<'a>,
+    /// Text the tokens were read from.
+    input: &'a str,
+    dialect: Dialect,
     cat: &'a Catalog,
     d: &'a SqlDialect,
 }
@@ -460,76 +464,66 @@ impl Resolver<'_> {
         Some((cols, origin))
     }
 
-    /// Output columns of a block (its first SELECT).
+    /// Output columns of a block (CTE body or derived table), resolved by
+    /// polyglot-sql with the relations it reads as schema.
     fn block_columns(&self, b: usize, depth: usize) -> Vec<OutCol> {
         let t = self.tree.t;
-        let Some(part) = self.tree.blocks[b].parts.first() else { return vec![] };
-        let mut out = Vec::new();
-        for item in &part.select_items {
-            let toks = &t[item.clone()];
-            match toks {
-                [] => {}
-                [star] if star.kind == TokenKind::Operator && star.text == "*" => {
-                    for s in &part.sources {
-                        out.extend(self.source_columns(b, s, depth).map(|c| c.0).unwrap_or_default());
-                    }
-                }
-                [q, dot, star] if dot.is_punct(".") && star.text == "*" => {
-                    let q = Name::of(q);
-                    if let Some(s) = part.sources.iter().find(|s| self.d.same(&q.text, q.quoted, &s.alias.text)) {
-                        out.extend(self.source_columns(b, s, depth).map(|c| c.0).unwrap_or_default());
-                    }
-                }
-                _ => {
-                    let n = toks.len();
-                    let last = &toks[n - 1];
-                    let is_alias_tok = matches!(last.kind, TokenKind::Ident | TokenKind::QuotedIdent);
-                    let alias = if n >= 2 && is_alias_tok && toks[n - 2].is_kw("AS") {
-                        Some(last.text.clone())
-                    } else if n >= 2
-                        && is_alias_tok
-                        && !toks[n - 2].is_punct(".")
-                        && matches!(toks[n - 2].kind, TokenKind::Ident | TokenKind::QuotedIdent | TokenKind::Number | TokenKind::String | TokenKind::Keyword | TokenKind::Punct)
-                        && !(toks[n - 2].kind == TokenKind::Keyword && !matches!(toks[n - 2].text.as_str(), "END" | "NULL" | "TRUE" | "FALSE"))
-                        && !(toks[n - 2].kind == TokenKind::Punct && toks[n - 2].text != ")")
-                    {
-                        Some(last.text.clone())
-                    } else {
-                        None
-                    };
-                    // A plain column reference carries its type through.
-                    let reference: Option<(Option<Name>, Name)> = match toks {
-                        [c] if c.is_name() => Some((None, Name::of(c))),
-                        [q, dot, c] if dot.is_punct(".") && c.is_name() => Some((Some(Name::of(q)), Name::of(c))),
-                        [c, a] | [c, _, a] if c.is_name() && a.is_name() && alias.is_some() => Some((None, Name::of(c))),
-                        [q, dot, c, ..] if dot.is_punct(".") && c.is_name() && alias.is_some() && n <= 5 => Some((Some(Name::of(q)), Name::of(c))),
-                        _ => None,
-                    };
-                    let found = reference.as_ref().and_then(|(q, c)| self.lookup_column(b, part, q.as_ref(), c, depth));
-                    let name = alias.or_else(|| reference.as_ref().map(|(_, c)| c.text.clone()));
-                    if let Some(name) = name {
-                        out.push(OutCol { name, data_type: found.as_ref().and_then(|f| f.data_type.clone()), meta: found.and_then(|f| f.meta) });
-                    }
-                }
-            }
-        }
-        out
-    }
+        let range = self.tree.blocks[b].range.clone();
+        let (Some(first), Some(last)) = (t.get(range.start), range.end.checked_sub(1).and_then(|e| t.get(e))) else {
+            return vec![];
+        };
+        let body = &self.input[first.start..last.end];
 
-    fn lookup_column(&self, b: usize, part: &Part, q: Option<&Name>, c: &Name, depth: usize) -> Option<OutCol> {
-        for s in &part.sources {
-            if let Some(q) = q {
-                if !self.d.same(&q.text, q.quoted, &s.alias.text) {
-                    continue;
-                }
+        // Relations read anywhere inside the block (nested blocks included).
+        let inside = |mut x: usize| loop {
+            if x == b {
+                return true;
             }
-            if let Some((cols, _)) = self.source_columns(b, s, depth + 1) {
-                if let Some(col) = cols.into_iter().find(|x| self.d.same(&c.text, c.quoted, &x.name)) {
-                    return Some(col);
+            match self.tree.blocks[x].parent {
+                Some(p) => x = p,
+                None => return false,
+            }
+        };
+        let mut tables: Vec<scope::ScopeTable> = Vec::new();
+        let mut cols_by_source: Vec<(Source, Vec<OutCol>)> = Vec::new();
+        for (bi, block) in self.tree.blocks.iter().enumerate().filter(|(bi, _)| inside(*bi)) {
+            for s in block.parts.iter().flat_map(|p| p.sources.iter()).filter(|s| s.derived.is_none()) {
+                let Some((cols, origin)) = self.source_columns(bi, s, depth + 1) else { continue };
+                let (schema, name) = match &origin {
+                    SourceOrigin::Catalog(schema, rel) => (Some(schema.clone()), rel.clone()),
+                    _ => (None, s.name.text.clone()),
+                };
+                if !tables.iter().any(|x| x.schema == schema && x.name == name) {
+                    tables.push(scope::ScopeTable {
+                        schema,
+                        name,
+                        columns: cols.iter().map(|c| (c.name.clone(), c.data_type.clone())).collect(),
+                    });
                 }
+                cols_by_source.push((s.clone(), cols));
             }
         }
-        None
+        let Some(projected) = scope::projections(body, self.dialect, &tables) else { return vec![] };
+        projected
+            .into_iter()
+            .map(|p| {
+                // Keep catalog details (PK, FK, comments) of pass-through columns.
+                let meta = p.upstream.as_ref().and_then(|(table, column)| {
+                    cols_by_source
+                        .iter()
+                        .filter(|(s, _)| {
+                            table.as_deref().is_none_or(|q| {
+                                let q = q.rsplit('.').next().unwrap_or(q);
+                                s.name.text.eq_ignore_ascii_case(q) || s.alias.text.eq_ignore_ascii_case(q)
+                            })
+                        })
+                        .flat_map(|(_, cols)| cols.iter())
+                        .find(|c| c.name.eq_ignore_ascii_case(column))
+                        .and_then(|c| c.meta.clone())
+                });
+                OutCol { name: p.name, data_type: p.data_type, meta }
+            })
+            .collect()
     }
 }
 
@@ -724,7 +718,7 @@ pub fn complete(input: &str, cursor: usize, dialect: Dialect, cat: &Catalog) -> 
     let lc = cursor - span.start;
     let tokens: Vec<Token> = tokenize(local, d).into_iter().filter(|t| !t.is_trivia()).collect();
     let tree = Tree::build(&tokens);
-    let r = Resolver { tree: &tree, cat, d };
+    let r = Resolver { tree: &tree, input: local, dialect, cat, d };
 
     // The word being typed.
     let at_cursor = tokens.iter().find(|t| t.start < lc && lc <= t.end && t.is_name());

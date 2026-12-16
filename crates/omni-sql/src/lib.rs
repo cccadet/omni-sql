@@ -6,6 +6,7 @@ pub mod dialect;
 pub mod format;
 pub mod lexer;
 pub mod risk;
+mod scope;
 pub mod split;
 
 pub use complete::{complete, Catalog, Completion, CompletionItem, ItemKind};
