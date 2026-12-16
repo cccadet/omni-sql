@@ -172,6 +172,7 @@ impl Workspace {
             }
             QueryTabEvent::DatasetsChanged => this.explorer.update(cx, |e, cx| e.refresh_analysis(window, cx)),
             QueryTabEvent::OpenHistory => this.open_history(window, cx),
+            QueryTabEvent::ColumnComment => cx.notify(),
         });
         self._subs.push(sub);
         self.tabs.push(tab);
@@ -339,6 +340,7 @@ impl Workspace {
             }
             None => "No connection".into(),
         };
+        let comment = self.tabs.get(self.active).and_then(|t| t.read(cx).column_comment.clone());
         let production = conn.as_ref().and_then(|c| c.environment()).is_some_and(|e| e.eq_ignore_ascii_case("production"));
         // Connections that run on the local DuckDB engine show its memory limit.
         let analysis = conn.as_ref().is_some_and(|c| matches!(c.dialect, Dialect::DuckDb | Dialect::S3 | Dialect::MongoDb));
@@ -367,7 +369,8 @@ impl Workspace {
             .border_color(cx.theme().border)
             .bg(if production { cx.theme().danger.opacity(0.15) } else { cx.theme().secondary })
             .text_color(cx.theme().muted_foreground)
-            .child(div().flex_1().child(text))
+            .child(div().flex_shrink_0().child(text))
+            .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().children(comment))
             .children(memory)
             .child(format!("omni-sql {}", env!("CARGO_PKG_VERSION")))
     }
@@ -416,10 +419,18 @@ impl Render for Workspace {
                     )
                     .child({
                         let engine = self.engine.clone();
+                        let dialect = self.tabs.get(self.active).and_then(|t| t.read(cx).connection()).and_then(|id| self.engine.connection(&id)).map_or(Dialect::Postgres, |c| c.dialect);
                         Button::new("app-more").ghost().xsmall().icon(IconName::Ellipsis).tooltip("More").dropdown_menu(move |menu, _, _| {
-                            let engine = engine.clone();
+                            let e = engine.clone();
                             menu.item(PopupMenuItem::new("Background processes…").on_click(move |_, window, cx| {
-                                crate::info_dialogs::Processes::open(engine.clone(), window, cx);
+                                crate::info_dialogs::Processes::open(e.clone(), window, cx);
+                            }))
+                            .item(PopupMenuItem::new("Settings…").on_click({
+                                let engine = engine.clone();
+                                move |_, window, cx| {
+                                    let saved: std::rc::Rc<dyn Fn(&mut Window, &mut App)> = std::rc::Rc::new(|window, _| window.refresh());
+                                    crate::settings::SettingsDialog::open(engine.clone(), dialect, saved, window, cx);
+                                }
                             }))
                         })
                     })

@@ -359,7 +359,7 @@ Funções:
 15. Diálogo de criar tabela (`CREATE TABLE` por dialeto). **Feito (2026-12-16):** menu do schema "Create table…"; colunas com tipo e default sugeridos por dialeto, PK, NULL; mostra o SQL e abre numa aba.
 16. Diálogo de estrutura da tabela (colunas e índices, gera o SQL). **Feito (2026-12-16):** menu da tabela "Structure…": abas Columns (com descrição, FK e uma linha de exemplo), Indexes e DDL; "Edit…" gera ALTER TABLE ou os comandos de índice por dialeto e abre numa aba.
 17. Configurações: formatação (caixa, indentação), densidade, notificações,
-    versões beta, tabelas vinculadas, comentários de coluna.
+    versões beta, tabelas vinculadas, comentários de coluna. **Feito (2026-12-16), em parte:** "…" → "Settings…": caixa de palavras-chave, funções, tipos e identificadores e indentação (2, 4 ou tab, aplicados sobre a saída do polyglot com o lexer; o estilo "tabular" do sql-formatter não existe), densidade da grade, comentário da coluna sob o cursor na barra de status, tabelas vinculadas (esconde "Link for S3 joins…" quando desligado). Lê os valores do app anterior. Pendente: notificações do sistema (precisa de biblioteca, perguntar) e versões beta (depende do atualizador, item 23).
 18. Ambientes com cor por ambiente.
 
 Para o fim:

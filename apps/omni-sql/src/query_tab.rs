@@ -35,6 +35,8 @@ pub enum QueryTabEvent {
     DatasetsChanged,
     /// Show the query history.
     OpenHistory,
+    /// The column comment under the cursor changed (status bar).
+    ColumnComment,
 }
 
 /// Where a result goes in local analysis.
@@ -67,6 +69,10 @@ pub struct QueryTab {
     var_values: std::collections::HashMap<String, String>,
     /// Diagnostics shown in the editor, with their conversions.
     diags: crate::sql_diagnostics::Shared,
+    /// Comment of the column under the cursor, for the status bar.
+    pub column_comment: Option<String>,
+    /// Cursor and text length the comment was computed for.
+    comment_at: Option<(usize, usize)>,
     _table_sub: Option<Subscription>,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
@@ -108,6 +114,7 @@ impl QueryTab {
         });
         let sub = cx.subscribe(&editor, |this: &mut Self, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
+                this.comment_at = None;
                 this.check_sql(None, cx);
                 cx.emit(QueryTabEvent::Changed);
             }
@@ -126,10 +133,14 @@ impl QueryTab {
             mongo_sql: false,
             var_values: Default::default(),
             diags,
+            column_comment: None,
+            comment_at: None,
             _table_sub: None,
             focus: cx.focus_handle(),
             _subs: vec![sub],
         };
+        let observe = cx.observe(&this.editor, |this: &mut Self, _, cx| this.update_column_comment(cx));
+        this._subs.push(observe);
         this.check_sql(None, cx);
         this
     }
@@ -156,6 +167,29 @@ impl QueryTab {
 
     pub fn connection(&self) -> Option<String> {
         self.conn.lock().clone()
+    }
+
+    /// Looks up the comment of the column under the cursor in the cached catalog.
+    fn update_column_comment(&mut self, cx: &mut Context<Self>) {
+        let editor = self.editor.read(cx);
+        let key = (editor.cursor(), editor.value().len());
+        if self.comment_at == Some(key) {
+            return;
+        }
+        self.comment_at = Some(key);
+        let comment = match self.connection() {
+            Some(conn) if crate::settings::Settings::get(cx).column_comments => {
+                let text = editor.value().to_string();
+                let catalog = self.engine.catalog(&conn);
+                omni_sql::column_at(&text, key.0.min(text.len()), self.dialect(), &catalog)
+                    .and_then(|c| c.description.filter(|d| !d.trim().is_empty()).map(|d| format!("{}: {}", c.name, d.trim())))
+            }
+            _ => None,
+        };
+        if comment != self.column_comment {
+            self.column_comment = comment;
+            cx.emit(QueryTabEvent::ColumnComment);
+        }
     }
 
     pub fn sql(&self, cx: &App) -> String {
@@ -271,7 +305,7 @@ impl QueryTab {
 
     pub fn format(&mut self, _: &FormatSql, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.sql(cx);
-        let formatted = omni_sql::format_sql(&text, self.dialect());
+        let formatted = omni_sql::format_sql_with(&text, self.dialect(), &crate::settings::Settings::get(cx).format);
         if formatted != text {
             self.editor.update(cx, |e, cx| e.replace_all(formatted, window, cx));
         }
@@ -909,7 +943,7 @@ impl QueryTab {
                 .text_color(cx.theme().danger)
                 .child(msg)
                 .into_any_element(),
-            (_, Some((_, table))) if rs.has_columns() => DataTable::new(table).stripe(true).small().into_any_element(),
+            (_, Some((_, table))) if rs.has_columns() => DataTable::new(table).stripe(true).with_size(if crate::settings::Settings::get(cx).compact { gpui_kit::component::Size::XSmall } else { gpui_kit::component::Size::Small }).into_any_element(),
             _ => div()
                 .p_3()
                 .text_color(cx.theme().muted_foreground)
@@ -983,6 +1017,7 @@ impl QueryTab {
                         let view = cx.entity().downgrade();
                         // Mongo SQL mode's statement runs in DuckDB, not on the connection.
                         let rerunnable = !(self.mongo_sql && self.dialect() == Dialect::MongoDb);
+                        let linked = crate::settings::Settings::get(cx).linked_tables;
                         el.child(
                             Button::new("to-duckdb")
                                 .ghost()
@@ -1001,7 +1036,7 @@ impl QueryTab {
                                         .when(rerunnable, |menu| {
                                             menu.separator()
                                                 .item(item("Copy for S3 joins…", Destination::JoinCopy))
-                                                .item(item("Link for S3 joins…", Destination::JoinLink))
+                                                .when(linked, |menu| menu.item(item("Link for S3 joins…", Destination::JoinLink)))
                                         })
                                 }),
                         )

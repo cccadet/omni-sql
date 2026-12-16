@@ -20,6 +20,7 @@ mod query_tab;
 mod related;
 mod results;
 mod row_editor;
+mod settings;
 mod table_dialogs;
 mod workspace;
 
@@ -56,6 +57,7 @@ fn main() {
     gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(move |cx| {
         gpui_kit::init(cx);
         workspace::init(cx);
+        cx.set_global(settings::Settings::load(&engine));
         cx.bind_keys([KeyBinding::new("ctrl-q", Quit, None)]);
         cx.on_action(|_: &Quit, cx| cx.quit());
         let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);

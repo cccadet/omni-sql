@@ -1,0 +1,221 @@
+//! App settings kept in `omni-sql.db` (the old app's settings dialog):
+//! formatting, grid density, the column comment in the status bar and the
+//! experimental linked tables. Values saved by the previous app are read
+//! from its imported `legacy:` keys until changed here.
+
+use std::rc::Rc;
+
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Selectable as _, Sizable as _, WindowExt as _};
+use gpui_kit::*;
+use omni_core::Dialect;
+use omni_engine::Engine;
+use omni_sql::{Case, FormatOptions};
+use serde::de::DeserializeOwned;
+
+const FORMAT: &str = "format";
+const DENSITY: &str = "density";
+const COLUMN_COMMENTS: &str = "columnComments";
+const LINKED_TABLES: &str = "linkedTables";
+
+#[derive(Clone, PartialEq)]
+pub struct Settings {
+    pub format: FormatOptions,
+    pub compact: bool,
+    pub column_comments: bool,
+    pub linked_tables: bool,
+}
+
+impl Global for Settings {}
+
+/// A value the previous app saved, as imported from its localStorage.
+fn legacy<T: DeserializeOwned>(engine: &Engine, key: &str) -> Option<T> {
+    let raw = engine.store().setting::<String>(&format!("legacy:omni-sql:{key}"))?;
+    serde_json::from_str(&raw).ok().or_else(|| serde_json::from_value(serde_json::Value::String(raw)).ok())
+}
+
+impl Settings {
+    pub fn load(engine: &Engine) -> Self {
+        let s = engine.store();
+        Self {
+            format: s.setting(FORMAT).or_else(|| legacy(engine, "formatterSettings")).unwrap_or_default(),
+            compact: s.setting::<String>(DENSITY).or_else(|| legacy(engine, "density")).is_some_and(|d| d == "compact"),
+            column_comments: s.setting(COLUMN_COMMENTS).or_else(|| legacy::<bool>(engine, "statusBar:columnComments")).unwrap_or(true),
+            linked_tables: s.setting(LINKED_TABLES).or_else(|| legacy::<bool>(engine, "linkedTables")).unwrap_or(false),
+        }
+    }
+
+    fn save(&self, engine: &Engine) -> anyhow::Result<()> {
+        let s = engine.store();
+        s.set_setting(FORMAT, &self.format)?;
+        s.set_setting(DENSITY, &if self.compact { "compact" } else { "comfortable" })?;
+        s.set_setting(COLUMN_COMMENTS, &self.column_comments)?;
+        s.set_setting(LINKED_TABLES, &self.linked_tables)?;
+        Ok(())
+    }
+
+    pub fn get(cx: &App) -> &Self {
+        cx.global::<Self>()
+    }
+}
+
+const PREVIEW: &str = "select o.id, count(*) as total, cast(o.amount as decimal(10,2)) from orders o join users u on u.id = o.user_id where o.status in ('paid', 'sent') group by o.id";
+
+#[derive(Clone, Copy, PartialEq)]
+enum Section {
+    General,
+    Formatting,
+}
+
+pub struct SettingsDialog {
+    engine: Engine,
+    draft: Settings,
+    section: Section,
+    dialect: Dialect,
+    on_saved: Rc<dyn Fn(&mut Window, &mut App)>,
+}
+
+impl SettingsDialog {
+    pub fn open(engine: Engine, dialect: Dialect, on_saved: Rc<dyn Fn(&mut Window, &mut App)>, window: &mut Window, cx: &mut App) {
+        let draft = Settings::get(cx).clone();
+        let view = cx.new(|_| Self { engine, draft, section: Section::General, dialect, on_saved });
+        window.open_dialog(cx, move |dialog, _, _| dialog.title("Settings").w(px(760.)).child(view.clone()));
+    }
+
+    fn case_picker(id: &'static str, label: &'static str, value: Case, preserve: &'static str, set: fn(&mut FormatOptions, Case), cx: &mut Context<Self>) -> impl IntoElement {
+        let name = move |c: Case| match c {
+            Case::Preserve => preserve,
+            Case::Upper => "UPPER",
+            Case::Lower => "lower",
+        };
+        let view = cx.entity().downgrade();
+        h_flex().gap_2().child(div().w(px(150.)).text_sm().child(label)).child(Button::new(id).outline().small().label(name(value)).dropdown_menu(move |mut menu, _, _| {
+            for c in [Case::Preserve, Case::Upper, Case::Lower] {
+                let view = view.clone();
+                menu = menu.item(PopupMenuItem::new(name(c)).checked(c == value).on_click(move |_, _, cx| {
+                    view.update(cx, |this, cx| {
+                        set(&mut this.draft.format, c);
+                        cx.notify();
+                    })
+                    .ok();
+                }));
+            }
+            menu
+        }))
+    }
+
+    fn render_general(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let hint = |s: &'static str| div().pl_6().text_xs().text_color(cx.theme().muted_foreground).child(s);
+        v_flex()
+            .gap_3()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(div().w(px(150.)).text_sm().child("Grid density"))
+                    .child(Button::new("comfortable").small().label("Comfortable").selected(!self.draft.compact).on_click(cx.listener(|this, _, _, cx| {
+                        this.draft.compact = false;
+                        cx.notify();
+                    })))
+                    .child(Button::new("compact").small().label("Compact").selected(self.draft.compact).on_click(cx.listener(|this, _, _, cx| {
+                        this.draft.compact = true;
+                        cx.notify();
+                    }))),
+            )
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(Checkbox::new("column-comments").label("Show the comment of the column under the cursor in the status bar").checked(self.draft.column_comments).on_click(cx.listener(
+                        |this, v: &bool, _, cx| {
+                            this.draft.column_comments = *v;
+                            cx.notify();
+                        },
+                    )))
+                    .child(hint("Read from the cached metadata; nothing is queried.")),
+            )
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(Checkbox::new("linked-tables").label("Linked tables for S3 joins (experimental)").checked(self.draft.linked_tables).on_click(cx.listener(|this, v: &bool, _, cx| {
+                        this.draft.linked_tables = *v;
+                        cx.notify();
+                    })))
+                    .child(hint("Adds \"Link for S3 joins…\" to a result: each S3 query reads the rows it needs from the source connection.")),
+            )
+    }
+
+    fn render_formatting(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let f = self.draft.format.clone();
+        let preview = omni_sql::format_sql_with(PREVIEW, self.dialect, &f);
+        let indent_label = if f.use_tabs { "Tab".to_string() } else { format!("{} spaces", f.tab_width) };
+        let view = cx.entity().downgrade();
+        v_flex()
+            .gap_2()
+            .child(Self::case_picker("kw-case", "Keywords", f.keyword_case, "As formatted (UPPER)", |o, c| o.keyword_case = c, cx))
+            .child(Self::case_picker("fn-case", "Functions", f.function_case, "As formatted (UPPER)", |o, c| o.function_case = c, cx))
+            .child(Self::case_picker("type-case", "Data types", f.data_type_case, "As formatted", |o, c| o.data_type_case = c, cx))
+            .child(Self::case_picker("id-case", "Identifiers", f.identifier_case, "As written", |o, c| o.identifier_case = c, cx))
+            .child(h_flex().gap_2().child(div().w(px(150.)).text_sm().child("Indent")).child(Button::new("indent").outline().small().label(indent_label).dropdown_menu(move |mut menu, _, _| {
+                for (label, tabs, width) in [("2 spaces", false, 2u8), ("4 spaces", false, 4), ("Tab", true, f.tab_width)] {
+                    let view = view.clone();
+                    menu = menu.item(PopupMenuItem::new(label).checked(f.use_tabs == tabs && (tabs || f.tab_width == width)).on_click(move |_, _, cx| {
+                        view.update(cx, |this, cx| {
+                            this.draft.format.use_tabs = tabs;
+                            this.draft.format.tab_width = width;
+                            cx.notify();
+                        })
+                        .ok();
+                    }));
+                }
+                menu
+            })))
+            .child(div().text_xs().text_color(cx.theme().muted_foreground).child("Identifier case changes unquoted names; databases that compare names by case may then not find them."))
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(div().text_sm().child(format!("Preview ({})", self.dialect.label())))
+                    .child(div().id("fmt-preview").max_h(px(220.)).overflow_y_scroll().p_2().rounded_md().bg(cx.theme().secondary).font_family("monospace").text_xs().whitespace_normal().child(preview)),
+            )
+    }
+}
+
+impl Render for SettingsDialog {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let section = self.section;
+        let tab = |id: &'static str, label: &'static str, s: Section, cx: &mut Context<Self>| {
+            Button::new(id).ghost().small().label(label).selected(section == s).on_click(cx.listener(move |this, _, _, cx| {
+                this.section = s;
+                cx.notify();
+            }))
+        };
+        let body = match section {
+            Section::General => self.render_general(cx).into_any_element(),
+            Section::Formatting => self.render_formatting(cx).into_any_element(),
+        };
+        v_flex()
+            .gap_3()
+            .child(
+                h_flex()
+                    .gap_4()
+                    .items_start()
+                    .child(v_flex().w(px(140.)).gap_1().child(tab("sec-general", "General", Section::General, cx)).child(tab("sec-format", "Formatting", Section::Formatting, cx)))
+                    .child(div().flex_1().min_h(px(320.)).child(body)),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .justify_end()
+                    .child(Button::new("set-cancel").outline().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
+                    .child(Button::new("set-save").primary().label("Save").on_click(cx.listener(|this, _, window, cx| {
+                        if let Err(e) = this.draft.save(&this.engine) {
+                            window.push_notification(format!("Could not save the settings: {e:#}"), cx);
+                            return;
+                        }
+                        cx.set_global(this.draft.clone());
+                        window.close_dialog(cx);
+                        (this.on_saved)(window, cx);
+                    }))),
+            )
+    }
+}
