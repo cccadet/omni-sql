@@ -1,0 +1,135 @@
+# Layout 0: avaliação do design antigo e propostas
+
+Etapa 10, item 0 do plano ([NATIVE_ARCHITECTURE.md](NATIVE_ARCHITECTURE.md),
+"Layout"). **Ponto de parada:** nada daqui é implementado antes da confirmação
+do usuário. Base: capturas do app antigo (React/Fluent, em `website/assets`) e
+do app nativo atual (2026-12-16, perfil de teste, fixture Oracle).
+
+## O que comparar
+
+| App antigo (Tauri/React) | App nativo hoje (GPUI) |
+| --- | --- |
+| ![Resultado no app antigo](../website/assets/features/query-results.png) | ![App nativo, tema escuro](images/layout/native-dark.png) |
+| ![Proposta do MCP e explorer no app antigo](../website/assets/features/mcp-review.png) | ![App nativo, tema claro](images/layout/native-light.png) |
+
+(A marca "Ativar o Windows" no canto da captura nativa é do Windows, não do app.)
+
+## App antigo: o que funcionava
+
+1. **Conexão sempre visível com ambiente:** cabeçalho com
+   `Sales (PostgreSQL) · omni_demo · Development · Connected`; o selo de
+   ambiente avisava onde se estava.
+2. **Aba com contexto:** título e subtítulo (`SQL 1 / PostgreSQL · Sales`).
+3. **Explorer rico:** tabelas abrem colunas com PK/FK e tipo alinhado à
+   direita, e índices; ações por tabela no hover; "synced 6m ago" e busca com
+   `Ctrl+P`.
+4. **Grade:** ícone de tipo no cabeçalho (`abc`, `123`), lápis em colunas
+   editáveis, "Pending changes", resultados em abas Data / Messages / Plan.
+5. **Run como ação primária** (cor de destaque), limite de linhas visível.
+6. **Barra de status útil:** linhas · colunas · tempo, `Ln/Col`, MCP com ponto
+   de estado.
+7. **Revisão do MCP** lado a lado (original × proposto), resumo "8 removidas ·
+   4 adicionadas" e o aviso "nada roda até Apply".
+
+## App antigo: o que não funcionava
+
+1. **Informação repetida três vezes:** conexão e estado no cabeçalho, de novo na
+   toolbar ("DuckDB") e de novo na barra de status.
+2. **Cabeçalho de marca** ("omni-sql / One IDE for every database") gastava
+   ~50 px verticais em toda tela.
+3. **Toolbar lotada e mista:** Run, Explain, limite, Open saved tab, Save Tab,
+   conexão, Import file e cinco ícones sem rótulo à direita (configurações,
+   painéis, histórico, menu) que ninguém sabe o que fazem.
+4. **Barra da grade pesada:** cinco botões grandes (Columns, Apply, Analyze
+   locally, Export, Export full CSV) disputando com o filtro.
+5. **Truncamento:** subtítulos de aba (`Sales (Postgı`), nomes de índice
+   (`idx_orders_c...`), sem tooltip consistente.
+6. **Contraste baixo** em textos secundários ("Row limit", "synced 6m ago",
+   tipos no explorer).
+7. **Diff do MCP com blocos inteiros vermelho/verde**, que escondem o que mudou.
+
+## App nativo hoje: diagnóstico
+
+Bom: uma linha de toolbar, carrega rápido, tema escuro coerente na área do app,
+`NULL` em itálico, motivo de "somente leitura" visível, chip de conexão por aba.
+
+Problemas encontrados:
+
+1. **Barra de título do Windows branca no tema escuro** (não segue o tema).
+2. **Abas sem contexto e com nomes repetidos** ("Plan", "Plan"); Explain abre
+   uma aba nova em vez de mostrar o plano nos resultados.
+3. **Sem ambiente nem cor de produção** em lugar nenhum da tela principal
+   (só no diálogo do MCP).
+4. **Botão Run claro/pálido no escuro**, parece desabilitado; `Cancel` aparece
+   desabilitado o tempo todo.
+5. **Sem limite de linhas** na toolbar.
+6. **Grade:** números alinhados à esquerda, sem ícone de tipo no cabeçalho, sem
+   coluna de número de linha, linhas vazias listradas preenchendo o painel.
+7. **Explorer:** barra fixa de 280 px; tabelas abrem colunas, mas sem PK/FK,
+   tipo nem índices; sem agrupamento Tabelas/Views/Funções; sem estado da conexão
+   (ponto) nem sincronização por conexão.
+8. **`MCP` e tema espremidos** no canto da barra de abas.
+9. **Barra de status:** só conexão e versão; sem `Ln/Col`, linhas/tempo, MCP.
+10. **Diálogos:** rótulo do dropdown de conexão centralizado com o chevron;
+    histórico do MCP sem alinhamento monoespaçado.
+11. **Janela** pode abrir parcialmente fora da tela e não guarda tamanho
+    (item 2 do plano).
+
+## Propostas (para aprovar, mudar ou recusar uma a uma)
+
+**P1. Estrutura em dock** (itens 1 e 2 do plano). Explorer à esquerda, abas de
+editor no centro, painel de resultados embaixo; todos redimensionáveis e
+recolhíveis; layout, tamanho e posição da janela salvos no `omni-sql.db` e
+corrigidos se ficarem fora da tela.
+
+**P2. Barra de título própria, no tema.** Uma faixa única de ~36 px com logo,
+menu (Arquivo/Editar/Ver/Ajuda), conexão ativa com selo de ambiente, MCP com
+ponto de estado e alternador de tema, mais os botões da janela. Some o
+cabeçalho de marca e a duplicação. *Alternativa mais simples:* manter a barra
+do Windows e só pedir o modo escuro dela.
+
+**P3. Abas com contexto.** Título + ponto colorido do ambiente + ícone do
+banco; subtítulo/tooltip com `conexão · banco`; indicador de não salvo; nomes
+únicos ("Query 8"), nada de abas "Plan".
+
+**P4. Toolbar do editor enxuta.** Esquerda: `Run` (cor de destaque, com
+`Ctrl+Enter` no tooltip), `Run script`, `Explain`, `Format`; `Cancel` só
+aparece durante a execução. Depois: limite de linhas. Direita: seletor de
+conexão com selo de ambiente. Salvar/abrir/importar vão para menu e paleta de
+comandos, não para a toolbar.
+
+**P5. Painel de resultados com abas** Data / Messages / Plan. Cabeçalho com
+ícone de tipo e lápis quando editável; números à direita com dígitos de
+largura fixa; coluna de número de linha; sem linhas vazias falsas. Rodapé:
+`5 linhas · 96 ms · somente leitura: JOIN` à esquerda; ações compactas
+(Filtrar, Para DuckDB, Exportar) à direita, com ícone e rótulo curto.
+
+**P6. Explorer completo.** Conexão (ponto de estado + cor do ambiente) →
+schema → Tabelas/Views/Funções com contagem → colunas (PK/FK, tipo à direita)
+→ índices. Busca `Ctrl+P` no topo; "sincronizado há X" no hover da conexão;
+ações da tabela (abrir, SELECT, para DuckDB) no hover e no menu de contexto.
+
+**P7. Barra de status única.** Esquerda: conexão · ambiente · sincronização.
+Direita: `Ln/Col`, linhas · tempo da última execução, MCP (ponto + pedidos
+pendentes), versão. É o único lugar com essas informações, além da barra de
+título.
+
+**P8. Diálogos.** Revisão do MCP lado a lado com destaque por linha (fundo
+suave só nas linhas alteradas) e SQL colorido; dropdowns com rótulo à esquerda;
+histórico do MCP em colunas alinhadas.
+
+**P9. Linguagem visual.** Manter o âmbar da marca como cor de destaque (Run,
+aba ativa, foco). Cores de ambiente fixas: produção vermelho, homologação
+âmbar, desenvolvimento verde, outros cinza. Texto secundário com contraste
+AA (4,5:1). Densidade compacta (linhas de 24 px) como padrão.
+
+## Decisões que preciso de você
+
+1. Quais propostas (P1–P9) entram, e em que ordem.
+2. P2: barra de título própria ou a do Windows em modo escuro?
+3. P5: o plano dentro dos resultados (aba Plan) ou em aba de editor, como hoje?
+4. P9: manter o âmbar da marca e essas cores de ambiente?
+5. Algo do app antigo que você usava e não está aqui?
+
+Depois da sua resposta: itens 1 a 3 do plano (dock, persistência, revisão
+visual com capturas) e, por fim, os testes de IME e NVDA com você.
