@@ -84,6 +84,11 @@ macro_rules! panel {
             fn inner_padding(&self, _: &App) -> bool {
                 false
             }
+            // Each panel carries its own header, as in the old app: no
+            // "Explorer" / "Editor" / "Results" bar above it.
+            fn title_bar(&self, _: &App) -> bool {
+                false
+            }
         }
     };
 }

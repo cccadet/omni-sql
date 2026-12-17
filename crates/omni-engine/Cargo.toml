@@ -6,6 +6,9 @@ rust-version.workspace = true
 license.workspace = true
 description = "omni-sql engine: connections, sessions, metadata and query execution on a Tokio runtime"
 
+[features]
+bundled-duckdb = ["omni-analysis/bundled-duckdb"]
+
 [dependencies]
 omni-core.workspace = true
 omni-drivers.workspace = true

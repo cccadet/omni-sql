@@ -249,6 +249,11 @@ fn constant_row_limit(reader: &Connection, sql: &str) -> Option<usize> {
             None | Some(JsonValue::Null) => Some(None),
             Some(expression) => {
                 if expression.get("class").and_then(JsonValue::as_str) != Some("CONSTANT") { return None; }
+                // DuckDB 2 serializes constants as {"literal": {"kind", "text"}}.
+                if let Some(literal) = expression.get("literal") {
+                    if !literal.get("kind").and_then(JsonValue::as_str).is_some_and(|kind| kind.contains("INT")) { return None; }
+                    return literal.get("text").and_then(JsonValue::as_str)?.parse().ok().map(Some);
+                }
                 let value = expression.get("value")?;
                 if value.get("is_null").and_then(JsonValue::as_bool) == Some(true) { return None; }
                 value.get("value").and_then(|number| number.as_u64().or_else(|| number.as_str()?.parse().ok())).map(Some)
@@ -595,7 +600,7 @@ fn join_partner(reader: &Connection, sql: &str, relation_name: &str, linked: &[S
     let mut walk = TreeWalk { linked, refs: Vec::new(), nested_cte: false };
     walk.walk(root, "/root", &cte_names, true);
     for (index, cte) in ctes.iter().enumerate() {
-        walk.walk(cte.get("value")?.get("query")?.get("node")?, &format!("/cte/{index}"), &cte_names[..index], false);
+        walk.walk(cte_body(cte)?, &format!("/cte/{index}"), &cte_names[..index], false);
     }
     if walk.nested_cte { return None; }
     let relation = relation_name.to_ascii_lowercase();
@@ -609,7 +614,7 @@ fn join_partner(reader: &Connection, sql: &str, relation_name: &str, linked: &[S
     let side = if let Some(rest) = direct.pointer.strip_prefix("/cte/") {
         let (index, suffix) = rest.split_once('/').map_or((rest, ""), |(index, suffix)| (index, suffix));
         let index = index.parse::<usize>().ok()?;
-        let body = ctes.get(index)?.get("value")?.get("query")?.get("node")?;
+        let body = cte_body(ctes.get(index)?)?;
         if !is_passthrough_cte(body, &format!("/{suffix}")) { return None; }
         let cte = cte_names.get(index)?.to_ascii_lowercase();
         let uses = walk.refs.iter().filter(|item| item.target == RefTarget::Cte(cte.clone())).collect::<Vec<_>>();
@@ -660,6 +665,12 @@ fn join_partner(reader: &Connection, sql: &str, relation_name: &str, linked: &[S
     let key_sql = if keys_blocked { None } else { key_query(reader, root, other, other_column) };
     if key_sql.is_none() && partner.is_none() { return None; }
     Some(JoinPartner { linked_column, key_sql, partner })
+}
+
+/// Query node of a `cte_map` entry: `value.query_node` in DuckDB 2, `value.query.node` before.
+fn cte_body(cte: &JsonValue) -> Option<&JsonValue> {
+    let value = cte.get("value")?;
+    value.get("query_node").or_else(|| value.get("query")?.get("node"))
 }
 
 fn key_query(reader: &Connection, root: &JsonValue, other: &JsonValue, other_column: JsonValue) -> Option<String> {

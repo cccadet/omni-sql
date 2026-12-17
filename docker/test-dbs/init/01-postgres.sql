@@ -33,6 +33,16 @@ CREATE TABLE order_items (
     unit_price  NUMERIC(10, 2) NOT NULL
 );
 
+-- ── Comentários (dica no cabeçalho do grid e na barra de status) ──
+
+COMMENT ON TABLE customers IS 'Clientes cadastrados';
+COMMENT ON COLUMN customers.name IS 'Nome completo do cliente';
+COMMENT ON COLUMN customers.email IS 'E-mail único, usado no login';
+COMMENT ON COLUMN customers.city IS 'Cidade de entrega';
+COMMENT ON COLUMN orders.customer_id IS 'Cliente que fez o pedido';
+COMMENT ON COLUMN orders.total IS 'Valor total do pedido em reais';
+COMMENT ON COLUMN products.price IS 'Preço unitário em reais';
+
 -- ── Dados ──
 
 INSERT INTO customers (name, email, city) VALUES

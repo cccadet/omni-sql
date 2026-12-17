@@ -6,8 +6,7 @@ use std::rc::Rc;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, IconName, WindowExt as _};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Sizable as _, WindowExt as _};
 use gpui_kit::*;
 use gpui_kit::component::Disableable as _;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -37,6 +36,10 @@ pub struct ConnectionDialog {
     dialect: Dialect,
     label: Entity<InputState>,
     endpoint: Entity<InputState>,
+    /// Host, port and database of the networked databases.
+    host: Entity<InputState>,
+    port: Entity<InputState>,
+    database: Entity<InputState>,
     user: Entity<InputState>,
     password: Entity<InputState>,
     /// Environment id (or a value saved before environments had ids).
@@ -73,21 +76,22 @@ impl ConnectionDialog {
             let on_saved = on_saved.clone();
             dialog
                 .title(title)
-                .w(px(560.))
+                .w(px(680.))
                 .child(form.clone())
                 .footer(
                     h_flex()
+                        .w_full()
                         .gap_2()
-                        .justify_end()
                         .child(
                             Button::new("test")
                                 .outline()
-                                .label("Test")
+                                .label("Test connection")
                                 .disabled(busy)
                                 .on_click(move |_, window, cx| f1.update(cx, |f, cx| f.test(window, cx))),
                         )
+                        .child(div().flex_1())
                         .child(Button::new("cancel").ghost().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
-                        .child(Button::new("save").primary().label("Save").disabled(busy).on_click(move |_, window, cx| {
+                        .child(Button::new("save").primary().label("Save connection").disabled(busy).on_click(move |_, window, cx| {
                             let saved = f2.update(cx, |f, cx| f.save(window, cx));
                             if let Some(id) = saved {
                                 window.close_dialog(cx);
@@ -111,6 +115,10 @@ impl ConnectionDialog {
         };
         let buckets: Vec<String> = serde_json::from_str(&text("buckets")).unwrap_or_default();
         let endpoint = input("", &if buckets.is_empty() { c.endpoint.clone() } else { buckets.join(" ") }, window, cx);
+        let (h, p, d) = if networked(c.dialect) { split_endpoint(&c.endpoint) } else { Default::default() };
+        let host = input("e.g. 127.0.0.1", &h, window, cx);
+        let port = input("", &p, window, cx);
+        let database = input("", &d, window, cx);
         let region = input("us-east-1", &text("region"), window, cx);
         let s3_endpoint = input("http://localhost:9000  (empty for AWS)", &text("endpoint"), window, cx);
         let jar_path = input("C:\\drivers\\vendor-jdbc.jar", &text("jarPath"), window, cx);
@@ -139,6 +147,9 @@ impl ConnectionDialog {
             },            existing,
             label,
             endpoint,
+            host,
+            port,
+            database,
             user,
             password,
             environment,
@@ -166,12 +177,25 @@ impl ConnectionDialog {
             d => format!("host:{}/database  or  {}://…", d.default_port().unwrap_or(0), if d == Dialect::Postgres { "postgres" } else { "mysql" }),
         };
         self.endpoint.update(cx, |s, cx| s.set_placeholder(hint, window, cx));
+        let port = self.dialect.default_port().map(|p| p.to_string()).unwrap_or_default();
+        self.port.update(cx, |s, cx| s.set_placeholder(port, window, cx));
+        let database = match self.dialect {
+            Dialect::Postgres => "e.g. postgres",
+            Dialect::Oracle => "e.g. XEPDB1",
+            Dialect::SqlServer => "e.g. master (optional)",
+            _ => "optional",
+        };
+        self.database.update(cx, |s, cx| s.set_placeholder(database, window, cx));
     }
 
     fn config(&self, cx: &App) -> Result<ConnectionConfig, String> {
         let mut c = self.existing.clone().unwrap_or_else(|| ConnectionConfig::new(self.dialect));
         c.dialect = self.dialect;
-        c.endpoint = self.endpoint.read(cx).value().trim().to_string();
+        c.endpoint = if networked(self.dialect) {
+            join_endpoint(self.host.read(cx).value().as_ref(), self.port.read(cx).value().as_ref(), self.database.read(cx).value().as_ref())
+        } else {
+            self.endpoint.read(cx).value().trim().to_string()
+        };
         c.user = self.user.read(cx).value().trim().to_string();
         match self.dialect {
             // The local datasets: nothing to connect to.
@@ -311,121 +335,232 @@ impl ConnectionDialog {
         .detach();
     }
 
-    /// A labelled dropdown over `choices` (value, label) bound to one field.
-    fn choice(
-        &self,
-        id: &'static str,
-        label: &'static str,
-        current: &'static str,
-        choices: &'static [(&'static str, &'static str)],
-        set: fn(&mut Self, &'static str),
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let view = cx.entity().downgrade();
-        let shown = choices.iter().find(|(v, _)| *v == current).map_or(current, |(_, l)| l);
-        v_flex().gap_1().child(div().text_sm().child(label)).child(
-            Button::new(id).outline().label(shown).icon(IconName::ChevronDown).dropdown_menu(move |mut menu, _, _| {
-                for (value, text) in choices {
-                    let view = view.clone();
-                    menu = menu.item(PopupMenuItem::new(*text).checked(*value == current).on_click(move |_, _, cx| {
-                        view.update(cx, |this, cx| {
-                            set(this, value);
-                            cx.notify();
-                        })
-                        .ok();
-                    }));
-                }
-                menu
-            }),
-        )
-    }
-
-    fn environment_picker(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let list = crate::environments::Environments::get(cx).to_vec();
-        let current = self.environment.clone();
-        let found = current.as_ref().and_then(|v| list.iter().find(|e| &e.id == v || e.name().eq_ignore_ascii_case(v)).cloned());
-        let shown: AnyElement = match (&current, &found) {
-            (_, Some(e)) => h_flex().gap_2().child(crate::environments::dot(e.color)).child(e.name()).into_any_element(),
-            (Some(v), None) => div().child(format!("{v} (not defined)")).into_any_element(),
-            (None, None) => div().child("None").into_any_element(),
-        };
-        let view = cx.entity().downgrade();
-        let engine = self.engine.clone();
-        v_flex().gap_1().child(div().text_sm().child("Environment")).child(
-            Button::new("environment").outline().child(h_flex().gap_2().child(shown).child(gpui_kit::component::Icon::new(IconName::ChevronDown))).dropdown_menu(move |mut menu, _, _| {
-                let pick = |value: Option<String>, view: WeakEntity<Self>| {
-                    move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-                        view.update(cx, |this, cx| {
-                            this.environment = value.clone();
-                            cx.notify();
-                        })
-                        .ok();
-                    }
-                };
-                menu = menu.item(PopupMenuItem::new("None").checked(current.is_none()).on_click(pick(None, view.clone())));
-                for e in &list {
-                    let checked = found.as_ref().is_some_and(|f| f.id == e.id);
-                    menu = menu.item(PopupMenuItem::new(e.name()).checked(checked).on_click(pick(Some(e.id.clone()), view.clone())));
-                }
-                let (view, engine) = (view.clone(), engine.clone());
-                menu.separator().item(PopupMenuItem::new("Manage environments…").on_click(move |_, window, cx| {
-                    let view = view.clone();
-                    let saved: crate::settings::OnSaved = Rc::new(move |window, cx| {
-                        view.update(cx, |_, cx| cx.notify()).ok();
-                        window.refresh();
-                    });
-                    crate::environments::EnvironmentsDialog::open(engine.clone(), saved, window, cx);
-                }))
-            }),
-        )
-    }
-
     fn field(label: &str, input: &Entity<InputState>) -> impl IntoElement {
         v_flex().gap_1().child(div().text_sm().child(label.to_string())).child(Input::new(input))
     }
 }
 
-impl Render for ConnectionDialog {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+/// Host, port and database are separate fields for these, as in the old app.
+fn networked(d: Dialect) -> bool {
+    matches!(d, Dialect::Postgres | Dialect::MySql | Dialect::MariaDb | Dialect::SqlServer | Dialect::Oracle)
+}
+
+/// `host:port/database` split into its fields; a URL or a connection string
+/// stays whole in the host field.
+fn split_endpoint(endpoint: &str) -> (String, String, String) {
+    let e = endpoint.trim();
+    if e.contains("://") || e.contains(';') {
+        return (e.to_string(), String::new(), String::new());
+    }
+    let (hostport, db) = e.split_once('/').unwrap_or((e, ""));
+    match hostport.rsplit_once(':') {
+        Some((h, p)) if !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()) => (h.to_string(), p.to_string(), db.to_string()),
+        _ => (hostport.to_string(), String::new(), db.to_string()),
+    }
+}
+
+fn join_endpoint(host: &str, port: &str, db: &str) -> String {
+    let (host, port, db) = (host.trim(), port.trim(), db.trim());
+    let mut e = host.to_string();
+    if !port.is_empty() {
+        e.push(':');
+        e.push_str(port);
+    }
+    if !db.is_empty() {
+        e.push('/');
+        e.push_str(db);
+    }
+    e
+}
+
+impl ConnectionDialog {
+    /// A row of buttons, one selected, as the old app's segmented controls.
+    fn segmented(&self, id: &'static str, current: &str, choices: &[(&'static str, &'static str)], set: fn(&mut Self, &'static str), cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        h_flex()
+            .flex_wrap()
+            .gap_0p5()
+            .p_0p5()
+            .rounded_md()
+            .border_1()
+            .border_color(theme.border)
+            .children(choices.iter().enumerate().map(|(i, (value, label))| {
+                let selected = *value == current;
+                let value = *value;
+                div()
+                    .id((id, i))
+                    .px_2()
+                    .py_0p5()
+                    .rounded_sm()
+                    .text_sm()
+                    .cursor_pointer()
+                    .when(selected, |el| el.bg(theme.secondary_active).font_weight(FontWeight::SEMIBOLD))
+                    .when(!selected, |el| el.text_color(theme.muted_foreground).hover(|s| s.bg(theme.list_hover)))
+                    .child(*label)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        set(this, value);
+                        cx.notify();
+                    }))
+            }))
+    }
+
+    /// Environment as a segmented row: none, each defined environment with
+    /// its color, and a link to manage them.
+    fn environment_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let list = crate::environments::Environments::get(cx).to_vec();
+        let current = self.environment.clone();
+        let found = current.as_ref().and_then(|v| list.iter().find(|e| &e.id == v || e.name().eq_ignore_ascii_case(v)).map(|e| e.id.clone()));
+        let item = |i: usize, label: AnyElement, value: Option<String>, selected: bool, cx: &mut Context<Self>| {
+            div()
+                .id(("env", i))
+                .px_2()
+                .py_0p5()
+                .rounded_sm()
+                .text_sm()
+                .cursor_pointer()
+                .when(selected, |el| el.bg(theme.secondary_active).font_weight(FontWeight::SEMIBOLD))
+                .when(!selected, |el| el.text_color(theme.muted_foreground).hover(|s| s.bg(theme.list_hover)))
+                .child(label)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.environment = value.clone();
+                    cx.notify();
+                }))
+        };
+        let mut items = vec![item(0, div().child("Not specified").into_any_element(), None, current.is_none(), cx)];
+        for (i, e) in list.iter().enumerate() {
+            let label = h_flex().gap_1p5().child(crate::environments::dot(e.color)).child(e.name()).into_any_element();
+            items.push(item(i + 1, label, Some(e.id.clone()), found.as_deref() == Some(e.id.as_str()), cx));
+        }
+        let engine = self.engine.clone();
         let view = cx.entity().downgrade();
+        v_flex()
+            .gap_1()
+            .child(
+                h_flex()
+                    .child(div().flex_1().text_sm().font_weight(FontWeight::SEMIBOLD).child("Environment"))
+                    .child(Button::new("manage-env").ghost().xsmall().label("Environments…").on_click(move |_, window, cx| {
+                        let view = view.clone();
+                        let saved: crate::settings::OnSaved = Rc::new(move |window, cx| {
+                            view.update(cx, |_, cx| cx.notify()).ok();
+                            window.refresh();
+                        });
+                        crate::environments::EnvironmentsDialog::open(engine.clone(), saved, window, cx);
+                    })),
+            )
+            .child(h_flex().flex_wrap().gap_0p5().p_0p5().rounded_md().border_1().border_color(theme.border).children(items))
+    }
+
+    fn section(title: &'static str, cx: &App) -> impl IntoElement {
+        div().pt_1().text_xs().font_weight(FontWeight::BOLD).text_color(cx.theme().muted_foreground).child(title)
+    }
+}
+
+impl Render for ConnectionDialog {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _ = window;
+        let theme = cx.theme().clone();
         let dialect = self.dialect;
+        let amber = crate::chrome::amber();
+        // 1 · the type, as a grid of tiles with each database's logo.
+        let tiles = SUPPORTED.iter().map(|&d| {
+            let selected = d == dialect;
+            h_flex()
+                .id(("dialect", d as usize))
+                .gap_2()
+                .px_2()
+                .h(px(32.))
+                .rounded_md()
+                .border_1()
+                .border_color(if selected { amber } else { theme.border })
+                .when(selected, |el| el.bg(amber.opacity(0.1)))
+                .cursor_pointer()
+                .hover(|s| s.bg(theme.list_hover))
+                .text_sm()
+                .child(crate::chrome::dialect_logo(d, px(16.)))
+                .child(div().truncate().child(d.label()))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if this.dialect != d {
+                        this.dialect = d;
+                        this.status = None;
+                        this.update_placeholder(window, cx);
+                        cx.notify();
+                    }
+                }))
+        });
+        let grid = div().grid().grid_cols(4).gap_2().children(tiles);
+        let access_help = match self.mcp_access {
+            "off" => "Hidden from AI agents connected through MCP.",
+            "read" => "MCP clients can read the schema and run SELECT queries; writes are refused.",
+            _ => "MCP clients can run any SQL; each statement still needs your approval unless approval says otherwise.",
+        };
+        let approval_help = match self.mcp_approval {
+            "autoRead" => "SELECT runs without asking, in a read-only transaction. Everything else asks.",
+            "auto" => "Any SQL the access allows runs without asking. Destructive SQL (DROP, TRUNCATE, DELETE or UPDATE without WHERE) always asks.",
+            _ => "Every statement waits for your approval in the window. Every request stays in the MCP history.",
+        };
+        let muted = |text: &'static str| div().text_xs().text_color(theme.muted_foreground).child(text);
+        // The test or save result on top, where it is seen without scrolling.
+        let status = self.status.as_ref().map(|(ok, msg)| {
+            let color = if *ok { theme.success } else { theme.danger };
+            div().px_3().py_2().rounded_md().border_1().border_color(color.opacity(0.5)).bg(color.opacity(0.1)).text_sm().text_color(color).child(msg.clone())
+        });
         v_flex()
             .gap_3()
+            .children(status)
+            .child(Self::section("1 · DATABASE TYPE", cx))
+            .child(grid)
+            .child(muted("Local DuckDB holds the datasets of local analysis (results, files, tables copied for joins)."))
+            .child(Self::section("2 · DETAILS", cx))
             .child(
-                v_flex().gap_1().child(div().text_sm().child("Database")).child(
-                    Button::new("dialect")
-                        .outline()
-                        .label(dialect.label())
-                        .icon(IconName::ChevronDown)
-                        .dropdown_menu(move |mut menu, _, _| {
-                            for d in SUPPORTED {
-                                let view = view.clone();
-                                menu = menu.item(PopupMenuItem::new(d.label()).checked(d == dialect).on_click(move |_, window, cx| {
-                                    view.update(cx, |this, cx| {
-                                        this.dialect = d;
-                                        this.status = None;
-                                        this.update_placeholder(window, cx);
-                                        cx.notify();
-                                    })
-                                    .ok();
-                                }));
-                            }
-                            menu
-                        }),
-                ),
+                h_flex()
+                    .gap_3()
+                    .items_start()
+                    .child(div().flex_1().child(Self::field("Name", &self.label)))
+                    .child(div().flex_1().child(self.environment_row(cx))),
             )
-            .child(Self::field("Name", &self.label))
-            .when(dialect == Dialect::DuckDb, |el| {
-                el.child(div().text_sm().text_color(cx.theme().muted_foreground).child(
-                    "The datasets imported on this computer: query results, files and tables copied for joins. They are kept in local.duckdb.",
-                ))
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("MCP access"))
+                    .child(h_flex().child(self.segmented("mcp-access", self.mcp_access, &[("off", "Off"), ("read", "Read-only"), ("write", "Read and write")], |this, v| this.mcp_access = v, cx)))
+                    .child(muted(access_help)),
+            )
+            .when(self.mcp_access != "off", |el| {
+                el.child(
+                    v_flex()
+                        .gap_1()
+                        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("MCP approval"))
+                        .child(h_flex().child(self.segmented(
+                            "mcp-approval",
+                            self.mcp_approval,
+                            &[("ask", "Always ask"), ("autoRead", "Auto-approve SELECT"), ("auto", "Full permission")],
+                            |this, v| this.mcp_approval = v,
+                            cx,
+                        )))
+                        .child(muted(approval_help)),
+                )
             })
-            .when(dialect != Dialect::DuckDb, |el| {
+            .when(dialect == Dialect::DuckDb, |el| {
+                el.child(muted("The datasets imported on this computer: query results, files and tables copied for joins. They are kept in local.duckdb."))
+            })
+            .when(networked(dialect), |el| {
+                el.child(
+                    h_flex()
+                        .gap_3()
+                        .child(div().flex_1().child(Self::field("Host", &self.host)))
+                        .child(div().w(px(110.)).child(Self::field("Port", &self.port))),
+                )
+                .child(Self::field(if dialect == Dialect::Oracle { "Service" } else { "Database" }, &self.database))
+            })
+            .when(!networked(dialect) && dialect != Dialect::DuckDb, |el| {
                 el.child(Self::field(
                     match dialect {
                         Dialect::Sqlite => "File",
                         Dialect::S3 => "Buckets",
                         Dialect::Jdbc => "JDBC URL",
+                        Dialect::MongoDb => "Connection string",
+                        Dialect::Odbc => "DSN or connection string",
                         _ => "Server",
                     },
                     &self.endpoint,
@@ -434,7 +569,7 @@ impl Render for ConnectionDialog {
             .when(dialect == Dialect::S3, |el| {
                 el.child(
                     h_flex()
-                        .gap_2()
+                        .gap_3()
                         .child(div().flex_1().child(Self::field("Region", &self.region)))
                         .child(div().flex_1().child(Self::field("Endpoint (optional)", &self.s3_endpoint))),
                 )
@@ -448,78 +583,32 @@ impl Render for ConnectionDialog {
                     ),
                 )
                 .child(Self::field("Driver class", &self.driver_class))
-                .child(div().text_sm().text_color(cx.theme().muted_foreground).child("JDBC runs in Java 21 or later, started when the connection is first used."))
+                .child(muted("JDBC runs in Java 21 or later, started when the connection is first used."))
             })
             .when(!matches!(dialect, Dialect::Sqlite | Dialect::DuckDb), |el| {
                 let (user, password) = if dialect == Dialect::S3 { ("Access key ID", "Secret access key") } else { ("User", "Password") };
                 el.child(
                     h_flex()
-                        .gap_2()
+                        .gap_3()
                         .child(div().flex_1().child(Self::field(user, &self.user)))
-                        .child(
-                            div().flex_1().child(
-                                v_flex()
-                                    .gap_1()
-                                    .child(div().text_sm().child(password))
-                                    .child(Input::new(&self.password).mask_toggle()),
-                            ),
-                        ),
+                        .child(div().flex_1().child(v_flex().gap_1().child(div().text_sm().child(password)).child(Input::new(&self.password).mask_toggle()))),
                 )
             })
             .when(dialect == Dialect::SqlServer, |el| {
                 el.child(
                     h_flex()
                         .gap_4()
-                        .child(
-                            Checkbox::new("encrypt")
-                                .label("Encrypt")
-                                .checked(self.encrypt)
-                                .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                                    this.encrypt = *checked;
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            Checkbox::new("trust")
-                                .label("Trust server certificate")
-                                .checked(self.trust_cert)
-                                .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                                    this.trust_cert = *checked;
-                                    cx.notify();
-                                })),
-                        ),
+                        .child(Checkbox::new("encrypt").label("Encrypt").checked(self.encrypt).on_click(cx.listener(|this, checked: &bool, _, cx| {
+                            this.encrypt = *checked;
+                            cx.notify();
+                        })))
+                        .child(Checkbox::new("trust").label("Trust server certificate").checked(self.trust_cert).on_click(cx.listener(
+                            |this, checked: &bool, _, cx| {
+                                this.trust_cert = *checked;
+                                cx.notify();
+                            },
+                        ))),
                 )
             })
-            .child(self.environment_picker(cx))
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(div().flex_1().child(self.choice(
-                        "mcp-access",
-                        "MCP access",
-                        self.mcp_access,
-                        &[("off", "Off: hidden from MCP clients"), ("read", "Read: read-only SQL"), ("write", "Write: any SQL")],
-                        |this, v| this.mcp_access = v,
-                        cx,
-                    )))
-                    .child(div().flex_1().child(self.choice(
-                        "mcp-approval",
-                        "MCP approval",
-                        self.mcp_approval,
-                        &[("ask", "Ask for every statement"), ("autoRead", "Run reads without asking"), ("auto", "Run without asking (Write access)")],
-                        |this, v| this.mcp_approval = v,
-                        cx,
-                    ))),
-            )
-            .when(self.mcp_approval != "ask", |el| {
-                el.child(div().text_xs().text_color(cx.theme().muted_foreground).child(
-                    "Destructive statements (DROP, TRUNCATE, DELETE or UPDATE without WHERE…) always ask.",
-                ))
-            })            .children(self.status.as_ref().map(|(ok, msg)| {
-                div()
-                    .text_sm()
-                    .text_color(if *ok { cx.theme().success } else { cx.theme().danger })
-                    .child(msg.clone())
-            }))
     }
 }

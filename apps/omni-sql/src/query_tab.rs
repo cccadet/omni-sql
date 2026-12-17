@@ -100,6 +100,12 @@ pub struct QueryTab {
     applying: bool,
     /// Filter of the grid's rows.
     filter: Entity<InputState>,
+    /// Search of the Columns list.
+    column_search: Entity<InputState>,
+    /// Quick edit (the pencil): one click on an editable cell edits it.
+    quick_edit: bool,
+    /// Bumped on each column focus; the highlight clears only for the latest.
+    focus_generation: u64,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
 }
@@ -158,7 +164,16 @@ impl QueryTab {
                 });
             }
         });
+        let column_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search columns…"));
+        let search_sub = cx.subscribe(&column_search, |_: &mut Self, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        });
         let mut this = Self {
+            column_search,
+            quick_edit: false,
+            focus_generation: 0,
             id,
             title,
             engine,
@@ -186,7 +201,7 @@ impl QueryTab {
             applying: false,
             filter,
             focus: cx.focus_handle(),
-            _subs: vec![sub, filter_sub],
+            _subs: vec![sub, filter_sub, search_sub],
         };
         // Also repaints the minimap and the cursor position on scroll and edits.
         let observe = cx.observe(&this.editor, |this: &mut Self, _, cx| {
@@ -705,13 +720,18 @@ impl QueryTab {
                     });
                 }
                 _ => {
-                    let table = cx.new(|cx| TableState::new(ResultTable::new(rs.clone()), window, cx).cell_selectable(true));
+                    // No row-header gutter: the grid starts at its first column, as the old one.
+                    let table = cx.new(|cx| TableState::new(ResultTable::new(rs.clone()), window, cx).cell_selectable(true).row_header(false));
                     let sub = cx.subscribe_in(&table, window, |this, _, event: &TableEvent, window, cx| {
-                        if let TableEvent::DoubleClickedCell(row, col) = event
+                        let cell = match event {
+                            TableEvent::DoubleClickedCell(row, col) => Some((*row, *col)),
+                            TableEvent::SelectCell(row, col) if this.quick_edit => Some((*row, *col)),
+                            _ => None,
+                        };
+                        if let Some((row, col)) = cell
                             && matches!(this.editable, Some(Ok(_)))
                             && let Some((_, table)) = &this.table
                         {
-                            let (row, col) = (*row, *col);
                             table.update(cx, |t, cx| {
                                 if t.delegate_mut().start_edit(row, col, window, cx) {
                                     cx.notify();
@@ -761,8 +781,20 @@ impl QueryTab {
         }
         if let (Ok(target), Some((_, table))) = (&editable, &self.table) {
             let columns: Vec<bool> = target.columns.iter().map(Option::is_some).collect();
+            // The catalog comment of each column of the source table (header tooltip).
+            let comments: Vec<Option<String>> = target
+                .columns
+                .iter()
+                .map(|c| {
+                    c.as_ref()
+                        .and_then(|name| target.table_columns.iter().find(|t| &t.name == name))
+                        .and_then(|t| t.description.clone())
+                        .filter(|d| !d.trim().is_empty())
+                })
+                .collect();
             table.update(cx, |t, cx| {
                 t.delegate_mut().set_editable(columns);
+                t.delegate_mut().set_comments(comments);
                 cx.notify();
             });
         }
@@ -939,6 +971,81 @@ impl QueryTab {
                 cx.notify();
             });
         }
+    }
+
+    /// Brings the column into view and highlights it for a moment, as the
+    /// old Columns list did (useful in results with many columns).
+    fn focus_column(&mut self, col: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((_, table)) = &self.table else { return };
+        let table = table.clone();
+        let shown = table.update(cx, |t, cx| {
+            let Some(display) = t.delegate().display_col(col) else { return false };
+            t.delegate_mut().set_focused(Some(col));
+            t.scroll_to_col(display, cx);
+            cx.notify();
+            true
+        });
+        if !shown {
+            return;
+        }
+        self.focus_generation += 1;
+        let generation = self.focus_generation;
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(2500)).await;
+            this.update(cx, |this, cx| {
+                if this.focus_generation == generation {
+                    table.update(cx, |t, cx| {
+                        t.delegate_mut().set_focused(None);
+                        cx.notify();
+                    });
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The Columns list: a checkbox shows or hides each column; its name
+    /// brings it into view and highlights it.
+    fn render_columns_list(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme().clone();
+        let search = self.column_search.read(cx).value().to_lowercase();
+        let columns: Vec<(usize, String, bool)> = self
+            .table
+            .as_ref()
+            .map(|(_, t)| {
+                let grid = t.read(cx).delegate();
+                grid.columns().iter().enumerate().map(|(i, c)| (i, c.name.clone(), !grid.is_hidden(i))).collect()
+            })
+            .unwrap_or_default();
+        let rows = columns.into_iter().filter(|(_, name, _)| search.is_empty() || name.to_lowercase().contains(&search)).map(|(i, name, visible)| {
+            h_flex()
+                .gap_2()
+                .px_1()
+                .py_0p5()
+                .rounded_sm()
+                .hover(|s| s.bg(theme.list_hover))
+                .child(gpui_kit::component::checkbox::Checkbox::new(("col-visible", i)).checked(visible).on_click(cx.listener(move |this, _, _, cx| this.toggle_column(i, cx))))
+                .child(
+                    div()
+                        .id(("col-focus", i))
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_sm()
+                        .when(visible, |el| el.cursor_pointer())
+                        .when(!visible, |el| el.text_color(theme.muted_foreground))
+                        .child(name)
+                        .on_click(cx.listener(move |this, _, window, cx| this.focus_column(i, window, cx))),
+                )
+        });
+        v_flex()
+            .w(px(280.))
+            .gap_2()
+            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("Columns"))
+            .child(Input::new(&self.column_search).small().cleanable(true))
+            .child(div().id("columns-list").max_h(px(280.)).overflow_y_scroll().child(v_flex().children(rows)))
+            .child(div().text_xs().text_color(theme.muted_foreground).child("Click a column name to focus it"))
     }
 
     /// Runs the shown statement again to show the table after an edit.
@@ -1399,26 +1506,34 @@ impl QueryTab {
             (_, Some((_, table))) if rs.has_columns() => {
                 let theme = theme.clone();
                 let shortcuts = "Arrow keys, Home/End and Page Up/Down move between cells. Double-click an editable cell to change it (Enter keeps the value, Escape drops it); changes wait until Apply. The pencil edits the whole row. Escape clears the selection.";
+                let columns_list = self.render_columns_list(cx);
                 let grid = table.read(cx).delegate();
                 let pending = grid.pending().len();
                 let (page, pages, shown, total) = (grid.page(), grid.page_count(), grid.shown_rows(), rs.row_count());
-                let column_list: Vec<(usize, String, bool)> = grid.columns().iter().enumerate().map(|(i, c)| (i, c.name.clone(), !grid.is_hidden(i))).collect();
-                let hidden = column_list.iter().filter(|c| !c.2).count();
-                let view = cx.entity().downgrade();
-                let columns = Button::new("columns")
-                    .ghost()
-                    .xsmall()
-                    .icon(Icon::new(Lucide::Columns3))
-                    .label(if hidden > 0 { format!("Columns ({hidden} hidden)") } else { "Columns".to_string() })
-                    .dropdown_menu(move |mut menu, _, _| {
-                        for (i, name, visible) in column_list.iter().cloned() {
-                            let view = view.clone();
-                            menu = menu.item(PopupMenuItem::new(name).checked(visible).on_click(move |_, _, cx| {
-                                view.update(cx, |this, cx| this.toggle_column(i, cx)).ok();
-                            }));
-                        }
-                        menu
-                    });
+                let hidden = (0..grid.columns().len()).filter(|&i| grid.is_hidden(i)).count();
+                let columns = gpui_kit::component::popover::Popover::new("columns-popover")
+                    .anchor(Anchor::TopRight)
+                    .trigger(
+                        Button::new("columns")
+                            .ghost()
+                            .xsmall()
+                            .icon(Icon::new(Lucide::Columns3))
+                            .label(if hidden > 0 { format!("Columns ({hidden} hidden)") } else { "Columns".to_string() }),
+                    )
+                    .child(columns_list);
+                let editable_grid = matches!(self.editable, Some(Ok(_)));
+                let quick_edit = editable_grid.then(|| {
+                    Button::new("quick-edit")
+                        .xsmall()
+                        .icon(Icon::new(Lucide::Pencil))
+                        .label("Quick edit")
+                        .map(|b| if self.quick_edit { b.primary() } else { b.ghost() })
+                        .tooltip("Quick edit: one click on an editable cell edits it (otherwise double-click)")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.quick_edit = !this.quick_edit;
+                            cx.notify();
+                        }))
+                });
                 let pending_bar = (pending > 0 || self.applying).then(|| {
                     h_flex()
                         .gap_1()
@@ -1506,6 +1621,7 @@ impl QueryTab {
                                 ),
                             )
                             .child(columns)
+                            .children(quick_edit)
                             .child(
                                 h_flex()
                                     .id("shortcuts")

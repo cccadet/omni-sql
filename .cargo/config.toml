@@ -1,0 +1,10 @@
+[env]
+# libduckdb-sys downloads the official prebuilt DuckDB of the pinned version
+# (cached in the target dir) and copies duckdb.dll / libduckdb.so beside the
+# test and debug binaries. Ignored with the `bundled-duckdb` feature (release),
+# which compiles DuckDB into the executable.
+DUCKDB_DOWNLOAD_LIB = "1"
+
+# LLVM's linker ships with the Rust toolchain and links much faster than link.exe.
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld.exe"

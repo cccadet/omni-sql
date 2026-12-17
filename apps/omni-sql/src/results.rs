@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::table::{Column, TableDelegate, TableState};
+use gpui_kit::component::table::{Column, ColumnSort, TableDelegate, TableState};
 use gpui_kit::component::{h_flex, ActiveTheme as _, Icon, IconName, Sizable as _};
 use gpui_kit::*;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -55,6 +55,14 @@ pub struct ResultTable {
     /// Edited cells by (source row, source column), waiting for Apply.
     pending: BTreeMap<(usize, usize), PendingValue>,
     editing: Option<Editing>,
+    /// Sorted by (source column, ascending), as the old grid's header arrows.
+    sort: Option<(usize, bool)>,
+    /// Source rows in sorted order (after the filter), while `sort` is set.
+    order: Option<Vec<usize>>,
+    /// Column picked in the Columns list: highlighted for a moment.
+    focused: Option<usize>,
+    /// Per column, its catalog comment (header tooltip).
+    comments: Vec<Option<String>>,
 }
 
 /// Short type label of a header, as in the old grid: `123`, `abc`, …
@@ -92,6 +100,10 @@ impl ResultTable {
             visible: vec![],
             pending: BTreeMap::new(),
             editing: None,
+            sort: None,
+            order: None,
+            focused: None,
+            comments: vec![],
         };
         t.sync();
         t
@@ -103,6 +115,14 @@ impl ResultTable {
         let mut changed = false;
         if self.columns.is_empty() && self.rs.has_columns() {
             self.columns = self.rs.columns();
+            // Exact decimals (PostgreSQL numeric, MySQL decimal…) arrive as text
+            // to keep their precision; the grid still treats them as numbers.
+            for c in &mut self.columns {
+                let t = c.data_type.to_ascii_lowercase();
+                if !c.numeric && ["numeric", "decimal", "money", "number"].iter().any(|n| t.starts_with(n)) {
+                    c.numeric = true;
+                }
+            }
             let sample = self.rs.row_count().min(50);
             self.widths = (0..self.columns.len())
                 .map(|c| {
@@ -120,16 +140,64 @@ impl ResultTable {
 
     fn scan(&mut self) {
         let rows = self.rs.row_count();
-        if self.filter.is_empty() {
-            self.scanned = rows;
-            return;
-        }
-        for r in self.scanned..rows {
-            if (0..self.columns.len()).any(|c| self.rs.cell_text(r, c).is_some_and(|t| t.to_lowercase().contains(&self.filter))) {
-                self.matches.push(r);
+        let grew = rows != self.scanned;
+        if !self.filter.is_empty() {
+            for r in self.scanned..rows {
+                if (0..self.columns.len()).any(|c| self.rs.cell_text(r, c).is_some_and(|t| t.to_lowercase().contains(&self.filter))) {
+                    self.matches.push(r);
+                }
             }
         }
         self.scanned = rows;
+        if grew {
+            self.resort();
+        }
+    }
+
+    /// Orders the rows that pass the filter by the sorted column: numbers
+    /// as numbers, text without case, NULL last either way.
+    fn resort(&mut self) {
+        let Some((col, ascending)) = self.sort else {
+            self.order = None;
+            return;
+        };
+        let rows: Vec<usize> = if self.filter.is_empty() { (0..self.rs.row_count()).collect() } else { self.matches.clone() };
+        let numeric = self.columns.get(col).is_some_and(|c| c.numeric);
+        let mut keyed: Vec<(usize, Option<String>)> = rows.into_iter().map(|r| (r, self.value(r, col))).collect();
+        keyed.sort_by(|(_, x), (_, y)| match (x, y) {
+            (None, None) => std::cmp::Ordering::Equal,
+            (None, _) => std::cmp::Ordering::Greater,
+            (_, None) => std::cmp::Ordering::Less,
+            (Some(x), Some(y)) => {
+                let o = match (numeric, x.trim().parse::<f64>(), y.trim().parse::<f64>()) {
+                    (true, Ok(p), Ok(q)) => p.total_cmp(&q),
+                    _ => x.to_lowercase().cmp(&y.to_lowercase()),
+                };
+                if ascending { o } else { o.reverse() }
+            }
+        });
+        self.order = Some(keyed.into_iter().map(|(r, _)| r).collect());
+    }
+
+    /// Sorts by the source column `col` (`None`: back to the result's order).
+    pub fn set_sort(&mut self, sort: Option<(usize, bool)>) {
+        self.sort = sort;
+        self.page = 0;
+        self.resort();
+    }
+
+    /// Highlights a column (picked in the Columns list); `None` clears it.
+    pub fn set_focused(&mut self, col: Option<usize>) {
+        self.focused = col;
+    }
+
+    /// The display index of the source column `col`, when it is visible.
+    pub fn display_col(&self, col: usize) -> Option<usize> {
+        self.visible.iter().position(|&c| c == col)
+    }
+
+    pub fn set_comments(&mut self, comments: Vec<Option<String>>) {
+        self.comments = comments;
     }
 
     fn update_visible(&mut self) {
@@ -147,6 +215,7 @@ impl ResultTable {
         self.scanned = 0;
         self.page = 0;
         self.scan();
+        self.resort();
     }
 
     pub fn columns(&self) -> &[ResultColumn] {
@@ -185,6 +254,9 @@ impl ResultTable {
     /// The result row shown at `row` of the page.
     pub fn source_row(&self, row: usize) -> Option<usize> {
         let ix = self.page * PAGE_SIZE + row;
+        if let Some(order) = &self.order {
+            return order.get(ix).copied();
+        }
         if self.filter.is_empty() { (ix < self.rs.row_count()).then_some(ix) } else { self.matches.get(ix).copied() }
     }
 
@@ -301,14 +373,38 @@ impl TableDelegate for ResultTable {
     fn column(&self, col: usize, _: &App) -> Column {
         let src = self.visible[col];
         let c = &self.columns[src];
-        Column::new(format!("c{src}"), c.name.clone()).width(px(self.widths.get(src).copied().unwrap_or(120.)))
+        let column = Column::new(format!("c{src}"), c.name.clone()).width(px(self.widths.get(src).copied().unwrap_or(120.)));
+        // `column` is read again on each refresh: it must keep the sort shown.
+        match self.sort {
+            Some((s, true)) if s == src => column.ascending(),
+            Some((s, false)) if s == src => column.descending(),
+            _ => column.sortable(),
+        }
+    }
+
+    fn perform_sort(&mut self, col: usize, sort: ColumnSort, _: &mut Window, cx: &mut Context<TableState<Self>>) {
+        let Some(src) = self.source_col(col) else { return };
+        self.set_sort(match sort {
+            ColumnSort::Ascending => Some((src, true)),
+            ColumnSort::Descending => Some((src, false)),
+            ColumnSort::Default => None,
+        });
+        cx.notify();
+    }
+
+    fn th_bg(&self, col: usize, _: &App) -> Option<Background> {
+        let src = self.source_col(col)?;
+        (self.focused == Some(src)).then(|| crate::chrome::amber().opacity(0.28).into())
     }
 
     fn render_th(&mut self, col: usize, _: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
         let src = self.visible[col];
         let c = &self.columns[src];
         let badge = type_badge(c);
-        let tip: SharedString = c.data_type.clone().into();
+        let tip: SharedString = match self.comments.get(src).cloned().flatten() {
+            Some(comment) => format!("{}\n{comment}", c.data_type).into(),
+            None => c.data_type.clone().into(),
+        };
         h_flex()
             .w_full()
             .gap_1p5()
@@ -322,9 +418,17 @@ impl TableDelegate for ResultTable {
                     .child(badge)
                     .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)),
             )
-            .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).text_color(cx.theme().foreground).child(c.name.clone()))
-            .when(self.is_editable(src), |el| {
-                el.child(Icon::new(gpui_kit::assets::IconName::Pencil).xsmall().text_color(cx.theme().muted_foreground))
+            .child({
+                let name = div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).text_color(cx.theme().foreground).child(c.name.clone());
+                match self.comments.get(src).cloned().flatten() {
+                    Some(comment) => div()
+                        .id(("name", src))
+                        .min_w_0()
+                        .child(name)
+                        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(comment.clone()).build(window, cx))
+                        .into_any_element(),
+                    None => name.into_any_element(),
+                }
             })
     }
 
@@ -380,12 +484,20 @@ impl TableDelegate for ResultTable {
             }
             _ => None,
         };
+        // Numbers line up on the right, as in the old grid.
+        let numeric = self.columns.get(col).is_some_and(|c| c.numeric);
         let cell = match text {
-            None => h_flex().text_color(cx.theme().muted_foreground).italic().child("NULL"),
-            text => h_flex().gap_1().child(div().flex_1().overflow_hidden().child(display(text))).children(link),
+            None => h_flex().text_color(cx.theme().muted_foreground).italic().when(numeric, |el| el.justify_end()).child("NULL"),
+            text => h_flex()
+                .gap_1()
+                .child(div().flex_1().overflow_hidden().when(numeric, |el| el.flex().justify_end()).child(display(text)))
+                .children(link),
         };
+        let focused = self.focused == Some(col);
         // A pending change is marked, as in the old grid.
-        cell.w_full().when(changed, |el| el.bg(crate::chrome::amber().opacity(0.18)).text_color(cx.theme().foreground))
+        cell.w_full()
+            .when(focused && !changed, |el| el.bg(crate::chrome::amber().opacity(0.12)))
+            .when(changed, |el| el.bg(crate::chrome::amber().opacity(0.18)).text_color(cx.theme().foreground))
     }
 }
 

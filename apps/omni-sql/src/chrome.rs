@@ -43,6 +43,55 @@ pub fn dialect_icon(dialect: Dialect) -> Icon {
     Icon::new(Lucide::Database).small().text_color(rgb(color))
 }
 
+/// The keywords (SELECT, FROM…) in the old editor's bold amber instead of
+/// the default blue; every other color stays the editor's default. Call
+/// after every theme change.
+pub fn apply_editor_theme(cx: &mut App) {
+    use gpui_kit::component::highlighter::HighlightTheme;
+    let dark = cx.theme().mode.is_dark();
+    let base = if dark { HighlightTheme::default_dark() } else { HighlightTheme::default_light() };
+    let Ok(mut value) = serde_json::to_value(base.as_ref()) else { return };
+    let keyword = if dark { "#FECF78" } else { "#D97706" };
+    if let Some(syntax) = value.pointer_mut("/style/syntax").and_then(|s| s.as_object_mut()) {
+        syntax.insert("keyword".into(), serde_json::json!({ "color": keyword, "font_weight": 700 }));
+    }
+    if let Some(style) = value.pointer_mut("/style").and_then(|s| s.as_object_mut()) {
+        let (line, active) = if dark { ("#6E6E6E", "#CCCCCC") } else { ("#9CA3AF", "#4B5563") };
+        style.insert("editor.line_number".into(), line.into());
+        style.insert("editor.active_line_number".into(), active.into());
+    }
+    if let Ok(theme) = serde_json::from_value::<HighlightTheme>(value) {
+        gpui_kit::component::Theme::update(cx, |t| t.highlight_theme = Arc::new(theme));
+    }
+}
+
+/// The old app's logo of each database (16×16 SVG).
+fn dialect_svg(dialect: Dialect) -> &'static str {
+    match dialect {
+        Dialect::Postgres => r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M12.5 3C11.2 3 10.1 3.5 9.3 4.3L8 3.5L6.7 4.3C5.9 3.5 4.8 3 3.5 3C1.8 3 0.5 4.6 0.5 6.5C0.5 8.4 1.8 10 3.5 10C4.1 10 4.6 9.9 5.1 9.6L6 11.5L5.5 13.5H7L7.8 11.8C8.2 11.9 8.6 12 9 12C11 12 12.5 10.3 12.5 8.5C12.5 6.3 10.8 4.5 9 4.5C8.7 4.5 8.4 4.5 8.1 4.6L9 3L10.5 3.8C10.8 3.4 11.6 3 12.5 3Z" fill="#4b8bd6"/></svg>"##,
+        Dialect::MySql => r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M3 4.5C3 3.7 3.7 3 4.5 3H8C9 3 9.8 3.6 10.1 4.4L11.5 8L10.1 11.6C9.8 12.4 9 13 8 13H4.5C3.7 13 3 12.3 3 11.5V4.5Z" fill="#00758F"/><path d="M10.1 4.4L11.5 8L12.5 5.5C12.7 5 13.1 4.7 13.5 4.5C12.5 3.5 11.3 3.5 10.1 4.4Z" fill="#00A4D6"/><circle cx="11" cy="8" r="0.8" fill="white"/></svg>"##,
+        Dialect::MariaDb => r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><defs><linearGradient id="g" x1="3" y1="3" x2="13" y2="13" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#1b7a8c"/><stop offset="100%" stop-color="#0a9a9a"/></linearGradient></defs><path d="M4 3L5.5 6H10.5L12 3L13 5V9C13 11 11.5 13 9 13H7C4.5 13 3 11 3 9V5L4 3Z" fill="url(#g)"/><circle cx="6.5" cy="8" r="1" fill="white"/><circle cx="9.5" cy="8" r="1" fill="white"/><ellipse cx="8" cy="10" rx="1" ry="0.6" fill="#E8530E"/></svg>"##,
+        Dialect::SqlServer => r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M3 4.5V11.5C3 12.6 5.2 13.5 8 13.5C10.8 13.5 13 12.6 13 11.5V4.5" fill="#CC2927"/><ellipse cx="8" cy="11.5" rx="5" ry="2" fill="#A01E1C"/><ellipse cx="8" cy="4.5" rx="5" ry="2" fill="#E8403E"/><ellipse cx="8" cy="4.5" rx="3" ry="1.3" fill="#F06060" opacity="0.4"/></svg>"##,
+        Dialect::Oracle => r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5" stroke="#F80000" stroke-width="2" fill="#F80000" fill-opacity="0.15"/></svg>"##,
+        Dialect::Sqlite => r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="#1a6c9c" d="M3 3.5v9c0 1.1 2.2 2 5 2s5-.9 5-2v-9c0 1.1-2.2 2-5 2s-5-.9-5-2Z"/><ellipse cx="8" cy="3.5" rx="5" ry="2" fill="#0F80CC"/><path stroke="#97D9F6" stroke-width="0.8" fill="none" d="M3 7.5c0 1.1 2.2 2 5 2s5-.9 5-2"/></svg>"##,
+        Dialect::DuckDb => r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="11" fill="#fff100"/><circle cx="12" cy="12" r="6.8" fill="#111"/><circle cx="13.7" cy="10.3" r="3.1" fill="#fff100"/></svg>"##,
+        Dialect::MongoDb => r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="#47A248" d="M8 0C6 3 3 5 3 8c0 3 2 5 5 6 3-1 5-3 5-6 0-3-3-5-5-8Z"/><path stroke="#235A27" d="M8 4v12"/></svg>"##,
+        Dialect::S3 => r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M3 5.5C3 4.1 5.2 3 8 3s5 1.1 5 2.5S10.8 8 8 8 3 6.9 3 5.5Z" fill="#E8722B"/><path d="M3 5.5v5C3 11.9 5.2 13 8 13s5-1.1 5-2.5v-5" stroke="#E8722B" stroke-width="1.5" fill="none"/></svg>"##,
+        Dialect::Jdbc => r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect x="5" y="2" width="6" height="5" rx="1" fill="#999"/><rect x="6.5" y="3.5" width="1" height="2" rx="0.3" fill="#555"/><rect x="8.5" y="3.5" width="1" height="2" rx="0.3" fill="#555"/><rect x="7.2" y="7" width="1.6" height="4" rx="0.5" fill="#999"/><rect x="6" y="10" width="4" height="2" rx="1" fill="#999"/></svg>"##,
+        Dialect::Odbc => r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><ellipse cx="6" cy="8" rx="3.5" ry="2.5" stroke="#999" stroke-width="1.5" fill="none"/><ellipse cx="10" cy="8" rx="3.5" ry="2.5" stroke="#999" stroke-width="1.5" fill="none"/></svg>"##,
+    }
+}
+
+/// The logo of a database, as the old app drew it beside each connection.
+pub fn dialect_logo(dialect: Dialect, size: Pixels) -> impl IntoElement {
+    thread_local! {
+        static CACHE: std::cell::RefCell<std::collections::HashMap<&'static str, Arc<Image>>> = Default::default();
+    }
+    let svg = dialect_svg(dialect);
+    let image = CACHE.with(|c| c.borrow_mut().entry(svg).or_insert_with(|| Arc::new(Image::from_bytes(ImageFormat::Svg, svg.as_bytes().to_vec()))).clone());
+    img(ImageSource::Image(image)).size(size).flex_shrink_0()
+}
+
 /// The database a connection opens: the path of a URL or `host/db`, the
 /// file name of a local database, empty when the endpoint does not say.
 pub fn database_name(c: &ConnectionConfig) -> String {
@@ -203,8 +252,8 @@ pub fn minimap(editor: &Entity<EditorState>, marks: Vec<(usize, Hsla)>, cx: &App
 gpui_kit::assets::icon_assets!(
     ExtraIcons,
     [
-        ChevronDown, ChevronLeft, ChevronRight, CircleCheck, CircleX, Columns3, Database, Download, EllipsisVertical, Funnel, Grid3x3, Info, LoaderCircle, Menu, MessageSquare,
-        Network, Pencil, Save, Search, SquareFunction, Table, Trash, TriangleAlert, Undo2, Wrench,
+        ArrowDown, ArrowUp, ArrowUpDown, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, CircleX, Columns3, Copy, Database, Download, EllipsisVertical, Funnel, Grid3x3, Info,
+        Key, KeyRound, Link, LoaderCircle, Menu, MessageSquare, Network, Pencil, Plug, Save, Search, SquareFunction, Table, Trash, TriangleAlert, Undo2, Wrench,
     ]
 );
 

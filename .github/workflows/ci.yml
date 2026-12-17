@@ -59,6 +59,9 @@ jobs:
           key: cargo-linux-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
           restore-keys: cargo-linux-
       - name: Tests
+        # No Secret Service on the runner: secrets go to a throwaway file.
+        env:
+          OMNI_SQL_DEV_KEYRING_FILE: ${{ runner.temp }}/keyring.json
         run: cargo test -p omni-core -p omni-sql -p omni-store -p omni-drivers -p omni-analysis -p omni-engine -p omni-mcp
 
   jvm:

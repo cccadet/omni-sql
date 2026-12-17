@@ -1,7 +1,10 @@
 //! omni-sql: a native SQL IDE. One process: GPUI for the interface, the
 //! engine (Tokio) for the databases.
 
-#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+// No console window, in dev builds too. Started from a terminal, the app
+// writes its logs there (see `attach_parent_console`); `omni-sql mcp` uses
+// the pipes its MCP client gives it.
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
 extern crate gpui_kit as gpui;
 
@@ -14,6 +17,7 @@ mod environments;
 mod sql_diagnostics;
 mod connection_dialog;
 mod connection_import;
+mod connection_switcher;
 mod csv_dialog;
 mod explorer;
 mod history;
@@ -33,7 +37,28 @@ use omni_engine::Engine;
 
 actions!(omni, [Quit]);
 
+/// A GUI-subsystem process has no console: started from a terminal, it
+/// borrows that terminal's so its logs still show. Started from Explorer or
+/// with redirected pipes, it changes nothing.
+#[cfg(windows)]
+fn attach_parent_console() {
+    unsafe extern "system" {
+        fn AttachConsole(process_id: u32) -> i32;
+        fn GetStdHandle(std_handle: u32) -> isize;
+    }
+    const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
+    const STD_ERROR_HANDLE: u32 = -12i32 as u32;
+    // SAFETY: plain Win32 calls with constant arguments.
+    unsafe {
+        if GetStdHandle(STD_ERROR_HANDLE) == 0 {
+            AttachConsole(ATTACH_PARENT_PROCESS);
+        }
+    }
+}
+
 fn main() {
+    #[cfg(windows)]
+    attach_parent_console();
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::try_from_env("OMNI_SQL_LOG").unwrap_or_else(|_| "info".into()))
         .with_writer(std::io::stderr)
