@@ -1426,6 +1426,7 @@ impl DataEngine {
                     if self.cancel_requested.load(Ordering::Acquire) { return Err("S3 import cancelled".to_string()); }
                     let remaining = match &request.selection { ImportSelection::FirstN { rows: limit } => limit.saturating_sub(rows), _ => usize::MAX };
                     if remaining == 0 { break; }
+                    let batch = batch.map_err(|error| format!("S3 query failed: {error}"))?;
                     let retained = batch.slice(0, remaining.min(batch.num_rows()));
                     rows += retained.num_rows();
                     writer.write(&retained).map_err(|error| format!("failed to stage S3 query: {error}"))?;
@@ -1741,6 +1742,7 @@ impl DataEngine {
                         if self.cancel_requested.load(Ordering::Acquire) {
                             return Err("analytical export cancelled".to_string());
                         }
+                        let batch = batch.map_err(|error| format!("CSV export failed: {error}"))?;
                         rows += batch.num_rows();
                         writer.write(&spreadsheet_safe_batch(&batch)?).map_err(|error| format!("CSV export failed: {error}"))?;
                         self.update_progress(rows, rows, 0);
@@ -1753,6 +1755,7 @@ impl DataEngine {
                         if self.cancel_requested.load(Ordering::Acquire) {
                             return Err("analytical export cancelled".to_string());
                         }
+                        let batch = batch.map_err(|error| format!("Parquet export failed: {error}"))?;
                         rows += batch.num_rows();
                         writer.write(&batch).map_err(|error| format!("Parquet export failed: {error}"))?;
                         self.update_progress(rows, rows, 0);
@@ -1766,6 +1769,7 @@ impl DataEngine {
                         if self.cancel_requested.load(Ordering::Acquire) {
                             return Err("analytical export cancelled".to_string());
                         }
+                        let batch = batch.map_err(|error| format!("Arrow IPC export failed: {error}"))?;
                         rows += batch.num_rows();
                         writer.write(&batch).map_err(|error| format!("Arrow IPC export failed: {error}"))?;
                         self.update_progress(rows, rows, 0);
@@ -2442,6 +2446,7 @@ fn stream_query(connection: &Connection, sql: &str, on_batch: &mut dyn FnMut(Rec
         .map_err(|error| format!("analytical query failed: {error}"))?;
     let schema = batches.get_schema();
     for batch in batches {
+        let batch = batch.map_err(|error| format!("analytical query failed: {error}"))?;
         if !on_batch(batch) { break; }
     }
     Ok(schema)

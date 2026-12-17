@@ -5,7 +5,8 @@
 - Rust: the toolchain pinned in `rust-toolchain.toml` (1.100 or newer;
   `gpui-kit` needs it). `rustup` installs it on the first build.
 - Windows: [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/)
-  with the C++ workload (DuckDB and other native crates compile C/C++).
+  with the C++ workload (native crates compile C/C++; DuckDB only in release
+  builds).
 - Linux: a C/C++ toolchain and `unixodbc-dev` for the core crates. The GPUI
   window has not been built on Linux in this repository yet; its system
   packages (X11/Wayland, Vulkan, fontconfig) still have to be listed here.
@@ -18,9 +19,14 @@ Node is not needed for the app; only the documentation site uses it (see
 ## Build
 
 ```bash
-cargo build --release -p omni-sql-app
+cargo build --release -p omni-sql-app --features bundled-duckdb
 cd services/jvm-sidecar && ./gradlew jar      # only for JDBC
 ```
+
+`bundled-duckdb` compiles DuckDB into the executable (several minutes). Without
+it the build links the prebuilt DuckDB like development builds do, and
+`duckdb.dll` (`libduckdb.so`, `libduckdb.dylib`) has to ship beside the
+executable.
 
 The executable is `target/release/omni-sql` (`omni-sql.exe` on Windows). For
 JDBC, put `omni-sql-sidecar.jar` beside it (or set `OMNI_SQL_JDBC_JAR`); a JRE

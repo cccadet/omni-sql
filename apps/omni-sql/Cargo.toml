@@ -11,6 +11,10 @@ default-run = "omni-sql"
 name = "omni-sql"
 path = "src/main.rs"
 
+[features]
+# Release builds: DuckDB inside the executable instead of duckdb.dll beside it.
+bundled-duckdb = ["omni-engine/bundled-duckdb"]
+
 [dependencies]
 omni-core.workspace = true
 omni-engine.workspace = true

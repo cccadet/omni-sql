@@ -62,8 +62,11 @@ PowerShell setup on this machine: `$env:Path="$env:USERPROFILE\.cargo\bin;$env:P
 - Docs site: `pnpm install`, then `pnpm docs:build` (needs Node 22)
 - Optional hooks: `git config core.hooksPath .githooks`
 
-Use the same cargo flags every time (prefer `--workspace`): a different feature
-set rebuilds DuckDB (several minutes). Single tests: `cargo test --workspace
+Dev builds link the prebuilt DuckDB that `DUCKDB_DOWNLOAD_LIB` in
+`.cargo/config.toml` downloads (needs network on the first build) and use
+`rust-lld` on Windows; only `--features omni-sql-app/bundled-duckdb` (release)
+compiles DuckDB's C++. Prefer the same flags (`--workspace`) to reuse the
+build. Single tests: `cargo test --workspace
 <name filter>`; one live driver: `OMNI_SQL_LIVE=1 cargo test --workspace --test live postgres`.
 
 To run the app without touching the user's data, set `OMNI_SQL_DB`,
