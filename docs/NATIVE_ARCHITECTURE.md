@@ -280,14 +280,34 @@ A linha "layout em dock" acima ainda não está feita: o app usa divisões fixas
    em tooltip, contagem de linhas uma vez só, minimapa) e ícone de buraco
    negro em disco de acreção; detalhes em LAYOUT_0.md, "Decisões".
    **Implementado (2026-12-16):** LAYOUT_0.md, "Implementação" (o que
-   ficou de fora da base por não existir no nativo está listado lá).
-1. Dock do `gpui-kit` com painéis explorer, editor e resultados, que podem
-   ser movidos e redimensionados.
-2. Layout do dock e posição/tamanho da janela salvos no `omni-sql.db` (hoje a
-   janela pode abrir parcialmente fora da tela).
-3. Revisão visual comparando com o app antigo (toolbar, barra de status,
+   faltou está no item 1 abaixo).
+1. Paridade que faltou na lista de lacunas (conferido no código antigo,
+   `f7525bd~1`, `Toolbar.tsx`, `ResultsGrid.tsx`, `Editor.tsx`), feita junto
+   com o dock e a posição da janela (decidido pelo usuário em 2026-12-16):
+   - `Row limit` na toolbar (10, 100, 500, 1000, 5000, 10000);
+   - salvar a aba num arquivo `.sql` e "Open saved tab";
+   - grade: filtro, `Columns` (mostrar/ocultar colunas), paginação (100 por
+     página) e edições pendentes salvas juntas ("Pending changes");
+   - marcas de erro e aviso na borda direita do editor, junto do minimapa,
+     como no Monaco;
+   - dock do `gpui-kit` com painéis explorer, editor e resultados, que podem
+     ser movidos e redimensionados;
+   - layout do dock e posição/tamanho da janela salvos no `omni-sql.db` (hoje
+     a janela pode abrir parcialmente fora da tela).
+   **Feito (2026-12-16):** limite por aba (`tabs.query_limit`, o motor para
+   em `run_limited`); salvar com `Ctrl+S` e "Open saved tab…" (`file_path`,
+   `saved_sql`, `●` na aba alterada); grade com filtro, `Columns`, páginas
+   de 100 e alterações pendentes (duplo clique na célula, "Apply n" grava
+   tudo numa transação com `Engine::apply_edits`, que desfaz tudo se uma
+   linha falhar); marcas na borda direita do minimapa; dock em `dock.rs`
+   (Explorer à esquerda, Editor sobre Results, com títulos para arrastar;
+   "Reset layout" no menu ☰), salvo em `layout.dock`, e a janela em
+   `layout.window`, ajustada à tela visível ao abrir.
+2. Revisão visual comparando com o app antigo (toolbar, barra de status,
    grade, diálogos), com capturas de tela.
-4. Testes manuais de acessibilidade e IME (NVDA), com o usuário.
+
+Os testes manuais de IME e NVDA não serão feitos (decidido pelo usuário em
+2026-12-16). O tema de um banco novo continua claro (idem).
 
 ## Remoção do app antigo
 
@@ -375,15 +395,17 @@ Para o fim:
 21. Quando a versão sair: aviso no app explicando que o cliente MCP precisa
     ser reconfigurado para `omni-sql mcp`.
 22. ODBC no CI do Linux (driver ODBC do SQLite e `OMNI_SQL_ODBC_CONNECTION`).
-23. Empacotamento, release e atualização automática (`update.check`).
+23. Empacotamento, release e atualização automática (`update.check`), com o
+    aviso de nova versão na barra de status como no app antigo (decidido pelo
+    usuário em 2026-12-16: fica para o fim).
 24. SonarQube (ou outro gate de qualidade/cobertura para Rust).
 25. Testes que não rodaram: MariaDB live; autenticação integrada do Windows
     no SQL Server; keyring no macOS; lacunas de acessibilidade do spike 5
     (nome acessível da janela e do editor, `GridPattern` da grade).
 ## Ordem das etapas pendentes
 
-Decidida pelo usuário em 2026-12-16: o layout fica por último, e o teste de
-IME/NVDA vem depois dele.
+Decidida pelo usuário em 2026-12-16: o layout fica por último; o teste de
+IME/NVDA não será feito.
 
 1. **Feito (2026-12-16):** Oracle testado na janela do app (conexão,
    metadados, autocomplete, consulta, erro com linha/coluna, plano,
@@ -418,10 +440,9 @@ IME/NVDA vem depois dele.
 9. **Feito (2026-12-16):** remoção de Node, Tauri e React (ver "Remoção do
    app antigo").
 9a. Paridade com o app antigo, itens 1 a 18 de "Lacunas de paridade".
-10. Layout, itens 0 a 3 acima (o item 0 continua sendo um ponto de parada).
-11. Testes manuais de IME e NVDA (item 4 acima). Continua sendo o critério
-    eliminatório do spike 5: se o GPUI falhar só em acessibilidade/IME, a
-    reserva é o egui, e os crates `omni-*` não mudam.
+10. Layout, itens 0 a 2 acima (o item 0 continua sendo um ponto de parada).
+11. ~~Testes manuais de IME e NVDA~~: não serão feitos (decidido pelo usuário
+    em 2026-12-16).
 12. Itens 19 a 25 de "Lacunas de paridade".
 
 ## Executar

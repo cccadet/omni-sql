@@ -8,6 +8,7 @@ extern crate gpui_kit as gpui;
 mod chrome;
 mod commands;
 mod completion;
+mod dock;
 mod dump_dialog;
 mod environments;
 mod sql_diagnostics;
@@ -64,12 +65,14 @@ fn main() {
         cx.set_global(environments::Environments::load(&engine));
         cx.bind_keys([KeyBinding::new("ctrl-q", Quit, None)]);
         cx.on_action(|_: &Quit, cx| cx.quit());
-        let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
+        // The window opens where it was closed, kept inside a screen.
+        let min = size(px(900.), px(560.));
+        let bounds = dock::initial_window_bounds(&engine, size(px(1440.), px(900.)), min, cx);
         let options = WindowOptions {
             // Own title bar (logo, connection pill, window buttons), as the old app.
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_bounds: Some(bounds),
             titlebar: Some(TitlebarOptions { title: Some("omni-sql".into()), ..gpui_kit::component::TitleBar::title_bar_options() }),
-            window_min_size: Some(size(px(900.), px(560.))),
+            window_min_size: Some(min),
             ..gpui_kit::component::TitleBar::window_options()
         };
         gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| workspace::Workspace::new(engine, window, cx)))

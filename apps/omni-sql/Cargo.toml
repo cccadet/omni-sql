@@ -34,3 +34,8 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 gpui-kit = { version = "1", features = ["tree-sitter-sql"] }
 lsp-types = { version = "0.97.0", features = ["proposed"] }
 ropey = { version = "=2.0.0-beta.1", features = ["metric_chars"] }
+
+# Executable icon (resource 1, which GPUI also loads for the window);
+# already in the tree through gpui. Approved 2026-12-16.
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3.0"

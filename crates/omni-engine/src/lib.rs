@@ -384,6 +384,12 @@ impl Engine {
     /// statement gets its own `ResultSet`; execution stops at the first
     /// error. `notify` is called when something new can be shown.
     pub fn run(&self, conn_id: &str, tab: &str, sql: &str, notify: Notify) -> Run {
+        self.run_limited(conn_id, tab, sql, usize::MAX, notify)
+    }
+
+    /// [`Self::run`] keeping at most `max_rows` rows per statement (the
+    /// tab's Row limit); a statement with more ends `Truncated`.
+    pub fn run_limited(&self, conn_id: &str, tab: &str, sql: &str, max_rows: usize, notify: Notify) -> Run {
         let run = Run { results: Default::default(), cancel: CancellationToken::new() };
         let (this, conn_id, tab, sql) = (self.clone(), conn_id.to_string(), tab.to_string(), sql.to_string());
         let out = run.clone();
@@ -416,7 +422,7 @@ impl Engine {
                 Err(err) => return fail(format!("{err:#}")),
             };
             for st in statements {
-                let rs = ResultSet::new(st.clone());
+                let rs = ResultSet::with_budget(st.clone(), omni_core::result::DEFAULT_RESULT_BUDGET_BYTES, max_rows);
                 out.results.lock().push(rs.clone());
                 notify();
                 // Keep the UI fed while rows stream in.
@@ -594,11 +600,21 @@ impl Engine {
     /// Applies one edit in its own transaction: kept only when exactly the
     /// expected rows changed. Resolves to the rows affected.
     pub fn apply_edit(&self, conn_id: &str, target: &EditableResult, edit: omni_sql::RowEdit) -> oneshot::Receiver<Result<u64>> {
+        self.apply_edits(conn_id, target, vec![edit])
+    }
+
+    /// Applies `edits` in one transaction (the grid's pending changes): all
+    /// are kept only when each changed exactly its expected rows; otherwise
+    /// none is. Resolves to the rows affected.
+    pub fn apply_edits(&self, conn_id: &str, target: &EditableResult, edits: Vec<omni_sql::RowEdit>) -> oneshot::Receiver<Result<u64>> {
         let (this, conn_id, target) = (self.clone(), conn_id.to_string(), target.clone());
         self.spawn(async move {
             let t = omni_sql::EditTarget { dialect: target.dialect, schema: &target.schema, table: &target.table, columns: &target.table_columns };
-            let statement = omni_sql::edit_sql(&t, &edit)?;
-            let expected = edit.expected_rows();
+            let statements: Vec<(String, u64)> =
+                edits.iter().map(|edit| Ok((omni_sql::edit_sql(&t, edit)?, edit.expected_rows()))).collect::<Result<_>>()?;
+            if statements.is_empty() {
+                return Ok(0);
+            }
             let e = this.entry(&conn_id)?;
             let session = e.sessions.lock().entry(EDIT_SESSION.into()).or_default().clone();
             let mut guard = this.ensure(this.params(&e)?, &session).await?;
@@ -608,11 +624,12 @@ impl Engine {
                 let rs = ResultSet::new(sql.clone());
                 (rs, sql)
             };
+            let total: u64 = statements.iter().map(|(_, n)| n).sum();
             let result: Result<u64> = async {
                 if target.dialect == Dialect::Oracle {
-                    let (rs, sql) = run(omni_sql::edit::oracle_guarded(&statement, expected));
+                    let (rs, sql) = run(omni_sql::edit::oracle_guarded_all(&statements));
                     conn.execute(&sql, &rs, &token).await?;
-                    return Ok(expected);
+                    return Ok(total);
                 }
                 let (begin, commit, rollback) = match target.dialect {
                     Dialect::SqlServer => ("BEGIN TRANSACTION", "COMMIT TRANSACTION", "ROLLBACK TRANSACTION"),
@@ -621,18 +638,31 @@ impl Engine {
                 };
                 let (rs, sql) = run(begin.into());
                 conn.execute(&sql, &rs, &token).await?;
-                let (rs, sql) = run(statement.clone());
-                let outcome = conn.execute(&sql, &rs, &token).await;
-                let affected = rs.rows_affected().unwrap_or(0);
-                let finish = if outcome.is_ok() && affected == expected { commit } else { rollback };
-                let (end, end_sql) = run(finish.into());
-                let ended = conn.execute(&end_sql, &end, &token).await;
-                outcome?;
-                ended?;
-                if affected != expected {
-                    anyhow::bail!("the edit would change {affected} rows instead of {expected}; nothing was changed (is the result out of date?)");
+                // The first statement that fails or changes another number of
+                // rows stops the rest, and everything is rolled back.
+                let mut failure: Option<anyhow::Error> = None;
+                for (statement, expected) in &statements {
+                    let (rs, sql) = run(statement.clone());
+                    match conn.execute(&sql, &rs, &token).await {
+                        Err(err) => failure = Some(err),
+                        Ok(()) => {
+                            let affected = rs.rows_affected().unwrap_or(0);
+                            if affected != *expected {
+                                failure = Some(anyhow!("the edit would change {affected} rows instead of {expected}; nothing was changed (is the result out of date?)"));
+                            }
+                        }
+                    }
+                    if failure.is_some() {
+                        break;
+                    }
                 }
-                Ok(affected)
+                let (end, end_sql) = run(if failure.is_none() { commit } else { rollback }.into());
+                let ended = conn.execute(&end_sql, &end, &token).await;
+                if let Some(err) = failure {
+                    return Err(err);
+                }
+                ended?;
+                Ok(total)
             }
             .await;
             if result.is_err() && conn.ping().await.is_err() {
@@ -641,7 +671,7 @@ impl Engine {
             let _ = this.store.add_history(&HistoryEntry {
                 id: 0,
                 connection_id: Some(conn_id.clone()),
-                sql: statement,
+                sql: statements.iter().map(|(s, _)| format!("{s};")).collect::<Vec<_>>().join("\n"),
                 executed_at: omni_store::now_ms(),
                 elapsed_ms: 0,
                 rows: result.as_ref().ok().map(|n| *n as i64),
@@ -881,8 +911,13 @@ impl Engine {
     /// MongoDB's read-only SQL mode: DuckDB runs `sql` over the collections
     /// of a MongoDB connection (`<database>.<collection>`).
     pub fn run_mongo_sql(&self, conn_id: &str, sql: &str, notify: Notify) -> Run {
+        self.run_mongo_sql_limited(conn_id, sql, usize::MAX, notify)
+    }
+
+    /// [`Self::run_mongo_sql`] keeping at most `max_rows` rows.
+    pub fn run_mongo_sql_limited(&self, conn_id: &str, sql: &str, max_rows: usize, notify: Notify) -> Run {
         let run = Run { results: Default::default(), cancel: CancellationToken::new() };
-        let rs = ResultSet::new(sql.to_string());
+        let rs = ResultSet::with_budget(sql.to_string(), omni_core::result::DEFAULT_RESULT_BUDGET_BYTES, max_rows);
         run.results.lock().push(rs.clone());
         let (this, conn_id, sql, cancel) = (self.clone(), conn_id.to_string(), sql.to_string(), run.cancel.clone());
         self.rt.spawn(async move {
@@ -955,12 +990,22 @@ mod tests {
         assert_eq!(results[1].rows_affected(), Some(2));
         assert_eq!(results[2].row_count(), 2);
 
+        // The Row limit keeps the first rows and marks the result as cut short.
+        let limited = engine.run_limited(&cfg.id, "tab1", "select * from t order by id", 1, Arc::new(|| {}));
+        while limited.results.lock().is_empty() || !limited.results.lock()[0].state().is_finished() {
+            assert!(Instant::now() < deadline, "limited run did not finish");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let first = limited.results.lock()[0].clone();
+        assert_eq!((first.row_count(), first.state()), (1, ResultState::Truncated));
+        assert_eq!(first.cell_text(0, 1).as_deref(), Some("a"));
+
         let n = futures::executor::block_on(engine.refresh_metadata(&cfg.id)).unwrap().unwrap();
         assert_eq!(n, 1);
         let cat = engine.catalog(&cfg.id);
         let c = omni_sql::complete("select  from t", 7, Dialect::Sqlite, &cat);
         assert!(c.items.iter().any(|i| i.label == "name"));
-        assert_eq!(engine.store().history(Some(&cfg.id), "", 10).unwrap().len(), 3);
+        assert_eq!(engine.store().history(Some(&cfg.id), "", 10).unwrap().len(), 4);
 
         let failing = engine.run(&cfg.id, "tab1", "select * from missing; select 1", Arc::new(|| {}));
         while failing.results.lock().is_empty() || !failing.results.lock()[0].state().is_finished() {

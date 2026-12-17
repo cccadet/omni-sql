@@ -253,6 +253,19 @@ fases 4–7 seguem sobre ela. A ordem do que falta está em
 [NATIVE_ARCHITECTURE.md](NATIVE_ARCHITECTURE.md#ordem-das-etapas-pendentes):
 layout por último, e o teste de IME/NVDA depois do layout.
 
+### Pendências a analisar
+
+- **Arrow Flight SQL** (branch `feat/arrow-flight-addon`, commit `ac0efdb`,
+  de 2026-12-15, fora da `main`): conexões Flight SQL feitas para o app
+  antigo, com um addon Node em Rust (`packages/flight-native`, napi-rs +
+  `arrow-flight`). Ele tem handshake ou token bearer, texto puro ou TLS,
+  consultas limitadas, RPC de update para DML/DDL, streaming para a análise
+  local e metadados (GetDbSchemas/GetTables), além de MCP, diálogo de
+  conexão e um fixture GizmoSQL no `docker/test-dbs`. Falta decidir como
+  trazer isso para o app nativo: provavelmente um driver em `omni-drivers`
+  usando `arrow-flight` direto, sem napi-rs, reaproveitando o adapter,
+  os testes e o fixture. A ideia é analisar isso junto antes de implementar.
+
 ## Testes
 
 - Os testes Node atuais servem de oráculo de comportamento durante o port e

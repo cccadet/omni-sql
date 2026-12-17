@@ -4,14 +4,13 @@
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::TitleBar;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, IconName, Sizable as _, Theme, ThemeMode};
 use gpui_kit::prelude::FluentBuilder as _;
 use futures::StreamExt as _;
 use gpui_kit::*;
-use omni_engine::omni_store::TabRecord;
+
 use omni_core::Dialect;
 use omni_engine::Engine;
 
@@ -20,7 +19,7 @@ use crate::explorer::{Explorer, ExplorerEvent};
 use crate::mcp::{McpPanel, McpService, UiRequest};
 use crate::query_tab::{QueryTab, QueryTabEvent};
 
-actions!(omni, [RunStatement, RunAll, Cancel, Explain, FormatSql, NewTab, CloseTab, ToggleTheme, NextTab, FocusSearch]);
+actions!(omni, [RunStatement, RunAll, Cancel, Explain, FormatSql, NewTab, CloseTab, ToggleTheme, NextTab, FocusSearch, SaveTab]);
 
 pub fn init(cx: &mut App) {
     cx.bind_keys([
@@ -30,6 +29,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-shift-c", Cancel, Some("QueryTab")),
         KeyBinding::new("ctrl-e", Explain, Some("QueryTab")),
         KeyBinding::new("ctrl-alt-l", FormatSql, Some("QueryTab")),
+        KeyBinding::new("ctrl-s", SaveTab, Some("QueryTab")),
         KeyBinding::new("ctrl-space", gpui_kit::component::input::ShowCompletions, Some("Input && mode == editor")),
         KeyBinding::new("ctrl-t", NewTab, Some("Workspace")),
         KeyBinding::new("ctrl-w", CloseTab, Some("Workspace")),
@@ -41,6 +41,7 @@ pub fn init(cx: &mut App) {
 pub struct Workspace {
     engine: Engine,
     explorer: Entity<Explorer>,
+    dock: crate::dock::Dock,
     tabs: Vec<Entity<QueryTab>>,
     active: usize,
     focus: FocusHandle,
@@ -56,16 +57,23 @@ impl Workspace {
         }
         let explorer = cx.new(|cx| Explorer::new(engine.clone(), window, cx));
         let sub = cx.subscribe_in(&explorer, window, Self::on_explorer);
+        let dock = crate::dock::Dock::new(&engine, explorer.clone(), window, cx);
+        let bounds = crate::dock::keep_window_bounds(engine.clone(), window, cx);
         let mut this = Self {
             engine: engine.clone(),
             explorer,
+            dock,
             tabs: vec![],
             active: 0,
             focus: cx.focus_handle(),
             save_pending: false,
             mcp: Self::start_mcp(&engine, window, cx),
-            _subs: vec![sub],
+            _subs: vec![sub, bounds],
         };
+        cx.defer_in(window, |this, _, cx| {
+            let workspace = cx.entity();
+            this.dock.follow(&workspace, cx);
+        });
         let saved = engine.store().tabs().unwrap_or_default();
         let default_conn = engine.connections().first().map(|c| c.id.clone());
         if saved.is_empty() {
@@ -74,6 +82,9 @@ impl Workspace {
             for t in &saved {
                 let conn = t.connection_id.clone().filter(|c| engine.connection(c).is_some());
                 this.add_tab_with_id(t.id.clone(), t.title.clone(), conn, t.sql.clone(), window, cx);
+                if let Some(tab) = this.tabs.last() {
+                    tab.update(cx, |tab, _| tab.restore(t));
+                }
             }
             this.active = saved.iter().position(|t| t.active).unwrap_or(0);
             this.sync_explorer(cx);
@@ -182,6 +193,18 @@ impl Workspace {
             QueryTabEvent::DatasetsChanged => this.explorer.update(cx, |e, cx| e.refresh_analysis(window, cx)),
             QueryTabEvent::OpenHistory => this.open_history(window, cx),
             QueryTabEvent::ColumnComment => cx.notify(),
+            QueryTabEvent::OpenFile { title, sql, path } => {
+                let conn = tab.read(cx).connection();
+                this.add_tab(title.clone(), conn, sql.clone(), window, cx);
+                if let Some(new) = this.tabs.last() {
+                    new.update(cx, |t, _| {
+                        t.file_path = Some(path.clone());
+                        t.saved_sql = Some(sql.clone());
+                    });
+                }
+                this.schedule_save(cx);
+                cx.notify();
+            }
         });
         self._subs.push(sub);
         // The status bar shows the cursor position of the active tab.
@@ -286,13 +309,12 @@ impl Workspace {
     }
 
     fn save_tabs(&self, cx: &App) {
-        let records: Vec<TabRecord> = self
+        let records: Vec<_> = self
             .tabs
             .iter()
             .enumerate()
             .map(|(i, t)| {
-                let t = t.read(cx);
-                TabRecord { id: t.id.clone(), title: t.title.clone(), connection_id: t.connection(), sql: t.sql(cx), active: i == self.active }
+                t.read(cx).record(i == self.active, cx)
             })
             .collect();
         if let Err(e) = self.engine.store().save_tabs(&records) {
@@ -362,7 +384,7 @@ impl Workspace {
         let (engine, mcp) = (self.engine.clone(), self.mcp.clone());
         let dialect = self.active_connection(cx).map_or(Dialect::Postgres, |c| c.dialect);
         Button::new("app-menu").ghost().small().icon(Icon::new(Lucide::Menu)).tooltip("Menu").dropdown_menu(move |menu, _, _| {
-            let (w1, w2) = (workspace.clone(), workspace.clone());
+            let (w1, w2, w3) = (workspace.clone(), workspace.clone(), workspace.clone());
             let (e1, e2, e3) = (engine.clone(), engine.clone(), engine.clone());
             let mcp = mcp.clone();
             menu.item(PopupMenuItem::new("New tab (Ctrl+T)").on_click(move |_, window, cx| {
@@ -377,6 +399,9 @@ impl Workspace {
             }))
             .item(PopupMenuItem::new("Background processes…").on_click(move |_, window, cx| {
                 crate::info_dialogs::Processes::open(e2.clone(), window, cx);
+            }))
+            .item(PopupMenuItem::new("Reset layout").on_click(move |_, window, cx| {
+                w3.update(cx, |this, cx| this.dock.reset(window, cx)).ok();
             }))
             .item(PopupMenuItem::new("Settings…").on_click(move |_, window, cx| {
                 let saved: crate::settings::OnSaved = std::rc::Rc::new(|window, _| window.refresh());
@@ -537,6 +562,7 @@ impl Workspace {
                         .child(div().text_sm().truncate().when(selected, |el| el.font_weight(FontWeight::SEMIBOLD)).child(t.title.clone()))
                         .child(div().text_xs().truncate().text_color(theme.muted_foreground).child(crate::chrome::tab_subtitle(conn.as_ref()))),
                 )
+                .when(t.dirty(cx), |el| el.child(div().text_xs().text_color(amber).child("●")))
                 .child(
                     Button::new(("close-tab", i))
                         .ghost()
@@ -638,10 +664,29 @@ impl Workspace {
     }
 }
 
+impl Workspace {
+    /// The editor panel: the tabs' strip and the active tab's toolbar and
+    /// editor.
+    pub fn render_editor_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let active = self.active.min(self.tabs.len().saturating_sub(1));
+        let editor = self.tabs.get(active).cloned().map(|t| t.update(cx, |t, cx| t.render_editor_pane(window, cx)));
+        v_flex()
+            .size_full()
+            .child(self.render_tabs(active, cx))
+            .child(div().flex_1().min_h_0().children(editor))
+            .into_any_element()
+    }
+
+    /// The results panel: the active tab's results.
+    pub fn render_results_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let active = self.active.min(self.tabs.len().saturating_sub(1));
+        let results = self.tabs.get(active).cloned().map(|t| t.update(cx, |t, cx| t.render_results_pane(window, cx)));
+        div().size_full().children(results).into_any_element()
+    }
+}
+
 impl Render for Workspace {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let active = self.active.min(self.tabs.len().saturating_sub(1));
-        let current = self.tabs.get(active).cloned();
         v_flex()
             .key_context("Workspace")
             .track_focus(&self.focus)
@@ -654,20 +699,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::toggle_theme))
             .on_action(cx.listener(Self::focus_search))
             .child(self.render_title_bar(cx))
-            .child(
-                div().flex_1().min_h_0().child(
-                    h_resizable("main-split")
-                        .child(resizable_panel().size(px(300.)).size_range(px(200.)..px(600.)).child(self.explorer.clone()))
-                        .child(
-                            resizable_panel().child(
-                                v_flex()
-                                    .size_full()
-                                    .child(self.render_tabs(active, cx))
-                                    .child(div().flex_1().min_h_0().children(current)),
-                            ),
-                        ),
-                ),
-            )
+            .child(div().flex_1().min_h_0().child(self.dock.area.clone()))
             .child(self.render_status(cx))
     }
 }

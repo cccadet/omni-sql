@@ -182,8 +182,8 @@ três propostas de ícone: artefato privado
 <https://claude.ai/artifact/7kD5EAJwPj6vKvFfW1EESQ>.
 
 **Ainda em aberto:** como os itens 1 e 2 do plano (dock e persistência) se
-encaixam na base; a ordem de implementação; os testes de IME e NVDA com o
-usuário.
+encaixam na base; a ordem de implementação. (Os testes de IME e NVDA não
+serão feitos, decidido em 2026-12-16.)
 
 ## Implementação (2026-12-16)
 
@@ -224,10 +224,10 @@ LOCAL ANALYSIS, tema, minimapa (clicar rola o editor) e régua de erros.
   de cima. Ícones Lucide além dos 101 padrão do gpui-kit são embutidos um a
   um (`icon_assets!` em `chrome.rs`).
 
-Diferenças da base, por não existirem no app nativo (não foram criadas):
-`Row limit` (o nativo lê em fluxo com limite de memória), salvar aba (as abas
-se salvam sozinhas), filtro, `Columns`, "Pending changes" e paginação da
-grade (a edição é pelo diálogo de linha), aviso de atualização (sem
-atualizador, item 23). A régua de erros fica na barra de rolagem do editor,
-entre o texto e o minimapa. O `.ico` do executável não foi feito. Banco novo
-abre no tema claro (o escolhido fica salvo).
+O que faltava em relação à base (`Row limit`, salvar a aba em `.sql`, filtro,
+`Columns`, paginação e "Pending changes" na grade, marcas de erro na borda
+direita do minimapa) foi feito junto com o dock e a posição da janela (item 1
+do Layout em NATIVE_ARCHITECTURE.md). O dock acrescenta uma faixa de título
+em cada painel (Explorer, Editor, Results), por onde eles são arrastados. O aviso de atualização vai
+com o atualizador (item 23 das lacunas). O ícone do executável e da janela
+vem de `assets/omni-sql.ico` (`build.rs`, `embed-resource`).

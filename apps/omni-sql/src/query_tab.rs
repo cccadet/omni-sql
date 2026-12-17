@@ -7,9 +7,8 @@ use std::sync::Arc;
 use futures::StreamExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState, OverviewRulerDecoration, OverviewRulerDecorationCollection, OverviewRulerLane, RopeExt as _};
+use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState, RopeExt as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::resizable::{resizable_panel, v_resizable};
 use gpui_kit::component::table::{DataTable, TableEvent, TableState};
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _};
 use gpui_kit::*;
@@ -37,6 +36,8 @@ pub enum QueryTabEvent {
     OpenHistory,
     /// The column comment under the cursor changed (status bar).
     ColumnComment,
+    /// Open a saved `.sql` file in a new tab.
+    OpenFile { title: String, sql: String, path: String },
 }
 
 /// Where a result goes in local analysis.
@@ -64,8 +65,8 @@ pub struct QueryTab {
     engine: Engine,
     conn: ConnSlot,
     pub editor: Entity<EditorState>,
-    /// Diagnostic marks on the editor's scrollbar.
-    ruler: OverviewRulerDecorationCollection,
+    /// (line, color) of each diagnostic, for the minimap's right edge.
+    marks: Vec<(usize, Hsla)>,
     view: ResultView,
     /// The last EXPLAIN, shown in the Plan view.
     plan: Option<Result<String, String>>,
@@ -85,9 +86,20 @@ pub struct QueryTab {
     diags: crate::sql_diagnostics::Shared,
     /// Comment of the column under the cursor, for the status bar.
     pub column_comment: Option<String>,
+    /// Rows kept per statement (Row limit).
+    pub query_limit: u32,
+    /// The `.sql` file this tab was saved to or opened from.
+    pub file_path: Option<String>,
+    /// The text last written to `file_path`.
+    pub saved_sql: Option<String>,
     /// Cursor and text length the comment was computed for.
     comment_at: Option<(usize, usize)>,
     _table_sub: Option<Subscription>,
+    _table_observe: Option<Subscription>,
+    /// Pending changes are being written.
+    applying: bool,
+    /// Filter of the grid's rows.
+    filter: Entity<InputState>,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
 }
@@ -121,11 +133,10 @@ impl QueryTab {
                 dialect: Rc::new(move |_| slot.lock().clone().and_then(|id| engine.connection(&id)).map_or(Dialect::Postgres, |c| c.dialect)),
             })
         };
-        let ruler = editor.update(cx, |state, cx| {
+        editor.update(cx, |state, cx| {
             state.lsp_mut().completion_provider = Some(provider);
             state.lsp_mut().code_action_providers.push(convert);
             cx.notify();
-            state.create_overview_ruler_decorations_collection(vec![], cx)
         });
         let sub = cx.subscribe(&editor, |this: &mut Self, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
@@ -134,13 +145,26 @@ impl QueryTab {
                 cx.emit(QueryTabEvent::Changed);
             }
         });
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter data"));
+        let filter_sub = cx.subscribe(&filter, |this: &mut Self, input, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change)
+                && let Some((_, table)) = &this.table
+            {
+                let text = input.read(cx).value().to_string();
+                table.update(cx, |t, cx| {
+                    t.delegate_mut().set_filter(&text);
+                    t.refresh(cx);
+                    cx.notify();
+                });
+            }
+        });
         let mut this = Self {
             id,
             title,
             engine,
             conn: slot,
             editor,
-            ruler,
+            marks: vec![],
             view: ResultView::Data,
             plan: None,
             plan_loading: false,
@@ -153,10 +177,16 @@ impl QueryTab {
             var_values: Default::default(),
             diags,
             column_comment: None,
+            query_limit: omni_engine::omni_store::DEFAULT_QUERY_LIMIT,
+            file_path: None,
+            saved_sql: None,
             comment_at: None,
             _table_sub: None,
+            _table_observe: None,
+            applying: false,
+            filter,
             focus: cx.focus_handle(),
-            _subs: vec![sub],
+            _subs: vec![sub, filter_sub],
         };
         // Also repaints the minimap and the cursor position on scroll and edits.
         let observe = cx.observe(&this.editor, |this: &mut Self, _, cx| {
@@ -177,14 +207,15 @@ impl QueryTab {
         *self.diags.borrow_mut() = placed.clone();
         self.editor.update(cx, |e, cx| crate::sql_diagnostics::show(e, &placed, cx));
         let (danger, warning) = (cx.theme().danger, cx.theme().warning);
-        let marks = placed
+        let rope = self.editor.read(cx).text().clone();
+        self.marks = placed
             .iter()
             .map(|p| {
                 let color = if p.diagnostic.severity == omni_sql::Severity::Error { danger } else { warning };
-                OverviewRulerDecoration::new(p.range.clone()).with_lane(OverviewRulerLane::Full).with_color(color)
+                (rope.offset_to_position(p.range.start.min(rope.len())).line as usize, color)
             })
             .collect();
-        self.ruler.set(marks, cx);
+        cx.notify();
     }
 
     /// After `rs` failed: offer a conversion when the database rejected its syntax.
@@ -226,6 +257,94 @@ impl QueryTab {
 
     pub fn sql(&self, cx: &App) -> String {
         self.editor.read(cx).value().to_string()
+    }
+
+    /// The tab as it is saved in the app database.
+    pub fn record(&self, active: bool, cx: &App) -> omni_engine::omni_store::TabRecord {
+        omni_engine::omni_store::TabRecord {
+            id: self.id.clone(),
+            title: self.title.clone(),
+            connection_id: self.connection(),
+            sql: self.sql(cx),
+            active,
+            query_limit: self.query_limit,
+            file_path: self.file_path.clone(),
+            saved_sql: self.saved_sql.clone(),
+        }
+    }
+
+    /// Takes the Row limit and the saved file of a restored tab.
+    pub fn restore(&mut self, record: &omni_engine::omni_store::TabRecord) {
+        self.query_limit = record.query_limit;
+        self.file_path = record.file_path.clone();
+        self.saved_sql = record.saved_sql.clone();
+    }
+
+    /// Saved to a file and changed since (the dot on the tab).
+    pub fn dirty(&self, cx: &App) -> bool {
+        self.file_path.is_some() && self.saved_sql.as_deref() != Some(self.sql(cx).as_str())
+    }
+
+    fn set_query_limit(&mut self, limit: u32, cx: &mut Context<Self>) {
+        self.query_limit = limit;
+        cx.emit(QueryTabEvent::Changed);
+        cx.notify();
+    }
+
+    /// Writes the SQL to the tab's file; asks for one the first time. The
+    /// tab takes the file's name.
+    pub fn save_file(&mut self, _: &crate::workspace::SaveTab, window: &mut Window, cx: &mut Context<Self>) {
+        let sql = self.sql(cx);
+        let known = self.file_path.clone().map(std::path::PathBuf::from);
+        let picked = match &known {
+            Some(_) => None,
+            None => {
+                let dir = crate::dump_dialog::dirs_home();
+                Some(cx.prompt_for_new_path(&dir, Some(&format!("{}.sql", self.title))))
+            }
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let path = match (known, picked) {
+                (Some(path), _) => path,
+                (None, Some(rx)) => match rx.await {
+                    Ok(Ok(Some(path))) => path,
+                    _ => return,
+                },
+                _ => return,
+            };
+            let written = std::fs::write(&path, sql.as_bytes());
+            this.update_in(cx, |this, window, cx| match written {
+                Ok(()) => {
+                    this.title = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| this.title.clone());
+                    this.file_path = Some(path.display().to_string());
+                    this.saved_sql = Some(sql);
+                    cx.emit(QueryTabEvent::Changed);
+                    cx.notify();
+                }
+                Err(e) => window.push_notification(format!("Save failed: {e}"), cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Picks a `.sql` file and opens it in a new tab.
+    fn open_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Open".into()) });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else { return };
+            let Some(path) = paths.into_iter().next() else { return };
+            let read = std::fs::read_to_string(&path);
+            this.update_in(cx, |_, window, cx| match read {
+                Ok(sql) => {
+                    let title = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "SQL".into());
+                    cx.emit(QueryTabEvent::OpenFile { title, sql, path: path.display().to_string() });
+                }
+                Err(e) => window.push_notification(format!("Open failed: {e}"), cx),
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// The error of the latest run, if it failed.
@@ -513,9 +632,9 @@ impl QueryTab {
             let _ = tx.unbounded_send(());
         });
         let run = if self.mongo_sql && self.dialect() == Dialect::MongoDb {
-            self.engine.run_mongo_sql(&conn, &sql, notify)
+            self.engine.run_mongo_sql_limited(&conn, &sql, self.query_limit as usize, notify)
         } else {
-            self.engine.run(&conn, &self.id, &sql, notify)
+            self.engine.run_limited(&conn, &self.id, &sql, self.query_limit as usize, notify)
         };
         self.run = Some(run);
         self.view = ResultView::Data;
@@ -580,7 +699,7 @@ impl QueryTab {
             match &self.table {
                 Some((current, table)) if Arc::ptr_eq(&current.sql, &rs.sql) && current.row_count() <= rs.row_count() => {
                     table.update(cx, |t, cx| {
-                        t.delegate_mut().sync_columns();
+                        t.delegate_mut().sync();
                         t.refresh(cx);
                         cx.notify();
                     });
@@ -588,11 +707,22 @@ impl QueryTab {
                 _ => {
                     let table = cx.new(|cx| TableState::new(ResultTable::new(rs.clone()), window, cx).cell_selectable(true));
                     let sub = cx.subscribe_in(&table, window, |this, _, event: &TableEvent, window, cx| {
-                        if let TableEvent::DoubleClickedCell(row, col) = event {
-                            this.edit_row(*row, Some(*col), window, cx);
+                        if let TableEvent::DoubleClickedCell(row, col) = event
+                            && matches!(this.editable, Some(Ok(_)))
+                            && let Some((_, table)) = &this.table
+                        {
+                            let (row, col) = (*row, *col);
+                            table.update(cx, |t, cx| {
+                                if t.delegate_mut().start_edit(row, col, window, cx) {
+                                    cx.notify();
+                                }
+                            });
                         }
                     });
                     self._table_sub = Some(sub);
+                    // Pending changes and the page footer follow the grid.
+                    self._table_observe = Some(cx.observe(&table, |_, _, cx| cx.notify()));
+                    self.filter.update(cx, |f, cx| f.set_value("", window, cx));
                     self.editable = None;
                     self.table = Some((rs, table));
                 }
@@ -667,7 +797,10 @@ impl QueryTab {
 
     /// Row of the selected cell, for the row buttons.
     fn selected_row(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<usize> {
-        let row = self.table.as_ref().and_then(|(_, t)| t.read(cx).selected_cell().map(|(r, _)| r));
+        let row = self.table.as_ref().and_then(|(_, t)| {
+            let t = t.read(cx);
+            t.selected_cell().and_then(|(r, _)| t.delegate().source_row(r))
+        });
         if row.is_none() {
             window.push_notification("Select a cell of the row first.", cx);
         }
@@ -736,6 +869,76 @@ impl QueryTab {
                     })),
             )
         });
+    }
+
+    /// Writes the grid's pending changes in one transaction: one UPDATE per
+    /// changed row. On success the statement runs again; on failure nothing
+    /// was changed and the changes stay pending.
+    fn apply_pending(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((conn, target, rs)) = self.edit_target(window, cx) else { return };
+        let Some((_, table)) = &self.table else { return };
+        let mut rows: std::collections::BTreeMap<usize, Vec<(String, omni_core::CellValue)>> = Default::default();
+        for ((row, col), value) in table.read(cx).delegate().pending() {
+            let Some(column) = target.columns.get(*col).cloned().flatten() else { continue };
+            let value = match value {
+                Some(text) => omni_core::CellValue::Text(text.clone()),
+                None => omni_core::CellValue::Null,
+            };
+            rows.entry(*row).or_default().push((column, value));
+        }
+        let edits: Vec<RowEdit> = rows.into_iter().map(|(row, set)| RowEdit::Update { key: target.row_key(&rs, row), set }).collect();
+        if edits.is_empty() {
+            return;
+        }
+        self.applying = true;
+        cx.notify();
+        let rx = self.engine.apply_edits(&conn, &target, edits);
+        cx.spawn_in(window, async move |this, cx| {
+            let result = rx.await;
+            this.update_in(cx, |this, window, cx| {
+                this.applying = false;
+                match result {
+                    Ok(Ok(_)) => this.rerun_shown(window, cx),
+                    Ok(Err(e)) => window.push_notification(format!("Apply failed, nothing was changed: {e:#}"), cx),
+                    Err(_) => {}
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn discard_pending(&mut self, cx: &mut Context<Self>) {
+        if let Some((_, table)) = &self.table {
+            table.update(cx, |t, cx| {
+                t.delegate_mut().discard_pending();
+                cx.notify();
+            });
+        }
+    }
+
+    fn set_page(&mut self, page: usize, cx: &mut Context<Self>) {
+        if let Some((_, table)) = &self.table {
+            table.update(cx, |t, cx| {
+                t.delegate_mut().set_page(page);
+                t.clear_selection(cx);
+                t.refresh(cx);
+                t.scroll_to_row(0, cx);
+                cx.notify();
+            });
+        }
+    }
+
+    fn toggle_column(&mut self, col: usize, cx: &mut Context<Self>) {
+        if let Some((_, table)) = &self.table {
+            table.update(cx, |t, cx| {
+                t.delegate_mut().toggle_column(col);
+                t.clear_selection(cx);
+                t.refresh(cx);
+                cx.notify();
+            });
+        }
     }
 
     /// Runs the shown statement again to show the table after an edit.
@@ -845,6 +1048,10 @@ impl QueryTab {
         self.run_all(&RunAll, window, cx);
     }
 
+    fn new_tab_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.dispatch_action(Box::new(crate::workspace::NewTab), cx);
+    }
+
     fn format_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.format(&FormatSql, window, cx);
     }
@@ -925,6 +1132,32 @@ impl QueryTab {
                         })),
                 )
             })
+            .child({
+                let view = cx.entity().downgrade();
+                let current = self.query_limit;
+                h_flex()
+                    .gap_1()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("Row limit")
+                    .child(
+                        Button::new("row-limit")
+                            .outline()
+                            .xsmall()
+                            .label(format!("{current} rows"))
+                            .dropdown_caret(true)
+                            .tooltip("Rows kept per statement")
+                            .dropdown_menu(move |mut menu, _, _| {
+                                for limit in omni_engine::omni_store::QUERY_LIMITS {
+                                    let view = view.clone();
+                                    menu = menu.item(PopupMenuItem::new(format!("{limit} rows")).checked(limit == current).on_click(move |_, _, cx| {
+                                        view.update(cx, |this, cx| this.set_query_limit(limit, cx)).ok();
+                                    }));
+                                }
+                                menu
+                            }),
+                    )
+            })
             .child(div().flex_1())
             .when(!local, |el| {
                 let view = cx.entity().downgrade();
@@ -954,6 +1187,17 @@ impl QueryTab {
                         }),
                 )
             })
+            .child(
+                Button::new("save")
+                    .ghost()
+                    .small()
+                    .icon(Icon::new(Lucide::Save))
+                    .tooltip(match &self.file_path {
+                        Some(path) => format!("Save to {path} (Ctrl+S)"),
+                        None => "Save tab as a .sql file (Ctrl+S)".to_string(),
+                    })
+                    .on_click(cx.listener(|this, _, window, cx| this.save_file(&crate::workspace::SaveTab, window, cx))),
+            )
             .child({
                 let view = cx.entity().downgrade();
                 Button::new("more")
@@ -968,7 +1212,10 @@ impl QueryTab {
                                 view.update(cx, |this, cx| f(this, window, cx)).ok();
                             })
                         };
-                        menu.item(item("Run script (F5)", Self::run_script))
+                        menu.item(item("New SQL tab (Ctrl+T)", Self::new_tab_menu))
+                            .item(item("Open saved tab…", Self::open_file))
+                            .separator()
+                            .item(item("Run script (F5)", Self::run_script))
                             .item(item("Format SQL (Ctrl+Alt+L)", Self::format_menu))
                             .separator()
                             .item(item("Command library…", Self::open_commands))
@@ -1029,7 +1276,11 @@ impl QueryTab {
                 let r = rs.as_ref().expect("result");
                 let ms = r.elapsed().as_millis();
                 let count = if r.has_columns() { format!("{} rows", r.row_count()) } else { format!("{} rows affected", r.rows_affected().unwrap_or(0)) };
-                let note = if state == ResultState::Truncated { " (memory limit reached; more rows on the server)" } else { "" };
+                let note = match state {
+                    ResultState::Truncated if r.row_count() >= self.query_limit as usize => " (row limit reached)",
+                    ResultState::Truncated => " (memory limit reached; more rows on the server)",
+                    _ => "",
+                };
                 (Some(Lucide::CircleCheck), theme.success, format!("Completed · {ms} ms · {count}{note}"))
             }
         };
@@ -1146,7 +1397,79 @@ impl QueryTab {
         match (rs.state(), &self.table) {
             (ResultState::Failed(msg), _) => div().p_3().text_color(theme.danger).child(msg).into_any_element(),
             (_, Some((_, table))) if rs.has_columns() => {
-                let shortcuts = "Arrow keys, Home/End and Page Up/Down move between cells. Double-click a cell to edit its row. Escape clears the selection.";
+                let theme = theme.clone();
+                let shortcuts = "Arrow keys, Home/End and Page Up/Down move between cells. Double-click an editable cell to change it (Enter keeps the value, Escape drops it); changes wait until Apply. The pencil edits the whole row. Escape clears the selection.";
+                let grid = table.read(cx).delegate();
+                let pending = grid.pending().len();
+                let (page, pages, shown, total) = (grid.page(), grid.page_count(), grid.shown_rows(), rs.row_count());
+                let column_list: Vec<(usize, String, bool)> = grid.columns().iter().enumerate().map(|(i, c)| (i, c.name.clone(), !grid.is_hidden(i))).collect();
+                let hidden = column_list.iter().filter(|c| !c.2).count();
+                let view = cx.entity().downgrade();
+                let columns = Button::new("columns")
+                    .ghost()
+                    .xsmall()
+                    .icon(Icon::new(Lucide::Columns3))
+                    .label(if hidden > 0 { format!("Columns ({hidden} hidden)") } else { "Columns".to_string() })
+                    .dropdown_menu(move |mut menu, _, _| {
+                        for (i, name, visible) in column_list.iter().cloned() {
+                            let view = view.clone();
+                            menu = menu.item(PopupMenuItem::new(name).checked(visible).on_click(move |_, _, cx| {
+                                view.update(cx, |this, cx| this.toggle_column(i, cx)).ok();
+                            }));
+                        }
+                        menu
+                    });
+                let pending_bar = (pending > 0 || self.applying).then(|| {
+                    h_flex()
+                        .gap_1()
+                        .child(div().text_color(crate::chrome::amber()).child(format!("Pending changes: {pending}")))
+                        .child(
+                            Button::new("discard")
+                                .ghost()
+                                .xsmall()
+                                .label("Discard")
+                                .disabled(self.applying)
+                                .on_click(cx.listener(|this, _, _, cx| this.discard_pending(cx))),
+                        )
+                        .child(
+                            Button::new("apply")
+                                .primary()
+                                .xsmall()
+                                .label(if self.applying { "Applying…".to_string() } else { format!("Apply {pending}") })
+                                .loading(self.applying)
+                                .disabled(self.applying)
+                                .on_click(cx.listener(|this, _, window, cx| this.apply_pending(window, cx))),
+                        )
+                });
+                let footer = h_flex()
+                    .h(px(30.))
+                    .flex_shrink_0()
+                    .px_3()
+                    .gap_2()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .child(div().flex_1().child(format!("{shown} of {total} rows")))
+                    .child(
+                        Button::new("page-prev")
+                            .ghost()
+                            .xsmall()
+                            .icon(Icon::new(Lucide::ChevronLeft))
+                            .tooltip("Previous page")
+                            .disabled(page == 0)
+                            .on_click(cx.listener(move |this, _, _, cx| this.set_page(page.saturating_sub(1), cx))),
+                    )
+                    .child(format!("{} / {pages}", page + 1))
+                    .child(
+                        Button::new("page-next")
+                            .ghost()
+                            .xsmall()
+                            .icon(Icon::new(Lucide::ChevronRight))
+                            .tooltip("Next page")
+                            .disabled(page + 1 >= pages)
+                            .on_click(cx.listener(move |this, _, _, cx| this.set_page(page + 1, cx))),
+                    );
                 let editable: Option<AnyElement> = match &self.editable {
                     Some(Ok(t)) => Some(div().child(format!("Editable: {}.{}", t.schema, t.table)).into_any_element()),
                     Some(Err(reason)) => Some(
@@ -1167,7 +1490,7 @@ impl QueryTab {
                     .size_full()
                     .child(
                         h_flex()
-                            .h(px(26.))
+                            .h(px(32.))
                             .flex_shrink_0()
                             .px_3()
                             .gap_2()
@@ -1176,6 +1499,13 @@ impl QueryTab {
                             .border_b_1()
                             .border_color(theme.border)
                             .child(div().flex_1().min_w_0().children(editable))
+                            .children(pending_bar)
+                            .child(
+                                div().w(px(200.)).child(
+                                    Input::new(&self.filter).xsmall().prefix(Icon::new(Lucide::Funnel).xsmall().text_color(theme.muted_foreground)).cleanable(true),
+                                ),
+                            )
+                            .child(columns)
                             .child(
                                 h_flex()
                                     .id("shortcuts")
@@ -1193,6 +1523,7 @@ impl QueryTab {
                                 .with_size(if crate::settings::Settings::get(cx).compact { gpui_kit::component::Size::XSmall } else { gpui_kit::component::Size::Small }),
                         ),
                     )
+                    .child(footer)
                     .into_any_element()
             }
             _ => div().p_3().text_color(theme.muted_foreground).child(rs.messages().join("\n")).into_any_element(),
@@ -1268,31 +1599,38 @@ impl QueryTab {
     }
 }
 
-impl Render for QueryTab {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let results = self.render_results(window, cx);
-        let minimap = crate::chrome::minimap(&self.editor, cx);
-        v_flex()
-            .key_context("QueryTab")
-            .track_focus(&self.focus)
-            .size_full()
+/// The tab is drawn in two dock panels (`crate::dock`): its toolbar and
+/// editor in one, its results in the other. Both take the tab's actions.
+impl QueryTab {
+    fn with_actions(&self, el: Div, cx: &mut Context<Self>) -> Div {
+        el.key_context("QueryTab")
             .on_action(cx.listener(Self::run_statement))
             .on_action(cx.listener(Self::run_all))
             .on_action(cx.listener(Self::cancel))
             .on_action(cx.listener(Self::format))
             .on_action(cx.listener(Self::explain))
-            .child(self.render_toolbar(cx))
+            .on_action(cx.listener(Self::save_file))
+    }
+
+    pub fn render_editor_pane(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let minimap = crate::chrome::minimap(&self.editor, self.marks.clone(), cx);
+        let toolbar = self.render_toolbar(cx).into_any_element();
+        self.with_actions(v_flex(), cx)
+            .track_focus(&self.focus)
+            .size_full()
+            .child(toolbar)
             .child(
-                v_resizable("query-split")
-                    .child(
-                        resizable_panel().size(px(360.)).child(
-                            h_flex()
-                                .size_full()
-                                .child(div().flex_1().min_w_0().h_full().child(Editor::new(&self.editor).bordered(false).h_full()))
-                                .child(minimap),
-                        ),
-                    )
-                    .child(resizable_panel().child(results)),
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(div().flex_1().min_w_0().h_full().child(Editor::new(&self.editor).bordered(false).h_full()))
+                    .child(minimap),
             )
+            .into_any_element()
+    }
+
+    pub fn render_results_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let results = self.render_results(window, cx);
+        self.with_actions(div(), cx).size_full().child(results).into_any_element()
     }
 }

@@ -102,6 +102,47 @@ pub struct TabRecord {
     pub connection_id: Option<String>,
     pub sql: String,
     pub active: bool,
+    /// Rows kept per statement (the toolbar's Row limit).
+    #[serde(default = "default_query_limit")]
+    pub query_limit: u32,
+    /// The `.sql` file the tab was saved to or opened from.
+    #[serde(default)]
+    pub file_path: Option<String>,
+    /// The text last written to `file_path`, to tell unsaved changes.
+    #[serde(default)]
+    pub saved_sql: Option<String>,
+}
+
+/// Row limit of a new tab, as in the old app.
+pub const DEFAULT_QUERY_LIMIT: u32 = 1000;
+
+/// Row limits offered in the toolbar, as in the old app.
+pub const QUERY_LIMITS: [u32; 6] = [10, 100, 500, 1000, 5000, 10000];
+
+fn default_query_limit() -> u32 {
+    DEFAULT_QUERY_LIMIT
+}
+
+impl TabRecord {
+    /// A tab with the defaults for everything but its text.
+    pub fn new(id: impl Into<String>, title: impl Into<String>, connection_id: Option<String>, sql: impl Into<String>, active: bool) -> Self {
+        Self { id: id.into(), title: title.into(), connection_id, sql: sql.into(), active, query_limit: DEFAULT_QUERY_LIMIT, file_path: None, saved_sql: None }
+    }
+}
+
+/// Columns added after the first schema.
+fn migrate(db: &Connection) -> Result<()> {
+    let columns: Vec<String> = db.prepare("SELECT name FROM pragma_table_info('tabs')")?.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+    for (name, ddl) in [
+        ("query_limit", "ALTER TABLE tabs ADD COLUMN query_limit INTEGER NOT NULL DEFAULT 1000"),
+        ("file_path", "ALTER TABLE tabs ADD COLUMN file_path TEXT"),
+        ("saved_sql", "ALTER TABLE tabs ADD COLUMN saved_sql TEXT"),
+    ] {
+        if !columns.iter().any(|c| c == name) {
+            db.execute(ddl, [])?;
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -131,12 +172,14 @@ impl Store {
         let db = Connection::open(&path).with_context(|| format!("opening {}", path.display()))?;
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.execute_batch(SCHEMA)?;
+        migrate(&db)?;
         Ok(Self { db: Arc::new(Mutex::new(db)), path })
     }
 
     pub fn open_in_memory() -> Result<Self> {
         let db = Connection::open_in_memory()?;
         db.execute_batch(SCHEMA)?;
+        migrate(&db)?;
         Ok(Self { db: Arc::new(Mutex::new(db)), path: PathBuf::from(":memory:") })
     }
 
@@ -282,7 +325,7 @@ impl Store {
 
     pub fn tabs(&self) -> Result<Vec<TabRecord>> {
         let db = self.db.lock();
-        let mut st = db.prepare("SELECT id, title, connection_id, sql, active FROM tabs ORDER BY position")?;
+        let mut st = db.prepare("SELECT id, title, connection_id, sql, active, query_limit, file_path, saved_sql FROM tabs ORDER BY position")?;
         let rows = st.query_map([], |r| {
             Ok(TabRecord {
                 id: r.get(0)?,
@@ -290,6 +333,9 @@ impl Store {
                 connection_id: r.get(2)?,
                 sql: r.get(3)?,
                 active: r.get::<_, i64>(4)? != 0,
+                query_limit: r.get::<_, i64>(5)?.clamp(1, u32::MAX as i64) as u32,
+                file_path: r.get(6)?,
+                saved_sql: r.get(7)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -301,8 +347,8 @@ impl Store {
         tx.execute("DELETE FROM tabs", [])?;
         for (i, t) in tabs.iter().enumerate() {
             tx.execute(
-                "INSERT INTO tabs (id, position, title, connection_id, sql, active) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![t.id, i as i64, t.title, t.connection_id, t.sql, t.active as i64],
+                "INSERT INTO tabs (id, position, title, connection_id, sql, active, query_limit, file_path, saved_sql) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![t.id, i as i64, t.title, t.connection_id, t.sql, t.active as i64, t.query_limit as i64, t.file_path, t.saved_sql],
             )?;
         }
         tx.commit()?;
@@ -479,7 +525,11 @@ mod tests {
         s.delete_connection(&c.id).unwrap();
         assert!(s.metadata(&c.id).unwrap().0.is_empty(), "cascade");
 
-        let tabs = vec![TabRecord { id: "t1".into(), title: "Query 1".into(), connection_id: None, sql: "select 1".into(), active: true }];
+        let mut saved = TabRecord::new("t2", "report", Some("c1".into()), "select 2", false);
+        saved.query_limit = 100;
+        saved.file_path = Some("C:/sql/report.sql".into());
+        saved.saved_sql = Some("select 2".into());
+        let tabs = vec![TabRecord::new("t1", "Query 1", None, "select 1", true), saved];
         s.save_tabs(&tabs).unwrap();
         assert_eq!(s.tabs().unwrap(), tabs);
         s.set_setting("theme", &"dark").unwrap();

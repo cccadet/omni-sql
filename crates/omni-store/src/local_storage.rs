@@ -195,6 +195,9 @@ struct OldTab {
     #[serde(default)]
     sql: String,
     connection_id: Option<String>,
+    query_limit: Option<u32>,
+    file_path: Option<String>,
+    saved_sql: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -259,6 +262,9 @@ impl Store {
                     sql: t.sql,
                     active,
                     id,
+                    query_limit: t.query_limit.filter(|n| *n > 0).unwrap_or(crate::DEFAULT_QUERY_LIMIT),
+                    file_path: t.file_path,
+                    saved_sql: t.saved_sql,
                 });
                 out.tabs += 1;
             }
@@ -349,7 +355,7 @@ mod tests {
             let options = rusty_leveldb::Options { create_if_missing: true, ..Default::default() };
             let mut db = rusty_leveldb::DB::open(&dir, options).unwrap();
             let app = "http://tauri.localhost";
-            let session = r#"{"tabs":[{"id":"tab-a","title":"Vendas","sql":"select 'ação' from t","connectionId":"conn-1","queryLimit":1000},{"id":"tab-b","title":"","sql":"select 2","connectionId":null}],"activeTabId":"tab-b","counter":2}"#;
+            let session = r#"{"tabs":[{"id":"tab-a","title":"Vendas","sql":"select 'ação' from t","connectionId":"conn-1","queryLimit":100,"filePath":"C:\\sql\\vendas.sql","savedSql":"select 1"},{"id":"tab-b","title":"","sql":"select 2","connectionId":null}],"activeTabId":"tab-b","counter":2}"#;
             let history = r#"[{"sql":"select 2","ok":false,"executedAt":"2026-12-01T10:00:00.000Z"},"select 1"]"#;
             db.put(&data_key(app, &latin1("omni-sql:session")), &utf16(session)).unwrap();
             db.put(&data_key(app, &latin1("omni-sql:history")), &utf16(history)).unwrap();
@@ -367,7 +373,7 @@ mod tests {
         assert!(!items.contains_key("unrelated"));
 
         let s = Store::open_in_memory().unwrap();
-        s.save_tabs(&[TabRecord { id: "tab-new".into(), title: "Query 1".into(), connection_id: None, sql: "select 0".into(), active: true }]).unwrap();
+        s.save_tabs(&[TabRecord::new("tab-new", "Query 1", None, "select 0", true)]).unwrap();
         let got = s.import_local_storage_once(&dir).unwrap();
         assert_eq!(got, Imported { tabs: 2, history: 2, settings: 1 });
         assert_eq!(s.import_local_storage_once(&dir).unwrap(), Imported::default(), "only once");
@@ -376,6 +382,8 @@ mod tests {
         assert_eq!(tabs.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["tab-new", "tab-a", "tab-b"]);
         assert_eq!(tabs[1].sql, "select 'ação' from t");
         assert_eq!(tabs[1].connection_id.as_deref(), Some("conn-1"));
+        assert_eq!((tabs[1].query_limit, tabs[1].file_path.as_deref(), tabs[1].saved_sql.as_deref()), (100, Some("C:\\sql\\vendas.sql"), Some("select 1")));
+        assert_eq!(tabs[2].query_limit, crate::DEFAULT_QUERY_LIMIT);
         assert_eq!(tabs[2].title, "SQL 2", "empty titles get a name");
         assert_eq!(tabs.iter().filter(|t| t.active).count(), 1, "the current active tab stays active");
 

@@ -110,7 +110,7 @@ impl DumpDialog {
     }
 }
 
-fn dirs_home() -> std::path::PathBuf {
+pub(crate) fn dirs_home() -> std::path::PathBuf {
     std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(Into::into).unwrap_or_default()
 }
 

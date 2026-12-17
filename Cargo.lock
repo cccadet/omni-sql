@@ -6623,6 +6623,7 @@ dependencies = [
  "arrow",
  "async-trait",
  "chrono",
+ "embed-resource",
  "futures",
  "gpui-kit",
  "lsp-types",

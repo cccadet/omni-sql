@@ -80,6 +80,8 @@ pub fn age(ms: i64) -> String {
     }
 }
 
+/// Width of the diagnostics lane on the minimap's right edge.
+const RULER_WIDTH: f32 = 4.;
 const MINIMAP_WIDTH: f32 = 96.;
 const ROW: f32 = 2.;
 const CHAR: f32 = 1.;
@@ -106,7 +108,9 @@ fn geometry(lines: usize, scroll_top: f32, line_height: f32, height: f32) -> Map
 
 /// Monaco-style minimap beside the editor: each line drawn as blocks of
 /// its words, the visible part shown on hover; click or drag to scroll.
-pub fn minimap(editor: &Entity<EditorState>, cx: &App) -> AnyElement {
+/// `marks`: (line, color) of each diagnostic, drawn on the right edge over
+/// the whole text, as Monaco's overview ruler.
+pub fn minimap(editor: &Entity<EditorState>, marks: Vec<(usize, Hsla)>, cx: &App) -> AnyElement {
     let state = editor.read(cx);
     let rope = state.text().clone();
     let line_height = state.line_height().map_or(18., f32::from);
@@ -180,6 +184,14 @@ pub fn minimap(editor: &Entity<EditorState>, cx: &App) -> AnyElement {
                         let y = bounds.origin.y + px(g.first * ROW - g.offset);
                         window.paint_quad(fill(Bounds::new(point(bounds.origin.x, y), size(bounds.size.width, px(g.rows * ROW))), slider));
                     }
+                    // Overview ruler: the whole text over the height, one mark per
+                    // diagnostic line.
+                    let lane = bounds.origin.x + bounds.size.width - px(RULER_WIDTH);
+                    let mark_height = (height / lines as f32).clamp(2., 6.);
+                    for (line, color) in &marks {
+                        let y = bounds.origin.y + px((*line as f32 / lines as f32) * (height - mark_height));
+                        window.paint_quad(fill(Bounds::new(point(lane, y), size(px(RULER_WIDTH), px(mark_height))), *color));
+                    }
                 },
             )
             .size_full(),
@@ -191,8 +203,8 @@ pub fn minimap(editor: &Entity<EditorState>, cx: &App) -> AnyElement {
 gpui_kit::assets::icon_assets!(
     ExtraIcons,
     [
-        ChevronDown, ChevronRight, CircleCheck, CircleX, Database, Download, EllipsisVertical, Grid3x3, Info, LoaderCircle, Menu, MessageSquare,
-        Network, Pencil, Search, SquareFunction, Table, Trash, TriangleAlert, Wrench,
+        ChevronDown, ChevronLeft, ChevronRight, CircleCheck, CircleX, Columns3, Database, Download, EllipsisVertical, Funnel, Grid3x3, Info, LoaderCircle, Menu, MessageSquare,
+        Network, Pencil, Save, Search, SquareFunction, Table, Trash, TriangleAlert, Undo2, Wrench,
     ]
 );
 

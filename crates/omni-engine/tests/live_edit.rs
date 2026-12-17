@@ -120,6 +120,16 @@ fn exercise(mut cfg: ConnectionConfig, password: &str, schema: &str, text_type: 
         assert_eq!(names(&after), ["O'Hara ç", "três"], "{}", cfg.dialect.label());
         assert!(after.is_null(0, 2));
 
+        // Pending changes go together: one that matches nothing undoes the
+        // one before it; two good ones are both kept.
+        let name = |row: usize, text: &str| RowEdit::Update { key: target.row_key(&after, row), set: vec![(target.columns[1].clone().unwrap(), CellValue::Text(text.into()))] };
+        let missing = RowEdit::Update { key: vec![(target.key[0].1.clone(), CellValue::Int(99))], set: vec![(target.columns[1].clone().unwrap(), CellValue::Text("never".into()))] };
+        let err = futures::executor::block_on(engine.apply_edits(&conn, &target, vec![name(0, "lost"), missing])).unwrap().unwrap_err();
+        assert!(format!("{err:#}").contains("0 rows"), "{err:#}");
+        assert_eq!(names(&ok(&engine, &conn, &select)), ["O'Hara ç", "três"], "{}: a failed batch kept a change", cfg.dialect.label());
+        assert_eq!(futures::executor::block_on(engine.apply_edits(&conn, &target, vec![name(0, "a"), name(1, "b")])).unwrap().unwrap(), 2);
+        assert_eq!(names(&ok(&engine, &conn, &select)), ["a", "b"], "{}", cfg.dialect.label());
+
         // Results that cannot map back to one row stay read-only.
         let joined = ok(&engine, &conn, &format!("select a.id from {table} a join {table} b on a.id = b.id"));
         assert!(engine.editability(&conn, &joined).is_err());

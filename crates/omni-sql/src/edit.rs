@@ -97,9 +97,19 @@ pub fn edit_sql(t: &EditTarget<'_>, edit: &RowEdit) -> Result<String> {
 /// Oracle commits every statement, so an edit runs as one PL/SQL block that
 /// raises (and so undoes itself) unless exactly the expected rows changed.
 pub fn oracle_guarded(statement: &str, expected: u64) -> String {
-    format!(
-        "BEGIN\n  {statement};\n  IF SQL%ROWCOUNT <> {expected} THEN\n    RAISE_APPLICATION_ERROR(-20001, 'omni-sql: the edit would change ' || SQL%ROWCOUNT || ' rows; nothing was changed');\n  END IF;\nEND;"
-    )
+    oracle_guarded_all(&[(statement.to_string(), expected)])
+}
+
+/// Several edits in one block: the first that changes another number of
+/// rows raises, and the whole block is undone.
+pub fn oracle_guarded_all(statements: &[(String, u64)]) -> String {
+    let body: String = statements
+        .iter()
+        .map(|(statement, expected)| {
+            format!("  {statement};\n  IF SQL%ROWCOUNT <> {expected} THEN\n    RAISE_APPLICATION_ERROR(-20001, 'omni-sql: the edit would change ' || SQL%ROWCOUNT || ' rows; nothing was changed');\n  END IF;\n")
+        })
+        .collect();
+    format!("BEGIN\n{body}END;")
 }
 
 fn is_temporal(data_type: &str) -> bool {
