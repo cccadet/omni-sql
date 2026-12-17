@@ -430,9 +430,6 @@ impl TableDelegate for ResultTable {
                     None => name.into_any_element(),
                 }
             })
-            .when(self.is_editable(src), |el| {
-                el.child(Icon::new(gpui_kit::assets::IconName::Pencil).xsmall().text_color(cx.theme().muted_foreground))
-            })
     }
 
     fn cell_label(&self, row: usize, col: usize, _: &App) -> Option<SharedString> {
