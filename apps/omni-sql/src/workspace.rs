@@ -19,7 +19,7 @@ use crate::explorer::{Explorer, ExplorerEvent};
 use crate::mcp::{McpPanel, McpService, UiRequest};
 use crate::query_tab::{QueryTab, QueryTabEvent};
 
-actions!(omni, [RunStatement, RunAll, Cancel, Explain, FormatSql, NewTab, CloseTab, ToggleTheme, NextTab, FocusSearch, SaveTab]);
+actions!(omni, [RunStatement, RunAll, Cancel, Explain, FormatSql, NewTab, CloseTab, ToggleTheme, NextTab, FocusSearch, SaveTab, SwitchConnection]);
 
 pub fn init(cx: &mut App) {
     cx.bind_keys([
@@ -35,6 +35,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-w", CloseTab, Some("Workspace")),
         KeyBinding::new("ctrl-tab", NextTab, Some("Workspace")),
         KeyBinding::new("ctrl-p", FocusSearch, Some("Workspace")),
+        KeyBinding::new("ctrl-alt-o", SwitchConnection, Some("Workspace")),
     ]);
 }
 
@@ -49,6 +50,9 @@ pub struct Workspace {
     mcp: Entity<McpService>,
     /// The tab being renamed (double-click on its title) and its input.
     renaming: Option<(usize, Entity<gpui_kit::component::input::InputState>, Subscription)>,
+    /// The connection button's panel and whether it is open.
+    switcher: Entity<crate::connection_switcher::ConnectionSwitcher>,
+    switcher_open: bool,
     _subs: Vec<Subscription>,
 }
 
@@ -62,6 +66,8 @@ impl Workspace {
         let sub = cx.subscribe_in(&explorer, window, Self::on_explorer);
         let dock = crate::dock::Dock::new(&engine, explorer.clone(), window, cx);
         let bounds = crate::dock::keep_window_bounds(engine.clone(), window, cx);
+        let switcher = cx.new(|cx| crate::connection_switcher::ConnectionSwitcher::new(engine.clone(), window, cx));
+        let switcher_sub = cx.subscribe_in(&switcher, window, Self::on_switcher);
         let mut this = Self {
             engine: engine.clone(),
             explorer,
@@ -72,7 +78,9 @@ impl Workspace {
             save_pending: false,
             mcp: Self::start_mcp(&engine, window, cx),
             renaming: None,
-            _subs: vec![sub, bounds],
+            switcher,
+            switcher_open: false,
+            _subs: vec![sub, bounds, switcher_sub],
         };
         cx.defer_in(window, |this, _, cx| {
             let workspace = cx.entity();
@@ -486,64 +494,64 @@ impl Workspace {
             }
             None => div().text_sm().text_color(theme.muted_foreground).child("Choose a connection").into_any_element(),
         };
-        let workspace = cx.entity().downgrade();
-        let (engine, explorer) = (self.engine.clone(), self.explorer.downgrade());
-        let active = conn.as_ref().map(|c| c.id.clone());
-        Button::new("connection-pill").outline().small().child(content).dropdown_caret(true).dropdown_menu(move |mut menu, _, _| {
-            let groups = engine.store().groups().unwrap_or_default();
-            let conns = engine.connections();
-            let item = |c: &omni_core::ConnectionConfig| {
-                let (w, id) = (workspace.clone(), c.id.clone());
-                PopupMenuItem::new(format!("{}  ·  {}", c.label, c.dialect.label()))
-                    .checked(active.as_deref() == Some(c.id.as_str()))
-                    .on_click(move |_, _, cx| {
-                        w.update(cx, |this, cx| this.set_tab_connection(id.clone(), cx)).ok();
-                    })
-            };
-            for g in &groups {
-                let members: Vec<_> = conns.iter().filter(|c| c.group_id.as_deref() == Some(g.id.as_str())).collect();
-                if members.is_empty() {
-                    continue;
-                }
-                menu = menu.label(g.name.clone());
-                for c in members {
-                    menu = menu.item(item(c));
-                }
-                menu = menu.separator();
+        let view = cx.entity().downgrade();
+        gpui_kit::component::popover::Popover::new("connection-switcher")
+            .anchor(Anchor::TopLeft)
+            .open(self.switcher_open)
+            .on_open_change(move |open, window, cx| {
+                let open = *open;
+                view.update(cx, |this, cx| this.set_switcher_open(open, window, cx)).ok();
+            })
+            .trigger(Button::new("connection-pill").outline().small().child(content).dropdown_caret(true).tooltip("Switch connection (Ctrl+Alt+O)"))
+            .child(self.switcher.clone())
+    }
+
+    fn set_switcher_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if open == self.switcher_open {
+            return;
+        }
+        self.switcher_open = open;
+        if open {
+            let active = self.active_connection(cx).map(|c| c.id);
+            self.switcher.update(cx, |s, cx| s.reset(active, window, cx));
+        } else {
+            self.focus_active(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn switch_connection(&mut self, _: &SwitchConnection, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_switcher_open(!self.switcher_open, window, cx);
+    }
+
+    fn on_switcher(
+        &mut self,
+        _: &Entity<crate::connection_switcher::ConnectionSwitcher>,
+        event: &crate::connection_switcher::SwitcherEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::connection_switcher::SwitcherEvent as E;
+        if !matches!(event, E::Changed) {
+            self.set_switcher_open(false, window, cx);
+        }
+        match event {
+            E::Choose(id) => self.set_tab_connection(id.clone(), cx),
+            E::New => self.open_connection_dialog(None, window, cx),
+            E::Edit(id) => self.open_connection_dialog(Some(id.clone()), window, cx),
+            E::Delete(id) => self.explorer.update(cx, |e, cx| e.delete_connection(id.clone(), window, cx)),
+            E::Import => {
+                let x = self.explorer.downgrade();
+                let done: crate::connection_import::OnImported = std::rc::Rc::new(move |_, cx| {
+                    x.update(cx, |e, cx| e.rebuild(cx)).ok();
+                });
+                crate::connection_import::ConnectionImport::open(self.engine.clone(), done, window, cx);
             }
-            for c in conns.iter().filter(|c| c.group_id.as_ref().is_none_or(|g| !groups.iter().any(|x| &x.id == g))) {
-                menu = menu.item(item(c));
-            }
-            let w = workspace.clone();
-            menu = menu.separator().item(PopupMenuItem::new("New connection…").on_click(move |_, window, cx| {
-                w.update(cx, |this, cx| this.open_connection_dialog(None, window, cx)).ok();
-            }));
-            if let Some(id) = active.clone() {
-                let (w, e1, e2, i1, i2, i3) = (workspace.clone(), explorer.clone(), explorer.clone(), id.clone(), id.clone(), id);
-                menu = menu
-                    .item(PopupMenuItem::new("Edit connection…").on_click(move |_, window, cx| {
-                        w.update(cx, |this, cx| this.open_connection_dialog(Some(i1.clone()), window, cx)).ok();
-                    }))
-                    .item(PopupMenuItem::new("Sync metadata").on_click(move |_, window, cx| {
-                        e1.update(cx, |e, cx| e.refresh(i2.clone(), window, cx)).ok();
-                    }))
-                    .item(PopupMenuItem::new("Delete connection…").danger().on_click(move |_, window, cx| {
-                        e2.update(cx, |e, cx| e.delete_connection(i3.clone(), window, cx)).ok();
-                    }));
-            }
-            let (e1, e2, x) = (engine.clone(), engine.clone(), explorer.clone());
-            menu.separator()
-                .item(PopupMenuItem::new("Import connections…").on_click(move |_, window, cx| {
-                    let x = x.clone();
-                    let done: crate::connection_import::OnImported = std::rc::Rc::new(move |_, cx| {
-                        x.update(cx, |e, cx| e.rebuild(cx)).ok();
-                    });
-                    crate::connection_import::ConnectionImport::open(e1.clone(), done, window, cx);
-                }))
-                .item(PopupMenuItem::new("Export connections…").on_click(move |_, window, cx| {
-                    crate::connection_import::export(&e2, window, cx);
-                }))
-        })
+            E::Export => crate::connection_import::export(&self.engine, window, cx),
+            E::Changed => self.explorer.update(cx, |e, cx| e.rebuild(cx)),
+            E::Close => {}
+        }
+        cx.notify();
     }
 
     fn render_title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -755,6 +763,7 @@ impl Render for Workspace {
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .on_action(cx.listener(Self::new_tab))
+            .on_action(cx.listener(Self::switch_connection))
             .on_action(cx.listener(Self::close_tab))
             .on_action(cx.listener(Self::next_tab))
             .on_action(cx.listener(Self::toggle_theme))
