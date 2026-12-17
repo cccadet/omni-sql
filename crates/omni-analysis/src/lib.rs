@@ -757,7 +757,7 @@ impl DataEngine {
                 use std::os::unix::fs::MetadataExt;
                 let metadata = std::fs::symlink_metadata(legacy.parent().ok_or("missing legacy directory")?).map_err(|error| error.to_string())?;
                 if metadata.uid() != process_uid() {
-                    log::warn!("legacy analytical data belongs to another user; left unchanged");
+                    tracing::warn!("legacy analytical data belongs to another user; left unchanged");
                     return Self::open_persistent(path);
                 }
             }
