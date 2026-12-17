@@ -23,7 +23,16 @@ use parking_lot::Mutex;
 use crate::completion::{ConnSlot, SqlCompletion};
 use crate::results::ResultTable;
 use crate::row_editor::RowEditor;
-use crate::workspace::{Cancel, Explain, FormatSql, RunAll, RunStatement};
+use crate::workspace::{Cancel, Explain, FormatSql, PreviewCte, RunAll, RunStatement};
+
+/// One blank row above each line that starts a CTE, for its "Preview" lens.
+struct CteSpacers(Rc<std::cell::RefCell<Vec<usize>>>);
+
+impl gpui_kit::component::input::SpacerProvider for CteSpacers {
+    fn spacers(&self, lines: std::ops::Range<usize>, _: &App) -> Vec<gpui_kit::component::input::Spacer> {
+        self.0.borrow().iter().filter(|l| lines.contains(l)).map(|&l| gpui_kit::component::input::Spacer::above(l, 1)).collect()
+    }
+}
 
 pub enum QueryTabEvent {
     /// Title, connection or text changed: persist the session.
@@ -80,6 +89,12 @@ pub struct QueryTab {
     editable: Option<Result<EditableResult, String>>,
     /// MongoDB tab: run read-only SQL over the collections in DuckDB.
     mongo_sql: bool,
+    /// The results are the preview of this CTE (name as written).
+    cte_preview: Option<String>,
+    /// CTE names that get a "Preview" lens, and the lines the editor keeps a
+    /// blank row above for them.
+    cte_names: Vec<std::ops::Range<usize>>,
+    cte_lines: Rc<std::cell::RefCell<Vec<usize>>>,
     /// Last values typed for `:name` variables.
     var_values: std::collections::HashMap<String, String>,
     /// Diagnostics shown in the editor, with their conversions.
@@ -133,13 +148,16 @@ impl QueryTab {
                 dialect: Rc::new(move |_| slot.lock().clone().and_then(|id| engine.connection(&id)).map_or(Dialect::Postgres, |c| c.dialect)),
             })
         };
+        let cte_lines: Rc<std::cell::RefCell<Vec<usize>>> = Default::default();
         editor.update(cx, |state, cx| {
             state.lsp_mut().completion_provider = Some(provider);
             state.lsp_mut().code_action_providers.push(convert);
+            state.set_spacer_provider(Some(Rc::new(CteSpacers(cte_lines.clone()))), cx);
             cx.notify();
         });
         let sub = cx.subscribe(&editor, |this: &mut Self, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
+                this.update_cte_lenses(cx);
                 this.comment_at = None;
                 this.check_sql(None, cx);
                 cx.emit(QueryTabEvent::Changed);
@@ -174,6 +192,9 @@ impl QueryTab {
             table: None,
             editable: None,
             mongo_sql: false,
+            cte_preview: None,
+            cte_names: vec![],
+            cte_lines,
             var_values: Default::default(),
             diags,
             column_comment: None,
@@ -194,6 +215,12 @@ impl QueryTab {
             cx.notify();
         });
         this._subs.push(observe);
+        if this.editor.read(cx).value().trim().is_empty()
+            && let Some(initial) = this.initial_mongo_query()
+        {
+            this.editor.update(cx, |e, cx| e.replace_all(initial, window, cx));
+        }
+        this.update_cte_lenses(cx);
         this.check_sql(None, cx);
         this
     }
@@ -361,7 +388,7 @@ impl QueryTab {
         self.editor.update(cx, |e, cx| e.replace_all(sql, window, cx));
     }
 
-    pub fn set_connection(&mut self, id: Option<String>, cx: &mut Context<Self>) {
+    pub fn set_connection(&mut self, id: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let old = self.conn.lock().clone();
         if old == id {
             return;
@@ -370,6 +397,12 @@ impl QueryTab {
             self.engine.close_session(&old, &self.id);
         }
         *self.conn.lock() = id;
+        if self.editor.read(cx).value().trim().is_empty()
+            && let Some(initial) = self.initial_mongo_query()
+        {
+            self.editor.update(cx, |e, cx| e.replace_all(initial, window, cx));
+        }
+        self.update_cte_lenses(cx);
         self.check_sql(None, cx);
         cx.emit(QueryTabEvent::Changed);
         cx.notify();
@@ -377,6 +410,13 @@ impl QueryTab {
 
     pub fn focus_editor(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.editor.update(cx, |e, cx| e.focus(window, cx));
+    }
+
+    /// A starting native query when the tab's connection is MongoDB.
+    fn initial_mongo_query(&self) -> Option<String> {
+        let id = self.connection()?;
+        let c = self.engine.connection(&id).filter(|c| c.dialect == Dialect::MongoDb)?;
+        (!self.mongo_sql).then(|| omni_sql::initial_mongo_query(&c.endpoint, &self.engine.catalog(&id)))
     }
 
     fn dialect(&self) -> Dialect {
@@ -437,10 +477,40 @@ impl QueryTab {
             return;
         }
         let sql = self.current_sql(cx);
+        self.cte_preview = None;
         self.confirm_and_run(sql, window, cx);
     }
 
+    /// Runs `WITH <CTEs up to the one under the cursor> SELECT * FROM it`.
+    pub fn preview_cte(&mut self, _: &PreviewCte, window: &mut Window, cx: &mut Context<Self>) {
+        let cursor = self.editor.read(cx).cursor();
+        self.preview_cte_at(cursor, window, cx);
+    }
+
+    fn preview_cte_at(&mut self, cursor: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let dialect = self.dialect();
+        if dialect == Dialect::MongoDb {
+            window.push_notification("CTE preview is not available for MongoDB.", cx);
+            return;
+        }
+        if self.running() {
+            return;
+        }
+        let text = self.editor.read(cx).value().to_string();
+        let cursor = cursor.min(text.len());
+        let Some(statement) = omni_sql::statement_at(&text, cursor, omni_sql::SqlDialect::get(dialect)) else { return };
+        let offset = cursor.saturating_sub(statement.range.start);
+        match omni_sql::cte_preview(&text[statement.range], offset, dialect) {
+            Ok(preview) => {
+                self.cte_preview = Some(preview.name);
+                self.confirm_and_run(preview.sql, window, cx);
+            }
+            Err(e) => window.push_notification(e.to_string(), cx),
+        }
+    }
+
     pub fn run_all(&mut self, _: &RunAll, window: &mut Window, cx: &mut Context<Self>) {
+        self.cte_preview = None;
         let editor = self.editor.read(cx);
         let selected = editor.selected_text().to_string();
         let sql = if selected.trim().is_empty() { editor.value().to_string() } else { selected };
@@ -740,6 +810,12 @@ impl QueryTab {
             return;
         }
         let Some(conn) = self.connection() else { return };
+        // A preview is generated SQL, not what the user wrote.
+        if self.cte_preview.is_some() {
+            self.editable = Some(Err("CTE preview".into()));
+            cx.notify();
+            return;
+        }
         let editable = self.engine.editability(&conn, rs);
         // Columns of the source table that reference another table's key get a link.
         if let (Ok(target), Some((_, table))) = (&editable, &self.table) {
@@ -1498,6 +1574,9 @@ impl QueryTab {
                             .text_color(theme.muted_foreground)
                             .border_b_1()
                             .border_color(theme.border)
+                            .when_some(self.cte_preview.clone(), |el, name| {
+                                el.child(div().flex_shrink_0().text_color(theme.foreground).child(format!("Preview of CTE {name}")))
+                            })
                             .child(div().flex_1().min_w_0().children(editable))
                             .children(pending_bar)
                             .child(
@@ -1609,7 +1688,66 @@ impl QueryTab {
             .on_action(cx.listener(Self::cancel))
             .on_action(cx.listener(Self::format))
             .on_action(cx.listener(Self::explain))
+            .on_action(cx.listener(Self::preview_cte))
             .on_action(cx.listener(Self::save_file))
+    }
+
+    /// "▶ Preview name" on the blank row above each CTE, as the old app's
+    /// CodeLens. Placed from the editor's last layout; rows out of view get none.
+    fn render_cte_lenses(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let editor = self.editor.read(cx);
+        let origin = editor.input_bounds().origin;
+        let Some(line_height) = editor.line_height() else { return vec![] };
+        let text = editor.text().clone();
+        let value = editor.value().to_string();
+        self.cte_names
+            .iter()
+            .filter_map(|range| {
+                let row = text.offset_to_position(range.start.min(text.len())).line as usize;
+                let row_top = editor.row_bounds(row)?.origin.y;
+                let left = editor.range_to_bounds(&(range.start..range.start))?.origin.x;
+                // Window coordinates, as the editor reports them.
+                let top = row_top - line_height;
+                if top < origin.y {
+                    return None;
+                }
+                let name = value.get(range.clone())?.to_string();
+                let at = range.start;
+                let lens = div()
+                        .id(SharedString::from(format!("cte-lens-{at}")))
+                        .h(line_height)
+                        .flex()
+                        .items_center()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .cursor_pointer()
+                        .hover(|s| s.text_color(cx.theme().link).underline())
+                        .child(format!("▶ Preview {name}"))
+                        .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.preview_cte_at(at, window, cx);
+                        }));
+                Some(anchored().position(point(left, top)).child(lens).into_any_element())
+            })
+            .collect()
+    }
+
+    /// Finds the CTEs of the text and asks the editor for a blank row above each.
+    fn update_cte_lenses(&mut self, cx: &mut Context<Self>) {
+        let names = match self.connection() {
+            Some(_) if self.dialect() != Dialect::MongoDb => omni_sql::cte_names(&self.editor.read(cx).value(), self.dialect()),
+            _ => vec![],
+        };
+        let text = self.editor.read(cx).text().clone();
+        let mut lines: Vec<usize> = names.iter().map(|r| text.offset_to_position(r.start.min(text.len())).line as usize).collect();
+        lines.dedup();
+        // Two CTEs on one line share one lens row: keep the first.
+        let mut seen = std::collections::HashSet::new();
+        self.cte_names = names.into_iter().filter(|r| seen.insert(text.offset_to_position(r.start.min(text.len())).line)).collect();
+        if *self.cte_lines.borrow() != lines {
+            *self.cte_lines.borrow_mut() = lines;
+            self.editor.update(cx, |e, cx| e.refresh_spacers(cx));
+        }
     }
 
     pub fn render_editor_pane(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -1623,7 +1761,15 @@ impl QueryTab {
                 h_flex()
                     .flex_1()
                     .min_h_0()
-                    .child(div().flex_1().min_w_0().h_full().child(Editor::new(&self.editor).bordered(false).h_full()))
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .child(Editor::new(&self.editor).bordered(false).h_full())
+                            .children(self.render_cte_lenses(cx)),
+                    )
                     .child(minimap),
             )
             .into_any_element()

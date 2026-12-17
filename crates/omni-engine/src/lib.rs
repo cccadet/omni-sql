@@ -917,42 +917,56 @@ impl Engine {
     /// [`Self::run_mongo_sql`] keeping at most `max_rows` rows.
     pub fn run_mongo_sql_limited(&self, conn_id: &str, sql: &str, max_rows: usize, notify: Notify) -> Run {
         let run = Run { results: Default::default(), cancel: CancellationToken::new() };
-        let rs = ResultSet::with_budget(sql.to_string(), omni_core::result::DEFAULT_RESULT_BUDGET_BYTES, max_rows);
-        run.results.lock().push(rs.clone());
-        let (this, conn_id, sql, cancel) = (self.clone(), conn_id.to_string(), sql.to_string(), run.cancel.clone());
+        // Statements separated by `;` run one after another, each with its
+        // own result, stopping at the first failure (as `run_limited`).
+        let mut statements: Vec<String> =
+            omni_sql::split(sql, omni_sql::SqlDialect::get(Dialect::DuckDb)).into_iter().map(|s| sql[s.range].to_string()).collect();
+        if statements.is_empty() {
+            statements.push(sql.to_string());
+        }
+        let (this, conn_id, cancel, out) = (self.clone(), conn_id.to_string(), run.cancel.clone(), run.clone());
         self.rt.spawn(async move {
-            notify();
-            let started = Instant::now();
-            let result = async {
-                let data = this.analysis()?;
-                let request = omni_analysis::MongoQueryRequest { operation_id: String::new(), connection_id: conn_id.clone(), sql: sql.clone(), limit: 0, explain: false };
-                analysis::run_blocking(&data, &rs, &cancel, move |data, op, on_batch| {
-                    data.query_mongo_arrow(omni_analysis::MongoQueryRequest { operation_id: op.to_string(), ..request }, on_batch)
-                })
-                .await
+            for sql in statements {
+                let rs = ResultSet::with_budget(sql.clone(), omni_core::result::DEFAULT_RESULT_BUDGET_BYTES, max_rows);
+                out.results.lock().push(rs.clone());
+                notify();
+                let started = Instant::now();
+                let result = async {
+                    let data = this.analysis()?;
+                    let request =
+                        omni_analysis::MongoQueryRequest { operation_id: String::new(), connection_id: conn_id.clone(), sql: sql.clone(), limit: 0, explain: false };
+                    analysis::run_blocking(&data, &rs, &cancel, move |data, op, on_batch| {
+                        data.query_mongo_arrow(omni_analysis::MongoQueryRequest { operation_id: op.to_string(), ..request }, on_batch)
+                    })
+                    .await
+                }
+                .await;
+                rs.finish(
+                    match result {
+                        Ok(()) => ResultState::Done,
+                        Err(_) if cancel.is_cancelled() => ResultState::Cancelled,
+                        Err(e) => ResultState::Failed(format!("{e:#}")),
+                    },
+                    started.elapsed(),
+                );
+                let failed = matches!(rs.state(), ResultState::Failed(_) | ResultState::Cancelled);
+                let _ = this.store.add_history(&HistoryEntry {
+                    id: 0,
+                    connection_id: Some(conn_id.clone()),
+                    sql,
+                    executed_at: omni_store::now_ms(),
+                    elapsed_ms: started.elapsed().as_millis() as i64,
+                    rows: Some(rs.row_count() as i64),
+                    error: match rs.state() {
+                        ResultState::Failed(m) => Some(m),
+                        _ => None,
+                    },
+                });
+                notify();
+                if failed {
+                    break;
+                }
             }
-            .await;
-            rs.finish(
-                match result {
-                    Ok(()) => ResultState::Done,
-                    Err(_) if cancel.is_cancelled() => ResultState::Cancelled,
-                    Err(e) => ResultState::Failed(format!("{e:#}")),
-                },
-                started.elapsed(),
-            );
-            let _ = this.store.add_history(&HistoryEntry {
-                id: 0,
-                connection_id: Some(conn_id),
-                sql,
-                executed_at: omni_store::now_ms(),
-                elapsed_ms: started.elapsed().as_millis() as i64,
-                rows: Some(rs.row_count() as i64),
-                error: match rs.state() {
-                    ResultState::Failed(m) => Some(m),
-                    _ => None,
-                },
-            });
-            notify();
         });
         run
     }

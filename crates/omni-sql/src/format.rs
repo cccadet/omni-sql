@@ -130,6 +130,14 @@ pub fn format_sql_with(sql: &str, dialect: Dialect, opts: &FormatOptions) -> Str
         if i > 0 {
             out.push_str("\n\n");
         }
+        let json = if dialect == Dialect::MongoDb { format_json(body) } else { None };
+        if let Some(json) = json {
+            out.push_str(&json);
+            if terminated || i + 1 < statements.len() {
+                out.push(';');
+            }
+            continue;
+        }
         match polyglot_sql::format(body, target) {
             Ok(parts) if parts.len() == 1 => {
                 out.push_str(&restyle(&parts[0], d, opts));
@@ -153,9 +161,78 @@ pub fn format_sql_with(sql: &str, dialect: Dialect, opts: &FormatOptions) -> Str
     out
 }
 
+/// A MongoDB JSON command, indented by two spaces. Only whitespace outside
+/// strings changes, so numbers and Extended JSON keep their exact text.
+/// `None` when the text is not valid JSON (it is then kept as written).
+fn format_json(text: &str) -> Option<String> {
+    if !text.starts_with(['{', '[']) || serde_json::from_str::<serde::de::IgnoredAny>(text).is_err() {
+        return None;
+    }
+    let mut out = String::with_capacity(text.len() * 2);
+    let mut depth = 0usize;
+    let mut chars = text.chars().peekable();
+    let newline = |out: &mut String, depth: usize| {
+        out.push('\n');
+        out.push_str(&"  ".repeat(depth));
+    };
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => {
+                out.push('"');
+                while let Some(s) = chars.next() {
+                    out.push(s);
+                    match s {
+                        '\\' => out.extend(chars.next()),
+                        '"' => break,
+                        _ => {}
+                    }
+                }
+            }
+            '{' | '[' => {
+                out.push(c);
+                while chars.peek().is_some_and(|n| n.is_whitespace()) {
+                    chars.next();
+                }
+                // `{}` and `[]` stay on one line.
+                if chars.peek().is_some_and(|&n| n == '}' || n == ']') {
+                    out.extend(chars.next());
+                } else {
+                    depth += 1;
+                    newline(&mut out, depth);
+                }
+            }
+            '}' | ']' => {
+                depth = depth.saturating_sub(1);
+                newline(&mut out, depth);
+                out.push(c);
+            }
+            ',' => {
+                out.push(',');
+                newline(&mut out, depth);
+            }
+            ':' => out.push_str(": "),
+            c if c.is_whitespace() => {}
+            c => out.push(c),
+        }
+    }
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn formats_mongodb_json_commands() {
+        let text = r#"{"collection":"orders","operation":"find","filter":{"n":12345678901234567890123,"a":[],"s":"x, {y}: \"z\""}};{ "collection" : "c", "operation":"aggregate","pipeline":[{"$match":{}}]}"#;
+        let out = format_sql_with(text, Dialect::MongoDb, &FormatOptions::default());
+        assert_eq!(
+            out,
+            "{\n  \"collection\": \"orders\",\n  \"operation\": \"find\",\n  \"filter\": {\n    \"n\": 12345678901234567890123,\n    \"a\": [],\n    \"s\": \"x, {y}: \\\"z\\\"\"\n  }\n};\n\n{\n  \"collection\": \"c\",\n  \"operation\": \"aggregate\",\n  \"pipeline\": [\n    {\n      \"$match\": {}\n    }\n  ]\n}"
+        );
+        // Not JSON: kept as written.
+        assert_eq!(format_sql_with("{collection: x}", Dialect::MongoDb, &FormatOptions::default()), "{collection: x}");
+    }
 
     #[test]
     fn formats_each_statement_and_keeps_literals() {

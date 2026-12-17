@@ -19,7 +19,7 @@ use crate::explorer::{Explorer, ExplorerEvent};
 use crate::mcp::{McpPanel, McpService, UiRequest};
 use crate::query_tab::{QueryTab, QueryTabEvent};
 
-actions!(omni, [RunStatement, RunAll, Cancel, Explain, FormatSql, NewTab, CloseTab, ToggleTheme, NextTab, FocusSearch, SaveTab]);
+actions!(omni, [RunStatement, RunAll, Cancel, Explain, PreviewCte, FormatSql, NewTab, CloseTab, ToggleTheme, NextTab, FocusSearch, SaveTab]);
 
 pub fn init(cx: &mut App) {
     cx.bind_keys([
@@ -28,6 +28,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-shift-enter", RunAll, Some("QueryTab")),
         KeyBinding::new("ctrl-shift-c", Cancel, Some("QueryTab")),
         KeyBinding::new("ctrl-e", Explain, Some("QueryTab")),
+        KeyBinding::new("ctrl-alt-enter", PreviewCte, Some("QueryTab")),
         KeyBinding::new("ctrl-alt-l", FormatSql, Some("QueryTab")),
         KeyBinding::new("ctrl-s", SaveTab, Some("QueryTab")),
         KeyBinding::new("ctrl-space", gpui_kit::component::input::ShowCompletions, Some("Input && mode == editor")),
@@ -332,9 +333,9 @@ impl Workspace {
         self.tabs.get(self.active).and_then(|t| t.read(cx).connection()).and_then(|id| self.engine.connection(&id))
     }
 
-    fn set_tab_connection(&mut self, conn: String, cx: &mut Context<Self>) {
+    fn set_tab_connection(&mut self, conn: String, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(tab) = self.tabs.get(self.active) {
-            tab.update(cx, |t, cx| t.set_connection(Some(conn), cx));
+            tab.update(cx, |t, cx| t.set_connection(Some(conn), window, cx));
         }
         self.sync_explorer(cx);
         cx.notify();
@@ -365,7 +366,7 @@ impl Workspace {
                     // A new connection becomes the active tab's when it has none.
                     if let Some(tab) = this.tabs.get(this.active)
                         && tab.read(cx).connection().is_none() {
-                            tab.update(cx, |t, cx| t.set_connection(Some(saved.clone()), cx));
+                            tab.update(cx, |t, cx| t.set_connection(Some(saved.clone()), window, cx));
                         }
                     this.sync_explorer(cx);
                     this.explorer.update(cx, |e, cx| {
@@ -454,8 +455,8 @@ impl Workspace {
                 let (w, id) = (workspace.clone(), c.id.clone());
                 PopupMenuItem::new(format!("{}  ·  {}", c.label, c.dialect.label()))
                     .checked(active.as_deref() == Some(c.id.as_str()))
-                    .on_click(move |_, _, cx| {
-                        w.update(cx, |this, cx| this.set_tab_connection(id.clone(), cx)).ok();
+                    .on_click(move |_, window, cx| {
+                        w.update(cx, |this, cx| this.set_tab_connection(id.clone(), window, cx)).ok();
                     })
             };
             for g in &groups {
