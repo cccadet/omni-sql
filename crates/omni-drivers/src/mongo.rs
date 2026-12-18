@@ -14,7 +14,7 @@ use mongodb::options::{ClientOptions, Credential};
 use mongodb::results::CollectionType;
 use mongodb::{Client, Collection};
 use omni_core::{
-    CancellationToken, ColumnMeta, ConnectParams, Connection, DefinitionKind, Driver, IndexMeta, Plan, PlanFormat,
+    CancellationToken, ColumnMeta, ConnectParams, Connection, DefinitionKind, DocValue, Driver, IndexMeta, Plan, PlanFormat,
     RelationKind, RelationMeta, ResultSet, SchemaMeta,
 };
 
@@ -235,6 +235,9 @@ impl Connection for MongoConnection {
                     docs.push(d);
                 }
                 write_documents(&docs, out);
+                // The document view shows the rows the grid kept.
+                let kept = out.row_count().min(docs.len());
+                out.set_documents(docs[..kept].iter().map(document_value).collect());
                 if more {
                     out.mark_truncated();
                     out.add_message(format!("Showing the first {} documents; refine the filter or add a projection.", docs.len()));
@@ -437,6 +440,32 @@ fn cell(v: Option<&Bson>) -> Val {
     }
 }
 
+/// A document as a tree with the BSON type of each value, for the document view.
+fn document_value(d: &Document) -> DocValue {
+    DocValue::Object(d.iter().map(|(k, v)| (k.clone(), bson_value(v))).collect())
+}
+
+fn bson_value(v: &Bson) -> DocValue {
+    let scalar = |text: String, kind: &'static str| DocValue::Scalar { text, kind };
+    match v {
+        Bson::Document(d) => document_value(d),
+        Bson::Array(a) => DocValue::Array(a.iter().map(bson_value).collect()),
+        Bson::Null | Bson::Undefined => scalar("null".into(), "null"),
+        Bson::String(s) | Bson::Symbol(s) => scalar(serde_json::to_string(s).unwrap_or_default(), "String"),
+        Bson::ObjectId(o) => scalar(o.to_hex(), "ObjectId"),
+        Bson::DateTime(_) => scalar(cell_text(v).unwrap_or_default(), "Date"),
+        Bson::Int32(i) => scalar(i.to_string(), "Int32"),
+        Bson::Int64(i) => scalar(i.to_string(), "Int64"),
+        Bson::Double(f) => scalar(f.to_string(), "Double"),
+        Bson::Decimal128(d) => scalar(d.to_string(), "Decimal128"),
+        Bson::Boolean(b) => scalar(b.to_string(), "Boolean"),
+        Bson::Binary(_) => scalar(cell_text(v).unwrap_or_default(), "Binary"),
+        Bson::Timestamp(_) => scalar(cell_text(v).unwrap_or_default(), "Timestamp"),
+        Bson::RegularExpression(_) => scalar(cell_text(v).unwrap_or_default(), "Regex"),
+        other => scalar(cell_text(other).unwrap_or_default(), "BSON"),
+    }
+}
+
 fn write_documents(docs: &[Document], out: &ResultSet) {
     let mut names: Vec<&str> = vec![];
     for d in docs {
@@ -524,6 +553,23 @@ mod tests {
         ] {
             assert!(parse_query(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn keeps_documents_with_bson_types() {
+        let oid = mongodb::bson::oid::ObjectId::parse_str("65a1b2c3d4e5f60718293a4b").unwrap();
+        let d = doc! { "_id": oid, "n": 1_i64, "s": "a\"b", "items": [{ "q": 2 }], "none": Bson::Null };
+        let s = |text: &str, kind| DocValue::Scalar { text: text.into(), kind };
+        assert_eq!(
+            document_value(&d),
+            DocValue::Object(vec![
+                ("_id".into(), s("65a1b2c3d4e5f60718293a4b", "ObjectId")),
+                ("n".into(), s("1", "Int64")),
+                ("s".into(), s("\"a\\\"b\"", "String")),
+                ("items".into(), DocValue::Array(vec![DocValue::Object(vec![("q".into(), s("2", "Int32"))])])),
+                ("none".into(), s("null", "null")),
+            ])
+        );
     }
 
     #[test]

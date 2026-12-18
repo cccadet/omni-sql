@@ -49,6 +49,17 @@ struct Inner {
     rows_affected: Option<u64>,
     elapsed: Duration,
     messages: Vec<String>,
+    /// MongoDB: the documents behind the rows, as returned.
+    documents: Option<Arc<Vec<DocValue>>>,
+}
+
+/// A MongoDB value as returned, for the read-only document view.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DocValue {
+    /// Display text (strings quoted, as JSON) and the BSON type name.
+    Scalar { text: String, kind: &'static str },
+    Object(Vec<(String, DocValue)>),
+    Array(Vec<DocValue>),
 }
 
 /// Takes each batch instead of the result keeping it; returns false to stop
@@ -89,6 +100,7 @@ impl ResultSet {
                 rows_affected: None,
                 elapsed: Duration::ZERO,
                 messages: Vec::new(),
+                documents: None,
             })),
             sql: sql.into(),
             sink: None,
@@ -148,6 +160,11 @@ impl ResultSet {
         self.inner.write().rows_affected = Some(n);
     }
 
+    /// The documents behind the rows (one per row, in order), for a document view.
+    pub fn set_documents(&self, docs: Vec<DocValue>) {
+        self.inner.write().documents = Some(Arc::new(docs));
+    }
+
     pub fn add_message(&self, msg: impl Into<String>) {
         self.inner.write().messages.push(msg.into());
     }
@@ -177,6 +194,9 @@ impl ResultSet {
     }
     pub fn bytes(&self) -> usize {
         self.inner.read().bytes
+    }
+    pub fn documents(&self) -> Option<Arc<Vec<DocValue>>> {
+        self.inner.read().documents.clone()
     }
     pub fn messages(&self) -> Vec<String> {
         self.inner.read().messages.clone()

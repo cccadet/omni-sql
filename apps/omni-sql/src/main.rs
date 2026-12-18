@@ -9,6 +9,7 @@ mod chrome;
 mod commands;
 mod completion;
 mod dock;
+mod documents;
 mod dump_dialog;
 mod environments;
 mod sql_diagnostics;

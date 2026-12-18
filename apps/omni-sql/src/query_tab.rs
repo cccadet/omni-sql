@@ -95,6 +95,12 @@ pub struct QueryTab {
     /// blank row above for them.
     cte_names: Vec<std::ops::Range<usize>>,
     cte_lines: Rc<std::cell::RefCell<Vec<usize>>>,
+    /// MongoDB results: show the documents as trees instead of the grid.
+    doc_view: bool,
+    /// Document nodes opened or closed against their default.
+    doc_toggled: std::collections::HashSet<String>,
+    /// The flattened rows of the shown documents, and which documents they are.
+    doc_lines: Option<(usize, Rc<Vec<crate::documents::Line>>)>,
     /// Last values typed for `:name` variables.
     var_values: std::collections::HashMap<String, String>,
     /// Diagnostics shown in the editor, with their conversions.
@@ -195,6 +201,9 @@ impl QueryTab {
             cte_preview: None,
             cte_names: vec![],
             cte_lines,
+            doc_view: false,
+            doc_toggled: Default::default(),
+            doc_lines: None,
             var_values: Default::default(),
             diags,
             column_comment: None,
@@ -712,6 +721,8 @@ impl QueryTab {
         self.shown_failure = false;
         self.table = None;
         self.editable = None;
+        self.doc_toggled.clear();
+        self.doc_lines = None;
         cx.notify();
         let started = std::time::Instant::now();
         let mut announced = false;
@@ -1458,7 +1469,55 @@ impl QueryTab {
         v_flex().size_full().child(header).child(div().flex_1().min_h_0().child(body)).into_any_element()
     }
 
-    fn render_data(&self, rs: Option<&ResultSet>, cx: &mut Context<Self>) -> AnyElement {
+    /// The flattened rows of `docs`, rebuilt when the documents or the open
+    /// nodes change.
+    fn doc_lines(&mut self, docs: &Arc<Vec<omni_core::DocValue>>) -> Rc<Vec<crate::documents::Line>> {
+        let key = Arc::as_ptr(docs) as usize;
+        match &self.doc_lines {
+            Some((k, lines)) if *k == key => lines.clone(),
+            _ => {
+                let lines = Rc::new(crate::documents::flatten(docs, &self.doc_toggled));
+                self.doc_lines = Some((key, lines.clone()));
+                lines
+            }
+        }
+    }
+
+    fn toggle_doc(&mut self, path: String, cx: &mut Context<Self>) {
+        if !self.doc_toggled.remove(&path) {
+            self.doc_toggled.insert(path);
+        }
+        self.doc_lines = None;
+        cx.notify();
+    }
+
+    /// Table / Documents, for results that carry MongoDB documents.
+    fn render_view_switch(&self, cx: &mut Context<Self>) -> AnyElement {
+        let item = |id: &'static str, label: &'static str, icon: Lucide, documents: bool, cx: &mut Context<Self>| {
+            Button::new(id)
+                .xsmall()
+                .ghost()
+                .icon(Icon::new(icon))
+                .label(label)
+                .selected(self.doc_view == documents)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.doc_view = documents;
+                    cx.notify();
+                }))
+        };
+        h_flex()
+            .gap_0p5()
+            .flex_shrink_0()
+            .child(item("view-table", "Table", Lucide::Table, false, cx))
+            .child(item("view-documents", "Documents", Lucide::FileText, true, cx))
+            .into_any_element()
+    }
+
+    fn render_data(&mut self, rs: Option<&ResultSet>, cx: &mut Context<Self>) -> AnyElement {
+        let documents = rs.and_then(|r| r.documents()).filter(|_| self.doc_view);
+        let doc_lines = documents.as_ref().map(|d| (d.len(), self.doc_lines(d)));
+        let has_documents = rs.is_some_and(|r| r.documents().is_some());
+        let switch = has_documents.then(|| self.render_view_switch(cx));
         let theme = cx.theme();
         let Some(rs) = rs else {
             return div()
@@ -1574,35 +1633,66 @@ impl QueryTab {
                             .text_color(theme.muted_foreground)
                             .border_b_1()
                             .border_color(theme.border)
+                            .children(switch)
                             .when_some(self.cte_preview.clone(), |el, name| {
                                 el.child(div().flex_shrink_0().text_color(theme.foreground).child(format!("Preview of CTE {name}")))
                             })
                             .child(div().flex_1().min_w_0().children(editable))
                             .children(pending_bar)
+                            .when(doc_lines.is_none(), |el| {
+                                el.child(
+                                    div().w(px(200.)).child(
+                                        Input::new(&self.filter).xsmall().prefix(Icon::new(Lucide::Funnel).xsmall().text_color(theme.muted_foreground)).cleanable(true),
+                                    ),
+                                )
+                                .child(columns)
+                                .child(
+                                    h_flex()
+                                        .id("shortcuts")
+                                        .gap_1()
+                                        .cursor_default()
+                                        .child(Icon::new(Lucide::Info).xsmall())
+                                        .child("Shortcuts")
+                                        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(shortcuts).build(window, cx)),
+                                )
+                            }),
+                    )
+                    .child(match doc_lines {
+                        Some((count, lines)) => {
+                            let view = cx.entity().downgrade();
+                            let on_toggle: crate::documents::OnToggle = Rc::new(move |path, cx| {
+                                view.update(cx, |this, cx| this.toggle_doc(path, cx)).ok();
+                            });
+                            v_flex()
+                                .flex_1()
+                                .min_h_0()
+                                .child(div().flex_1().min_h_0().child(crate::documents::view(lines, on_toggle, cx)))
+                                .child(
+                                    h_flex()
+                                        .h(px(30.))
+                                        .flex_shrink_0()
+                                        .px_3()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .border_t_1()
+                                        .border_color(theme.border)
+                                        .child(format!("{count} documents")),
+                                )
+                                .into_any_element()
+                        }
+                        None => v_flex()
+                            .flex_1()
+                            .min_h_0()
                             .child(
-                                div().w(px(200.)).child(
-                                    Input::new(&self.filter).xsmall().prefix(Icon::new(Lucide::Funnel).xsmall().text_color(theme.muted_foreground)).cleanable(true),
+                                div().flex_1().min_h_0().child(
+                                    DataTable::new(table)
+                                        .stripe(true)
+                                        .with_size(if crate::settings::Settings::get(cx).compact { gpui_kit::component::Size::XSmall } else { gpui_kit::component::Size::Small }),
                                 ),
                             )
-                            .child(columns)
-                            .child(
-                                h_flex()
-                                    .id("shortcuts")
-                                    .gap_1()
-                                    .cursor_default()
-                                    .child(Icon::new(Lucide::Info).xsmall())
-                                    .child("Shortcuts")
-                                    .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(shortcuts).build(window, cx)),
-                            ),
-                    )
-                    .child(
-                        div().flex_1().min_h_0().child(
-                            DataTable::new(table)
-                                .stripe(true)
-                                .with_size(if crate::settings::Settings::get(cx).compact { gpui_kit::component::Size::XSmall } else { gpui_kit::component::Size::Small }),
-                        ),
-                    )
-                    .child(footer)
+                            .child(footer)
+                            .into_any_element(),
+                    })
                     .into_any_element()
             }
             _ => div().p_3().text_color(theme.muted_foreground).child(rs.messages().join("\n")).into_any_element(),
