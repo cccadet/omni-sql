@@ -15,6 +15,7 @@ mod environments;
 mod sql_diagnostics;
 mod connection_dialog;
 mod connection_import;
+mod connections;
 mod csv_dialog;
 mod explorer;
 mod history;

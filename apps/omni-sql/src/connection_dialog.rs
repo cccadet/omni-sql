@@ -7,7 +7,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, IconName, WindowExt as _};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, IconName, Sizable as _, WindowExt as _};
 use gpui_kit::*;
 use gpui_kit::component::Disableable as _;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -54,26 +54,53 @@ pub struct ConnectionDialog {
     mcp_approval: &'static str,
     status: Option<(bool, String)>,
     busy: bool,
+    /// Schemas to sync (empty: all), and the list read from the database.
+    schemas: Vec<String>,
+    known_schemas: Vec<String>,
+    schema_search: Entity<InputState>,
+    schemas_loading: bool,
+    /// A copy of `existing` saved as a new connection.
+    duplicate: bool,
+    /// What the form held when opened, to ask before discarding changes.
+    initial: String,
+    _subs: Vec<Subscription>,
+}
+
+/// How the dialog opens.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Mode {
+    New,
+    Edit,
+    /// A copy of an existing connection, with a new id and no password.
+    Duplicate,
 }
 
 impl ConnectionDialog {
     pub fn open(
         engine: Engine,
         existing: Option<ConnectionConfig>,
+        mode: Mode,
         window: &mut Window,
         cx: &mut App,
         on_saved: impl Fn(String, &mut Window, &mut App) + 'static,
     ) {
-        let form = cx.new(|cx| Self::new(engine, existing.clone(), window, cx));
+        let existing = if mode == Mode::New { None } else { existing };
+        let form = cx.new(|cx| Self::new(engine, existing, mode == Mode::Duplicate, window, cx));
         let on_saved: OnSaved = Rc::new(on_saved);
-        let title = if existing.is_some() { "Edit connection" } else { "New connection" };
+        let title = match mode {
+            Mode::New => "New connection",
+            Mode::Edit => "Edit connection",
+            Mode::Duplicate => "Duplicate connection",
+        };
         window.open_dialog(cx, move |dialog, _, cx| {
             let busy = form.read(cx).busy;
-            let (f1, f2) = (form.clone(), form.clone());
+            let (f1, f2, f3, f4) = (form.clone(), form.clone(), form.clone(), form.clone());
             let on_saved = on_saved.clone();
             dialog
                 .title(title)
                 .w(px(560.))
+                // Escape, the backdrop and × ask first when something was typed.
+                .on_cancel(move |_, window, cx| !ask_discard(&f3, window, cx))
                 .child(form.clone())
                 .footer(
                     h_flex()
@@ -86,7 +113,11 @@ impl ConnectionDialog {
                                 .disabled(busy)
                                 .on_click(move |_, window, cx| f1.update(cx, |f, cx| f.test(window, cx))),
                         )
-                        .child(Button::new("cancel").ghost().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
+                        .child(Button::new("cancel").ghost().label("Cancel").on_click(move |_, window, cx| {
+                            if !ask_discard(&f4, window, cx) {
+                                window.close_dialog(cx);
+                            }
+                        }))
                         .child(Button::new("save").primary().label("Save").disabled(busy).on_click(move |_, window, cx| {
                             let saved = f2.update(cx, |f, cx| f.save(window, cx));
                             if let Some(id) = saved {
@@ -98,8 +129,11 @@ impl ConnectionDialog {
         });
     }
 
-    fn new(engine: Engine, existing: Option<ConnectionConfig>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let c = existing.clone().unwrap_or_else(|| ConnectionConfig::new(Dialect::Postgres));
+    fn new(engine: Engine, existing: Option<ConnectionConfig>, duplicate: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut c = existing.clone().unwrap_or_else(|| ConnectionConfig::new(Dialect::Postgres));
+        if duplicate {
+            c.label = format!("{} (copy)", c.label);
+        }
         let input = |placeholder: &str, value: &str, window: &mut Window, cx: &mut Context<Self>| {
             let (placeholder, value) = (placeholder.to_string(), value.to_string());
             cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(value))
@@ -120,8 +154,14 @@ impl ConnectionDialog {
         let password = cx.new(|cx| {
             InputState::new(window, cx)
                 .masked(true)
-                .placeholder(if existing.is_some() { "Unchanged (stored in the system keyring)" } else { "password" })
+                .placeholder(if existing.is_some() && !duplicate { "Unchanged (stored in the system keyring)" } else { "password" })
         });
+        let schema_search = input("Search schemas…", "", window, cx);
+        // Repaint as fields change: the schema filter, and what Cancel asks.
+        let subs = [&label, &endpoint, &user, &password, &region, &s3_endpoint, &jar_path, &driver_class, &schema_search]
+            .into_iter()
+            .map(|i| cx.observe(i, |_, _, cx| cx.notify()))
+            .collect();
         let mut this = Self {
             engine,
             dialect: c.dialect,
@@ -148,9 +188,169 @@ impl ConnectionDialog {
             driver_class,
             status: None,
             busy: false,
+            schemas: c.schemas.clone(),
+            known_schemas: Vec::new(),
+            schema_search,
+            schemas_loading: false,
+            duplicate,
+            initial: String::new(),
+            _subs: subs,
         };
         this.update_placeholder(window, cx);
+        this.initial = this.fingerprint(cx);
         this
+    }
+
+    /// Everything the form holds, to tell whether it changed since opened.
+    fn fingerprint(&self, cx: &App) -> String {
+        let inputs = [&self.label, &self.endpoint, &self.user, &self.password, &self.region, &self.s3_endpoint, &self.jar_path, &self.driver_class];
+        let values: Vec<String> = inputs.iter().map(|i| i.read(cx).value().to_string()).collect();
+        format!(
+            "{:?}|{values:?}|{:?}|{}|{}|{}|{}|{:?}",
+            self.dialect, self.environment, self.encrypt, self.trust_cert, self.mcp_access, self.mcp_approval, self.schemas
+        )
+    }
+
+    fn changed(&self, cx: &App) -> bool {
+        self.fingerprint(cx) != self.initial
+    }
+}
+
+/// Asks before discarding the form's typed changes; true when it asked (the
+/// dialog stays open until the answer).
+fn ask_discard(form: &Entity<ConnectionDialog>, window: &mut Window, cx: &mut App) -> bool {
+    if !form.read(cx).changed(cx) {
+        return false;
+    }
+    {
+        window.open_alert_dialog(cx, |alert, _, _| {
+            alert.title("Discard unsaved changes?").description("The connection details typed here are lost.").footer(
+                h_flex()
+                    .gap_2()
+                    .justify_end()
+                    .child(Button::new("discard-keep").outline().label("Keep editing").on_click(|_, window, cx| window.close_dialog(cx)))
+                    .child(Button::new("discard-ok").danger().label("Discard").on_click(|_, window, cx| {
+                        // The question, then the connection dialog under it.
+                        window.close_dialog(cx);
+                        window.close_dialog(cx);
+                    })),
+            )
+        });
+    }
+    true
+}
+
+/// The schemas listed for choosing: the selected ones first, then the rest
+/// read from the database, each part sorted, filtered by `query` (lowercase).
+fn schema_rows(selected: &[String], known: &[String], query: &str) -> Vec<String> {
+    let mut chosen = selected.to_vec();
+    chosen.sort_by_key(|s| s.to_lowercase());
+    let mut rest: Vec<String> = known.iter().filter(|s| !selected.contains(s)).cloned().collect();
+    rest.sort_by_key(|s| s.to_lowercase());
+    chosen.into_iter().chain(rest).filter(|s| query.is_empty() || s.to_lowercase().contains(query)).collect()
+}
+
+impl ConnectionDialog {
+    /// Reads the schemas the database has, for choosing which to sync.
+    fn load_schemas(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let config = match self.config(cx) {
+            Ok(c) => c,
+            Err(e) => {
+                self.status = Some((false, e));
+                cx.notify();
+                return;
+            }
+        };
+        let password = self.password(cx).or_else(|| self.stored_password());
+        self.schemas_loading = true;
+        cx.notify();
+        let rx = self.engine.list_schemas(config, password);
+        cx.spawn_in(window, async move |this, cx| {
+            let result = rx.await;
+            this.update(cx, |this, cx| {
+                this.schemas_loading = false;
+                match result {
+                    Ok(Ok(list)) => this.known_schemas = list,
+                    Ok(Err(e)) => this.status = Some((false, format!("Could not load schemas: {e:#}"))),
+                    Err(_) => {}
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The saved password of the connection being edited (not of a copy).
+    fn stored_password(&self) -> Option<String> {
+        if self.duplicate {
+            return None;
+        }
+        self.existing.as_ref().and_then(|c| omni_engine::omni_store::secrets::get(c).ok().flatten())
+    }
+
+    fn render_schemas(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let query = self.schema_search.read(cx).value().trim().to_lowercase();
+        let rows = schema_rows(&self.schemas, &self.known_schemas, &query);
+        let total = schema_rows(&self.schemas, &self.known_schemas, "").len();
+        let summary = if self.schemas.is_empty() {
+            "All schemas are synced".to_string()
+        } else {
+            format!("{} selected of {total}", self.schemas.len())
+        };
+        let theme = cx.theme();
+        let list = rows.iter().cloned().map(|name| {
+            let checked = self.schemas.contains(&name);
+            let id = SharedString::from(format!("schema-{name}"));
+            Checkbox::new(id).label(name.clone()).checked(checked).on_click(cx.listener(move |this, v: &bool, _, cx| {
+                if *v {
+                    if !this.schemas.contains(&name) {
+                        this.schemas.push(name.clone());
+                    }
+                } else {
+                    this.schemas.retain(|s| s != &name);
+                }
+                cx.notify();
+            }))
+        });
+        v_flex()
+            .gap_1()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(div().text_sm().child("Schemas to sync"))
+                    .child(div().flex_1().text_xs().text_color(theme.muted_foreground).child(summary))
+                    .child(
+                        Button::new("load-schemas")
+                            .outline()
+                            .small()
+                            .label(if self.schemas_loading { "Loading…" } else { "Load schemas" })
+                            .disabled(self.schemas_loading)
+                            .on_click(cx.listener(|this, _, window, cx| this.load_schemas(window, cx))),
+                    ),
+            )
+            .when(total > 0, |el| {
+                let visible = rows.clone();
+                el.child(
+                    h_flex()
+                        .gap_2()
+                        .child(div().flex_1().child(Input::new(&self.schema_search).small()))
+                        .child(Button::new("schemas-visible").ghost().small().label("Select visible").on_click(cx.listener(move |this, _, _, cx| {
+                            for s in &visible {
+                                if !this.schemas.contains(s) {
+                                    this.schemas.push(s.clone());
+                                }
+                            }
+                            cx.notify();
+                        })))
+                        .child(Button::new("schemas-clear").ghost().small().label("Clear").on_click(cx.listener(|this, _, _, cx| {
+                            this.schemas.clear();
+                            cx.notify();
+                        }))),
+                )
+                .child(div().id("schema-list").max_h(px(140.)).overflow_y_scroll().p_1().rounded_md().border_1().border_color(theme.border).child(v_flex().gap_1().children(list)))
+            })
+            .child(div().text_xs().text_color(theme.muted_foreground).child("With none selected, every schema is synced."))
     }
 
     fn update_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -171,6 +371,11 @@ impl ConnectionDialog {
     fn config(&self, cx: &App) -> Result<ConnectionConfig, String> {
         let mut c = self.existing.clone().unwrap_or_else(|| ConnectionConfig::new(self.dialect));
         c.dialect = self.dialect;
+        c.schemas = self.schemas.clone();
+        if self.duplicate {
+            // Saved as a new connection.
+            c.id = ConnectionConfig::new(self.dialect).id;
+        }
         c.endpoint = self.endpoint.read(cx).value().trim().to_string();
         c.user = self.user.read(cx).value().trim().to_string();
         match self.dialect {
@@ -257,7 +462,7 @@ impl ConnectionDialog {
             }
         };
         // Editing without retyping the password: test with the stored one.
-        let password = self.password(cx).or_else(|| self.existing.as_ref().and_then(|c| omni_engine::omni_store::secrets::get(c).ok().flatten()));
+        let password = self.password(cx).or_else(|| self.stored_password());
         self.busy = true;
         self.status = Some((true, "Connecting…".into()));
         cx.notify();
@@ -490,6 +695,7 @@ impl Render for ConnectionDialog {
                         ),
                 )
             })
+            .when(!matches!(dialect, Dialect::DuckDb | Dialect::S3 | Dialect::Sqlite), |el| el.child(self.render_schemas(cx)))
             .child(self.environment_picker(cx))
             .child(
                 h_flex()
@@ -521,5 +727,19 @@ impl Render for ConnectionDialog {
                     .text_color(if *ok { cx.theme().success } else { cx.theme().danger })
                     .child(msg.clone())
             }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::schema_rows;
+
+    #[test]
+    fn lists_selected_schemas_first_then_the_loaded_ones_filtered() {
+        let selected = ["zeta".to_string(), "public".to_string()];
+        assert_eq!(schema_rows(&selected, &[], ""), ["public", "zeta"]);
+        let known: Vec<String> = ["zeta", "archive", "public", "beta"].map(String::from).to_vec();
+        assert_eq!(schema_rows(&selected, &known, ""), ["public", "zeta", "archive", "beta"]);
+        assert_eq!(schema_rows(&selected, &known, "ar"), ["archive"]);
     }
 }

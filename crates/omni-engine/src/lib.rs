@@ -230,6 +230,23 @@ impl Engine {
         self.store.delete_connection(id)
     }
 
+    /// Puts a connection in a folder (`None`: no folder).
+    pub fn move_connection(&self, id: &str, group_id: Option<&str>) -> Result<()> {
+        self.store.move_connection(id, group_id)?;
+        if let Ok(e) = self.entry(id) {
+            e.config.write().group_id = group_id.map(str::to_string);
+        }
+        Ok(())
+    }
+
+    /// Deletes a folder; its connections move to no folder.
+    pub fn delete_group(&self, id: &str) -> Result<()> {
+        for c in self.connections().iter().filter(|c| c.group_id.as_deref() == Some(id)) {
+            self.move_connection(&c.id, None)?;
+        }
+        self.store.delete_group(id)
+    }
+
     /// Drops every open session of a connection (they reconnect on demand).
     pub fn disconnect(&self, id: &str) {
         if let Ok(e) = self.entry(id) {
@@ -305,6 +322,37 @@ impl Engine {
             let mut c = driver.connect(&ConnectParams { config, password }).await?;
             c.ping().await?;
             Ok(format!("Connected in {} ms", started.elapsed().as_millis()))
+        })
+    }
+
+    /// The schemas a throwaway connection with these settings can see, for
+    /// choosing which to sync.
+    pub fn list_schemas(&self, config: ConnectionConfig, password: Option<String>) -> oneshot::Receiver<Result<Vec<String>>> {
+        let this = self.clone();
+        self.spawn(async move {
+            let driver = this.driver(config.dialect)?;
+            let mut c = driver.connect(&ConnectParams { config, password }).await?;
+            c.list_schemas().await
+        })
+    }
+
+    /// Opens (or reuses) the connection's metadata session and pings it:
+    /// whether the database answers now.
+    pub fn check(&self, id: &str) -> oneshot::Receiver<Result<()>> {
+        let this = self.clone();
+        let id = id.to_string();
+        self.spawn(async move {
+            let e = this.entry(&id)?;
+            let params = this.params(&e)?;
+            let mut guard = this.ensure(params.clone(), &e.meta).await?;
+            if guard.as_mut().unwrap().ping().await.is_ok() {
+                return Ok(());
+            }
+            // A dropped connection: reconnect once.
+            *guard = None;
+            drop(guard);
+            let mut guard = this.ensure(params, &e.meta).await?;
+            guard.as_mut().unwrap().ping().await
         })
     }
 
