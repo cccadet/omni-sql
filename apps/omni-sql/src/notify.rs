@@ -25,3 +25,25 @@ pub fn desktop(title: &str, body: &str, window: &mut Window, cx: &App) {
         }
     });
 }
+
+/// In-window notice that a file was written, with buttons to open it in its
+/// app or show it in its folder, as the old export notice. Stays until closed.
+pub fn file_written(message: String, path: std::path::PathBuf, window: &mut Window, cx: &mut App) {
+    use gpui_kit::component::button::{Button, ButtonVariants as _};
+    use gpui_kit::component::notification::Notification;
+    use gpui_kit::component::{h_flex, v_flex, Sizable as _, WindowExt as _};
+    let note = Notification::new().autohide(false).content(move |_, _, _| {
+        let (open, reveal) = (path.clone(), path.clone());
+        v_flex()
+            .gap_2()
+            .child(message.clone())
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(Button::new("file-open").xsmall().primary().label("Open").on_click(move |_, _, cx| cx.open_with_system(&open)))
+                    .child(Button::new("file-reveal").xsmall().outline().label("Show in folder").on_click(move |_, _, cx| cx.reveal_path(&reveal))),
+            )
+            .into_any_element()
+    });
+    window.push_notification(note, cx);
+}

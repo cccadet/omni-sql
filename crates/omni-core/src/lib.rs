@@ -4,6 +4,6 @@ pub mod driver;
 pub mod model;
 pub mod result;
 
-pub use driver::{CancellationToken, ConnectParams, Connection, Driver};
+pub use driver::{CancellationToken, CatalogNotes,ConnectParams, Connection, Driver};
 pub use model::*;
-pub use result::{cell_value, BatchSink, CellValue, ResultColumn, ResultSet, ResultState};
+pub use result::{cell_value, BatchSink, CellValue, DocValue, ResultColumn, ResultSet, ResultState};

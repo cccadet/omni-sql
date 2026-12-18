@@ -12,12 +12,14 @@ mod chrome;
 mod commands;
 mod completion;
 mod dock;
+mod documents;
 mod dump_dialog;
 mod environments;
 mod sql_diagnostics;
 mod connection_dialog;
 mod connection_import;
 mod connection_switcher;
+mod connections;
 mod csv_dialog;
 mod explorer;
 mod history;
@@ -27,6 +29,7 @@ mod mcp;
 mod query_tab;
 mod related;
 mod results;
+mod risk_dialog;
 mod row_editor;
 mod settings;
 mod table_dialogs;
@@ -86,7 +89,12 @@ fn main() {
     gpui_kit::application().with_assets(chrome::AppAssets).run(move |cx| {
         gpui_kit::init(cx);
         workspace::init(cx);
-        cx.set_global(settings::Settings::load(&engine));
+        let settings = settings::Settings::load(&engine);
+        // Format SQL has a shortcut chosen in the settings.
+        if !settings::bind_format_shortcut(None, &settings.format_shortcut, cx) {
+            settings::bind_format_shortcut(None, settings::DEFAULT_FORMAT_SHORTCUT, cx);
+        }
+        cx.set_global(settings);
         cx.set_global(environments::Environments::load(&engine));
         cx.bind_keys([KeyBinding::new("ctrl-q", Quit, None)]);
         cx.on_action(|_: &Quit, cx| cx.quit());

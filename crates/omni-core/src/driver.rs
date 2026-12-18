@@ -22,6 +22,15 @@ impl std::fmt::Debug for ConnectParams {
     }
 }
 
+/// What the last introspection could not show in the catalog itself.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CatalogNotes {
+    /// The listing hit a size bound, so some objects may be missing.
+    pub truncated: bool,
+    /// S3 prefixes holding DuckLake data files that no configured catalog covers.
+    pub ducklake_candidates: Vec<String>,
+}
+
 /// An open database connection. One statement runs at a time; the engine
 /// keeps separate connections for metadata and for each editor tab.
 #[async_trait]
@@ -48,6 +57,11 @@ pub trait Connection: Send {
 
     /// Execution plan without running the statement.
     async fn explain(&mut self, sql: &str) -> anyhow::Result<Plan>;
+
+    /// Notes about the last `introspect`; none by default.
+    fn catalog_notes(&self) -> CatalogNotes {
+        CatalogNotes::default()
+    }
 }
 
 /// Opens connections for one or more dialects.

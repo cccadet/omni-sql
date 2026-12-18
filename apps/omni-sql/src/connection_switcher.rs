@@ -1,9 +1,9 @@
 //! The connection switcher, as in the old app: the title bar's connection
 //! button opens a panel with a search, the connections by folder (logo,
 //! name, environment, engine, a `…` menu each) and New / Import / Export
-//! below. ↑↓ move, Enter switches, Escape closes; Ctrl+Alt+O opens it.
+//! below, and Manage connections. Recent ones come first. ↑↓ move, Enter switches, Escape closes; Ctrl+Alt+O opens it.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -22,6 +22,8 @@ pub enum SwitcherEvent {
     Delete(String),
     Import,
     Export,
+    /// Manage connections: folders and moving several at once.
+    Manage,
     /// Connections or folders changed (duplicate, move).
     Changed,
     Close,
@@ -62,7 +64,7 @@ pub struct ConnectionSwitcher {
     active: Option<String>,
     /// Row under the keyboard, among the shown connections.
     highlighted: usize,
-    /// Folders closed by the user ("" is the one without a folder).
+    /// Folders closed by the user (`connections::ROOT` is "No folder").
     collapsed: BTreeSet<String>,
     _subs: Vec<Subscription>,
 }
@@ -99,7 +101,8 @@ impl ConnectionSwitcher {
             }
             _ => {}
         });
-        Self { engine, search, active: None, highlighted: 0, collapsed: BTreeSet::new(), _subs: vec![sub] }
+        let collapsed = crate::connections::collapsed(&engine).into_iter().collect();
+        Self { engine, search, active: None, highlighted: 0, collapsed, _subs: vec![sub] }
     }
 
     /// Called when the panel opens: clears the search and focuses it.
@@ -113,41 +116,35 @@ impl ConnectionSwitcher {
         cx.notify();
     }
 
+    /// Recent first, then each folder and "No folder" (see `connections::sections`).
     fn sections(&self, cx: &App) -> Vec<Section> {
-        let needle = self.search.read(cx).value().trim().to_lowercase();
         let groups = self.engine.store().groups().unwrap_or_default();
         let conns = self.engine.connections();
-        let matches = |c: &ConnectionConfig, folder: &str| {
-            needle.is_empty()
-                || [c.label.as_str(), c.endpoint.as_str(), c.dialect.label(), folder]
-                    .iter()
-                    .any(|v| v.to_lowercase().contains(&needle))
-                || crate::environments::Environments::of(cx, c).is_some_and(|e| e.name().to_lowercase().contains(&needle))
-        };
-        let mut sections = Vec::new();
-        for g in &groups {
-            let items: Vec<_> = conns.iter().filter(|c| c.group_id.as_deref() == Some(g.id.as_str()) && matches(c, &g.name)).cloned().collect();
-            if !needle.is_empty() && items.is_empty() {
-                continue;
-            }
-            sections.push(Section { key: g.id.clone(), title: g.name.clone(), folder: true, collapsed: needle.is_empty() && self.collapsed.contains(&g.id), items });
+        let usage = crate::connections::usage(&self.engine);
+        let collapsed: HashSet<String> = self.collapsed.iter().cloned().collect();
+        let env = crate::connections::environment_name(cx);
+        crate::connections::sections(&conns, &groups, &usage, &collapsed, &self.search.read(cx).value(), &env)
+            .into_iter()
+            .map(|s| Section {
+                folder: s.folder.is_some(),
+                // Recent and the folderless list are headings, as the old app.
+                title: if s.folder.is_some() { s.title } else { s.title.to_uppercase() },
+                key: s.folder.unwrap_or_default(),
+                collapsed: s.collapsed,
+                items: s.items,
+            })
+            .collect()
+    }
+
+    /// Opens or closes a folder; the choice is kept between sessions.
+    fn toggle_folder(&mut self, key: String, cx: &mut Context<Self>) {
+        if !self.collapsed.remove(&key) {
+            self.collapsed.insert(key);
         }
-        let loose: Vec<_> = conns
-            .iter()
-            .filter(|c| c.group_id.as_ref().is_none_or(|g| !groups.iter().any(|x| &x.id == g)) && matches(c, ""))
-            .cloned()
-            .collect();
-        if !loose.is_empty() {
-            let folder = !groups.is_empty();
-            sections.push(Section {
-                key: String::new(),
-                title: if folder { "No folder".into() } else { "CONNECTIONS".into() },
-                folder,
-                collapsed: folder && needle.is_empty() && self.collapsed.contains(""),
-                items: loose,
-            });
+        if let Err(e) = self.engine.store().set_setting(crate::connections::COLLAPSED, &self.collapsed) {
+            tracing::warn!("saving collapsed folders: {e:#}");
         }
-        sections
+        cx.notify();
     }
 
     /// The connections the keyboard moves through, in shown order.
@@ -326,7 +323,8 @@ impl ConnectionSwitcher {
         });
         let choose = c.id.clone();
         h_flex()
-            .id(SharedString::from(format!("conn-row-{}", c.id)))
+            // Recent repeats a connection shown in its folder.
+            .id(SharedString::from(format!("conn-row-{index}-{}", c.id)))
             .h(px(30.))
             .pl(if nested { px(22.) } else { px(8.) })
             .pr_1()
@@ -370,7 +368,7 @@ impl Render for ConnectionSwitcher {
             if s.folder {
                 let key = s.key.clone();
                 // A real folder (not "No folder") can be renamed or deleted.
-                let folder_menu = (!s.key.is_empty()).then(|| {
+                let folder_menu = (s.key != crate::connections::ROOT).then(|| {
                     let (view, id, name) = (cx.entity().downgrade(), s.key.clone(), s.title.clone());
                     div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(
                         Button::new(SharedString::from(format!("folder-actions-{}", s.key))).ghost().xsmall().icon(Icon::new(IconName::Ellipsis)).dropdown_menu(
@@ -404,15 +402,10 @@ impl Render for ConnectionSwitcher {
                         // Drop a connection here to move it into this folder.
                         .drag_over::<DraggedConnection>(|st, _, _, _| st.bg(crate::chrome::amber().opacity(0.18)).border_1().border_color(crate::chrome::amber()))
                         .on_drop(cx.listener({
-                            let target = (!s.key.is_empty()).then(|| s.key.clone());
+                            let target = (s.key != crate::connections::ROOT).then(|| s.key.clone());
                             move |this, d: &DraggedConnection, _, cx| this.move_to(&d.id, target.clone(), cx)
                         }))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if !this.collapsed.remove(&key) {
-                                this.collapsed.insert(key.clone());
-                            }
-                            cx.notify();
-                        }))
+                        .on_click(cx.listener(move |this, _, _, cx| this.toggle_folder(key.clone(), cx)))
                         .into_any_element(),
                 );
             } else {
@@ -497,6 +490,7 @@ impl Render for ConnectionSwitcher {
                             .label("New folder")
                             .on_click(cx.listener(|this, _, window, cx| this.new_folder(window, cx))),
                     )
+                    .child(Button::new("switcher-manage").outline().small().label("Manage…").tooltip("Folders, and moving or removing several connections").on_click(cx.listener(|_, _, _, cx| cx.emit(SwitcherEvent::Manage))))
                     .child(Button::new("switcher-import").outline().small().label("Import…").on_click(cx.listener(|_, _, _, cx| cx.emit(SwitcherEvent::Import))))
                     .child(Button::new("switcher-export").ghost().small().label("Export…").on_click(cx.listener(|_, _, _, cx| cx.emit(SwitcherEvent::Export)))),
             )

@@ -35,6 +35,7 @@ struct ConnEntry {
     password: Mutex<Option<Option<String>>>,
     catalog: RwLock<Arc<Catalog>>,
     synced_at: RwLock<Option<i64>>,
+    notes: RwLock<CatalogNotes>,
     meta: Session,
     sessions: Mutex<HashMap<String, Session>>,
 }
@@ -169,6 +170,7 @@ impl Engine {
             password: Mutex::new(None),
             catalog: RwLock::new(Arc::new(catalog)),
             synced_at: RwLock::new(synced),
+            notes: Default::default(),
             meta: Default::default(),
             sessions: Default::default(),
         });
@@ -230,6 +232,23 @@ impl Engine {
         self.store.delete_connection(id)
     }
 
+    /// Puts a connection in a folder (`None`: no folder).
+    pub fn move_connection(&self, id: &str, group_id: Option<&str>) -> Result<()> {
+        self.store.move_connection(id, group_id)?;
+        if let Ok(e) = self.entry(id) {
+            e.config.write().group_id = group_id.map(str::to_string);
+        }
+        Ok(())
+    }
+
+    /// Deletes a folder; its connections move to no folder.
+    pub fn delete_group(&self, id: &str) -> Result<()> {
+        for c in self.connections().iter().filter(|c| c.group_id.as_deref() == Some(id)) {
+            self.move_connection(&c.id, None)?;
+        }
+        self.store.delete_group(id)
+    }
+
     /// Drops every open session of a connection (they reconnect on demand).
     pub fn disconnect(&self, id: &str) {
         if let Ok(e) = self.entry(id) {
@@ -250,6 +269,12 @@ impl Engine {
 
     pub fn synced_at(&self, id: &str) -> Option<i64> {
         self.entry(id).ok().and_then(|e| *e.synced_at.read())
+    }
+
+    /// What the last metadata refresh of this session found but the catalog
+    /// cannot show (an S3 listing cut short, unmapped DuckLake data).
+    pub fn catalog_notes(&self, id: &str) -> CatalogNotes {
+        self.entry(id).map(|e| e.notes.read().clone()).unwrap_or_default()
     }
 
     fn params(&self, e: &ConnEntry) -> Result<ConnectParams> {
@@ -308,6 +333,37 @@ impl Engine {
         })
     }
 
+    /// The schemas a throwaway connection with these settings can see, for
+    /// choosing which to sync.
+    pub fn list_schemas(&self, config: ConnectionConfig, password: Option<String>) -> oneshot::Receiver<Result<Vec<String>>> {
+        let this = self.clone();
+        self.spawn(async move {
+            let driver = this.driver(config.dialect)?;
+            let mut c = driver.connect(&ConnectParams { config, password }).await?;
+            c.list_schemas().await
+        })
+    }
+
+    /// Opens (or reuses) the connection's metadata session and pings it:
+    /// whether the database answers now.
+    pub fn check(&self, id: &str) -> oneshot::Receiver<Result<()>> {
+        let this = self.clone();
+        let id = id.to_string();
+        self.spawn(async move {
+            let e = this.entry(&id)?;
+            let params = this.params(&e)?;
+            let mut guard = this.ensure(params.clone(), &e.meta).await?;
+            if guard.as_mut().unwrap().ping().await.is_ok() {
+                return Ok(());
+            }
+            // A dropped connection: reconnect once.
+            *guard = None;
+            drop(guard);
+            let mut guard = this.ensure(params, &e.meta).await?;
+            guard.as_mut().unwrap().ping().await
+        })
+    }
+
     async fn ensure<'a>(&self, params: ConnectParams, slot: &'a Session) -> Result<tokio::sync::MutexGuard<'a, Option<Box<dyn Connection>>>> {
         let mut guard = slot.lock().await;
         if guard.is_none() {
@@ -330,16 +386,18 @@ impl Engine {
             let schemas_filter = params.config.schemas.clone();
             let mut guard = this.ensure(params.clone(), &e.meta).await?;
             let conn = guard.as_mut().unwrap();
-            let meta = match conn.introspect(&schemas_filter).await {
-                Ok(m) => m,
+            let (meta, notes) = match conn.introspect(&schemas_filter).await {
+                Ok(m) => (m, conn.catalog_notes()),
                 Err(err) => {
                     // A dropped connection: reconnect once.
                     *guard = None;
                     drop(guard);
                     let mut guard = this.ensure(params, &e.meta).await.context(format!("{err:#}"))?;
-                    guard.as_mut().unwrap().introspect(&schemas_filter).await?
+                    let conn = guard.as_mut().unwrap();
+                    (conn.introspect(&schemas_filter).await?, conn.catalog_notes())
                 }
             };
+            *e.notes.write() = notes;
             let count = meta.iter().map(|s| s.relations.len()).sum();
             this.store.save_metadata(&id, &meta, schemas_filter.is_empty())?;
             let (all, synced) = this.store.metadata(&id)?;
@@ -917,42 +975,56 @@ impl Engine {
     /// [`Self::run_mongo_sql`] keeping at most `max_rows` rows.
     pub fn run_mongo_sql_limited(&self, conn_id: &str, sql: &str, max_rows: usize, notify: Notify) -> Run {
         let run = Run { results: Default::default(), cancel: CancellationToken::new() };
-        let rs = ResultSet::with_budget(sql.to_string(), omni_core::result::DEFAULT_RESULT_BUDGET_BYTES, max_rows);
-        run.results.lock().push(rs.clone());
-        let (this, conn_id, sql, cancel) = (self.clone(), conn_id.to_string(), sql.to_string(), run.cancel.clone());
+        // Statements separated by `;` run one after another, each with its
+        // own result, stopping at the first failure (as `run_limited`).
+        let mut statements: Vec<String> =
+            omni_sql::split(sql, omni_sql::SqlDialect::get(Dialect::DuckDb)).into_iter().map(|s| sql[s.range].to_string()).collect();
+        if statements.is_empty() {
+            statements.push(sql.to_string());
+        }
+        let (this, conn_id, cancel, out) = (self.clone(), conn_id.to_string(), run.cancel.clone(), run.clone());
         self.rt.spawn(async move {
-            notify();
-            let started = Instant::now();
-            let result = async {
-                let data = this.analysis()?;
-                let request = omni_analysis::MongoQueryRequest { operation_id: String::new(), connection_id: conn_id.clone(), sql: sql.clone(), limit: 0, explain: false };
-                analysis::run_blocking(&data, &rs, &cancel, move |data, op, on_batch| {
-                    data.query_mongo_arrow(omni_analysis::MongoQueryRequest { operation_id: op.to_string(), ..request }, on_batch)
-                })
-                .await
+            for sql in statements {
+                let rs = ResultSet::with_budget(sql.clone(), omni_core::result::DEFAULT_RESULT_BUDGET_BYTES, max_rows);
+                out.results.lock().push(rs.clone());
+                notify();
+                let started = Instant::now();
+                let result = async {
+                    let data = this.analysis()?;
+                    let request =
+                        omni_analysis::MongoQueryRequest { operation_id: String::new(), connection_id: conn_id.clone(), sql: sql.clone(), limit: 0, explain: false };
+                    analysis::run_blocking(&data, &rs, &cancel, move |data, op, on_batch| {
+                        data.query_mongo_arrow(omni_analysis::MongoQueryRequest { operation_id: op.to_string(), ..request }, on_batch)
+                    })
+                    .await
+                }
+                .await;
+                rs.finish(
+                    match result {
+                        Ok(()) => ResultState::Done,
+                        Err(_) if cancel.is_cancelled() => ResultState::Cancelled,
+                        Err(e) => ResultState::Failed(format!("{e:#}")),
+                    },
+                    started.elapsed(),
+                );
+                let failed = matches!(rs.state(), ResultState::Failed(_) | ResultState::Cancelled);
+                let _ = this.store.add_history(&HistoryEntry {
+                    id: 0,
+                    connection_id: Some(conn_id.clone()),
+                    sql,
+                    executed_at: omni_store::now_ms(),
+                    elapsed_ms: started.elapsed().as_millis() as i64,
+                    rows: Some(rs.row_count() as i64),
+                    error: match rs.state() {
+                        ResultState::Failed(m) => Some(m),
+                        _ => None,
+                    },
+                });
+                notify();
+                if failed {
+                    break;
+                }
             }
-            .await;
-            rs.finish(
-                match result {
-                    Ok(()) => ResultState::Done,
-                    Err(_) if cancel.is_cancelled() => ResultState::Cancelled,
-                    Err(e) => ResultState::Failed(format!("{e:#}")),
-                },
-                started.elapsed(),
-            );
-            let _ = this.store.add_history(&HistoryEntry {
-                id: 0,
-                connection_id: Some(conn_id),
-                sql,
-                executed_at: omni_store::now_ms(),
-                elapsed_ms: started.elapsed().as_millis() as i64,
-                rows: Some(rs.row_count() as i64),
-                error: match rs.state() {
-                    ResultState::Failed(m) => Some(m),
-                    _ => None,
-                },
-            });
-            notify();
         });
         run
     }

@@ -175,3 +175,11 @@ impl Render for CommandLibrary {
             )
     }
 }
+
+/// A command as `/catalog` lists it: title, description, SQL.
+pub type CatalogCommand = (&'static str, &'static str, &'static str);
+
+/// The commands `/catalog <query>` offers in the editor.
+pub fn catalog(dialect: Dialect, query: &str) -> Vec<CatalogCommand> {
+    COMMANDS.iter().filter(|c| matches(c, dialect, query, None)).map(|c| (c.title, c.description, c.sql)).collect()
+}

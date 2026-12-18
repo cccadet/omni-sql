@@ -14,12 +14,19 @@ use gpui_kit::*;
 use omni_core::Dialect;
 use omni_engine::Engine;
 
-use crate::connection_dialog::ConnectionDialog;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+
+
+
+use crate::connection_dialog::{ConnectionDialog, Mode};
+use crate::connections::{ConnectionAction, ManageConnections, OnAction};
 use crate::explorer::{Explorer, ExplorerEvent};
 use crate::mcp::{McpPanel, McpService, UiRequest};
 use crate::query_tab::{QueryTab, QueryTabEvent};
 
-actions!(omni, [RunStatement, RunAll, Cancel, Explain, FormatSql, NewTab, CloseTab, ToggleTheme, NextTab, FocusSearch, SaveTab, SwitchConnection]);
+actions!(omni, [RunStatement, RunAll, Cancel, Explain, PreviewCte, FormatSql, NewTab, CloseTab, ToggleTheme, NextTab, FocusSearch, SaveTab, SwitchConnection]);
 
 pub fn init(cx: &mut App) {
     cx.bind_keys([
@@ -28,7 +35,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-shift-enter", RunAll, Some("QueryTab")),
         KeyBinding::new("ctrl-shift-c", Cancel, Some("QueryTab")),
         KeyBinding::new("ctrl-e", Explain, Some("QueryTab")),
-        KeyBinding::new("ctrl-alt-l", FormatSql, Some("QueryTab")),
+        KeyBinding::new("ctrl-alt-enter", PreviewCte, Some("QueryTab")),
         KeyBinding::new("ctrl-s", SaveTab, Some("QueryTab")),
         KeyBinding::new("ctrl-space", gpui_kit::component::input::ShowCompletions, Some("Input && mode == editor")),
         KeyBinding::new("ctrl-t", NewTab, Some("Workspace")),
@@ -48,12 +55,24 @@ pub struct Workspace {
     focus: FocusHandle,
     save_pending: bool,
     mcp: Entity<McpService>,
+    /// The last answer of the active connection's check.
+    health: HashMap<String, Health>,
+    /// The connection the explorer last followed, to check it once per switch.
+    followed: Option<String>,
     /// The tab being renamed (double-click on its title) and its input.
     renaming: Option<(usize, Entity<gpui_kit::component::input::InputState>, Subscription)>,
     /// The connection button's panel and whether it is open.
     switcher: Entity<crate::connection_switcher::ConnectionSwitcher>,
     switcher_open: bool,
     _subs: Vec<Subscription>,
+}
+
+/// Whether the active connection answers, as the title bar shows it.
+#[derive(Debug, Clone, PartialEq)]
+enum Health {
+    Checking,
+    Online,
+    Offline(String),
 }
 
 impl Workspace {
@@ -77,6 +96,8 @@ impl Workspace {
             focus: cx.focus_handle(),
             save_pending: false,
             mcp: Self::start_mcp(&engine, window, cx),
+            health: HashMap::new(),
+            followed: None,
             renaming: None,
             switcher,
             switcher_open: false,
@@ -203,6 +224,7 @@ impl Workspace {
                 cx.notify();
             }
             QueryTabEvent::DatasetsChanged => this.explorer.update(cx, |e, cx| e.refresh_analysis(window, cx)),
+            QueryTabEvent::SchemaChanged(conn) => this.explorer.update(cx, |e, cx| e.refresh(conn.clone(), window, cx)),
             QueryTabEvent::OpenHistory => this.open_history(window, cx),
             QueryTabEvent::ColumnComment => cx.notify(),
             QueryTabEvent::OpenFile { title, sql, path } => {
@@ -258,6 +280,7 @@ impl Workspace {
     }
 
     fn close_tab_at(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.renaming = None;
         if ix >= self.tabs.len() {
             return;
         }
@@ -375,16 +398,72 @@ impl Workspace {
     /// The explorer follows the active tab's connection.
     fn sync_explorer(&mut self, cx: &mut Context<Self>) {
         let conn = self.tabs.get(self.active).and_then(|t| t.read(cx).connection());
+        if conn != self.followed {
+            self.followed = conn.clone();
+            if let Some(id) = &conn {
+                self.check_health(id.clone(), cx);
+            }
+        }
         self.explorer.update(cx, |e, cx| e.set_active(conn, cx));
+    }
+
+    /// Asks the database whether it answers, for the title bar's state.
+    fn check_health(&mut self, id: String, cx: &mut Context<Self>) {
+        self.health.insert(id.clone(), Health::Checking);
+        cx.notify();
+        let rx = self.engine.check(&id);
+        cx.spawn(async move |this, cx| {
+            let result = rx.await;
+            this.update(cx, |this, cx| {
+                let health = match result {
+                    Ok(Ok(())) => Health::Online,
+                    Ok(Err(e)) => Health::Offline(format!("{e:#}")),
+                    Err(_) => return,
+                };
+                this.health.insert(id, health);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn on_connection_action(&mut self, action: ConnectionAction, window: &mut Window, cx: &mut Context<Self>) {
+        // Actions from Manage connections.
+        match action {
+            ConnectionAction::Edit(id) => self.open_connection_dialog(Some(id), Mode::Edit, window, cx),
+            ConnectionAction::New => self.open_connection_dialog(None, Mode::New, window, cx),
+            ConnectionAction::Manage => {
+                let workspace = cx.entity().downgrade();
+                let on_action: OnAction = Rc::new(move |action, window, cx| {
+                    workspace.update(cx, |this, cx| this.on_connection_action(action, window, cx)).ok();
+                });
+                ManageConnections::open(self.engine.clone(), on_action, window, cx);
+            }
+            ConnectionAction::Import => {
+                let x = self.explorer.downgrade();
+                let done: crate::connection_import::OnImported = Rc::new(move |_, cx| {
+                    x.update(cx, |e, cx| e.rebuild(cx)).ok();
+                });
+                crate::connection_import::ConnectionImport::open(self.engine.clone(), done, window, cx);
+            }
+            ConnectionAction::Export(only) => crate::connection_import::export(&self.engine, only, window, cx),
+            ConnectionAction::Changed => {
+                self.explorer.update(cx, |e, cx| e.rebuild(cx));
+                window.refresh();
+            }
+        }
+        cx.notify();
     }
 
     fn active_connection(&self, cx: &App) -> Option<omni_core::ConnectionConfig> {
         self.tabs.get(self.active).and_then(|t| t.read(cx).connection()).and_then(|id| self.engine.connection(&id))
     }
 
-    fn set_tab_connection(&mut self, conn: String, cx: &mut Context<Self>) {
+    fn set_tab_connection(&mut self, conn: String, window: &mut Window, cx: &mut Context<Self>) {
+        crate::connections::record_use(&self.engine, &conn);
         if let Some(tab) = self.tabs.get(self.active) {
-            tab.update(cx, |t, cx| t.set_connection(Some(conn), cx));
+            tab.update(cx, |t, cx| t.set_connection(Some(conn), window, cx));
         }
         self.sync_explorer(cx);
         cx.notify();
@@ -401,22 +480,27 @@ impl Workspace {
                 self.sync_explorer(cx);
                 self.focus_active(window, cx);
             }
-            ExplorerEvent::NewConnection => self.open_connection_dialog(None, window, cx),
+            ExplorerEvent::NewConnection => self.open_connection_dialog(None, Mode::New, window, cx),
+            ExplorerEvent::EditConnection(id) => self.open_connection_dialog(Some(id.clone()), Mode::Edit, window, cx),
         }
         cx.notify();
     }
 
-    fn open_connection_dialog(&mut self, id: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_connection_dialog(&mut self, id: Option<String>, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
         let existing = id.and_then(|id| self.engine.connection(&id));
         let workspace = cx.entity().downgrade();
-        ConnectionDialog::open(self.engine.clone(), existing, window, cx, move |saved, window, cx| {
+        ConnectionDialog::open(self.engine.clone(), existing, mode, window, cx, move |saved, window, cx| {
             workspace
                 .update(cx, |this, cx| {
                     // A new connection becomes the active tab's when it has none.
                     if let Some(tab) = this.tabs.get(this.active)
                         && tab.read(cx).connection().is_none() {
-                            tab.update(cx, |t, cx| t.set_connection(Some(saved.clone()), cx));
+                            tab.update(cx, |t, cx| t.set_connection(Some(saved.clone()), window, cx));
                         }
+                    // Edited settings: ask again whether it answers.
+                    if this.followed.as_deref() == Some(saved.as_str()) {
+                        this.check_health(saved.clone(), cx);
+                    }
                     this.sync_explorer(cx);
                     this.explorer.update(cx, |e, cx| {
                         e.rebuild(cx);
@@ -463,7 +547,8 @@ impl Workspace {
     }
 
     /// The connection pill: `name | engine | database | environment | ● state ⌄`;
-    /// its menu picks the tab's connection and manages connections.
+    /// it opens the connection switcher. The state is the last check of the
+    /// connection (on switching to it), or a session already open.
     fn render_connection_pill(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let conn = self.active_connection(cx);
@@ -471,7 +556,12 @@ impl Workspace {
         let sep = || div().w(px(1.)).h(px(16.)).bg(theme.border);
         let content = match &conn {
             Some(c) => {
-                let connected = self.engine.is_connected(&c.id);
+                let (color, label, why) = match self.health.get(&c.id) {
+                    Some(Health::Checking) => (crate::chrome::amber(), "Checking…", None),
+                    Some(Health::Offline(e)) if !self.engine.is_connected(&c.id) => (theme.danger, "Offline", Some(e.clone())),
+                    _ if self.engine.is_connected(&c.id) || self.health.get(&c.id) == Some(&Health::Online) => (theme.success, "Online", None),
+                    _ => (theme.muted_foreground, "Not connected", None),
+                };
                 let db = crate::chrome::database_name(c);
                 h_flex()
                     .gap_2()
@@ -485,10 +575,12 @@ impl Workspace {
                     .child(sep())
                     .child(
                         h_flex()
+                            .id("connection-health")
                             .gap_1()
-                            .text_color(if connected { theme.success } else { theme.muted_foreground })
-                            .child(div().size(px(7.)).rounded_full().bg(if connected { theme.success } else { theme.muted_foreground }))
-                            .child(if connected { "Connected" } else { "Not connected" }),
+                            .text_color(color)
+                            .child(div().size(px(7.)).rounded_full().bg(color))
+                            .child(label)
+                            .when_some(why, |el, why| el.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(why.clone()).build(window, cx))),
                     )
                     .into_any_element()
             }
@@ -536,9 +628,10 @@ impl Workspace {
             self.set_switcher_open(false, window, cx);
         }
         match event {
-            E::Choose(id) => self.set_tab_connection(id.clone(), cx),
-            E::New => self.open_connection_dialog(None, window, cx),
-            E::Edit(id) => self.open_connection_dialog(Some(id.clone()), window, cx),
+            E::Choose(id) => self.set_tab_connection(id.clone(), window, cx),
+            E::New => self.open_connection_dialog(None, Mode::New, window, cx),
+            E::Manage => self.on_connection_action(ConnectionAction::Manage, window, cx),
+            E::Edit(id) => self.open_connection_dialog(Some(id.clone()), Mode::Edit, window, cx),
             E::Delete(id) => self.explorer.update(cx, |e, cx| e.delete_connection(id.clone(), window, cx)),
             E::Import => {
                 let x = self.explorer.downgrade();
@@ -547,7 +640,7 @@ impl Workspace {
                 });
                 crate::connection_import::ConnectionImport::open(self.engine.clone(), done, window, cx);
             }
-            E::Export => crate::connection_import::export(&self.engine, window, cx),
+            E::Export => crate::connection_import::export(&self.engine, None, window, cx),
             E::Changed => self.explorer.update(cx, |e, cx| e.rebuild(cx)),
             E::Close => {}
         }

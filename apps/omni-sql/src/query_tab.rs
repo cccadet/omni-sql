@@ -6,6 +6,8 @@ use std::sync::Arc;
 
 use futures::StreamExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+
+
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState, RopeExt as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
@@ -17,13 +19,22 @@ use gpui_kit::component::Disableable as _;
 use gpui_kit::component::Selectable as _;
 use omni_core::{Dialect, ResultSet, ResultState};
 use omni_engine::{EditableResult, Engine, Run};
-use omni_sql::{RiskKind, RiskLevel, RowEdit};
+use omni_sql::RowEdit;
 use parking_lot::Mutex;
 
 use crate::completion::{ConnSlot, SqlCompletion};
 use crate::results::ResultTable;
 use crate::row_editor::RowEditor;
-use crate::workspace::{Cancel, Explain, FormatSql, RunAll, RunStatement};
+use crate::workspace::{Cancel, Explain, FormatSql, PreviewCte, RunAll, RunStatement};
+
+/// One blank row above each line that starts a CTE, for its "Preview" lens.
+struct CteSpacers(Rc<std::cell::RefCell<Vec<usize>>>);
+
+impl gpui_kit::component::input::SpacerProvider for CteSpacers {
+    fn spacers(&self, lines: std::ops::Range<usize>, _: &App) -> Vec<gpui_kit::component::input::Spacer> {
+        self.0.borrow().iter().filter(|l| lines.contains(l)).map(|&l| gpui_kit::component::input::Spacer::above(l, 1)).collect()
+    }
+}
 
 pub enum QueryTabEvent {
     /// Title, connection or text changed: persist the session.
@@ -38,6 +49,8 @@ pub enum QueryTabEvent {
     ColumnComment,
     /// Open a saved `.sql` file in a new tab.
     OpenFile { title: String, sql: String, path: String },
+    /// A finished run changed the catalog of this connection (DDL).
+    SchemaChanged(String),
 }
 
 /// Where a result goes in local analysis.
@@ -80,6 +93,18 @@ pub struct QueryTab {
     editable: Option<Result<EditableResult, String>>,
     /// MongoDB tab: run read-only SQL over the collections in DuckDB.
     mongo_sql: bool,
+    /// The results are the preview of this CTE (name as written).
+    cte_preview: Option<String>,
+    /// CTE names that get a "Preview" lens, and the lines the editor keeps a
+    /// blank row above for them.
+    cte_names: Vec<std::ops::Range<usize>>,
+    cte_lines: Rc<std::cell::RefCell<Vec<usize>>>,
+    /// MongoDB results: show the documents as trees instead of the grid.
+    doc_view: bool,
+    /// Document nodes opened or closed against their default.
+    doc_toggled: std::collections::HashSet<String>,
+    /// The flattened rows of the shown documents, and which documents they are.
+    doc_lines: Option<(usize, Vec<usize>, Rc<Vec<crate::documents::Line>>)>,
     /// Last values typed for `:name` variables.
     var_values: std::collections::HashMap<String, String>,
     /// Diagnostics shown in the editor, with their conversions.
@@ -100,6 +125,8 @@ pub struct QueryTab {
     applying: bool,
     /// Filter of the grid's rows.
     filter: Entity<InputState>,
+    /// Column widths the user set, kept for the next result with the same columns.
+    saved_widths: Option<crate::results::SavedWidths>,
     /// Search of the Columns list.
     column_search: Entity<InputState>,
     /// Quick edit (the pencil): one click on an editable cell edits it.
@@ -139,13 +166,16 @@ impl QueryTab {
                 dialect: Rc::new(move |_| slot.lock().clone().and_then(|id| engine.connection(&id)).map_or(Dialect::Postgres, |c| c.dialect)),
             })
         };
+        let cte_lines: Rc<std::cell::RefCell<Vec<usize>>> = Default::default();
         editor.update(cx, |state, cx| {
             state.lsp_mut().completion_provider = Some(provider);
             state.lsp_mut().code_action_providers.push(convert);
+            state.set_spacer_provider(Some(Rc::new(CteSpacers(cte_lines.clone()))), cx);
             cx.notify();
         });
         let sub = cx.subscribe(&editor, |this: &mut Self, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
+                this.update_cte_lenses(cx);
                 this.comment_at = None;
                 this.check_sql(None, cx);
                 cx.emit(QueryTabEvent::Changed);
@@ -164,6 +194,7 @@ impl QueryTab {
                 });
             }
         });
+        // The Columns list is drawn with the tab: repaint it as the search changes.
         let column_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search columns…"));
         let search_sub = cx.subscribe(&column_search, |_: &mut Self, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
@@ -189,6 +220,12 @@ impl QueryTab {
             table: None,
             editable: None,
             mongo_sql: false,
+            cte_preview: None,
+            cte_names: vec![],
+            cte_lines,
+            doc_view: false,
+            doc_toggled: Default::default(),
+            doc_lines: None,
             var_values: Default::default(),
             diags,
             column_comment: None,
@@ -200,6 +237,7 @@ impl QueryTab {
             _table_observe: None,
             applying: false,
             filter,
+            saved_widths: None,
             focus: cx.focus_handle(),
             _subs: vec![sub, filter_sub, search_sub],
         };
@@ -209,6 +247,12 @@ impl QueryTab {
             cx.notify();
         });
         this._subs.push(observe);
+        if this.editor.read(cx).value().trim().is_empty()
+            && let Some(initial) = this.initial_mongo_query()
+        {
+            this.editor.update(cx, |e, cx| e.replace_all(initial, window, cx));
+        }
+        this.update_cte_lenses(cx);
         this.check_sql(None, cx);
         this
     }
@@ -376,7 +420,7 @@ impl QueryTab {
         self.editor.update(cx, |e, cx| e.replace_all(sql, window, cx));
     }
 
-    pub fn set_connection(&mut self, id: Option<String>, cx: &mut Context<Self>) {
+    pub fn set_connection(&mut self, id: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let old = self.conn.lock().clone();
         if old == id {
             return;
@@ -385,6 +429,12 @@ impl QueryTab {
             self.engine.close_session(&old, &self.id);
         }
         *self.conn.lock() = id;
+        if self.editor.read(cx).value().trim().is_empty()
+            && let Some(initial) = self.initial_mongo_query()
+        {
+            self.editor.update(cx, |e, cx| e.replace_all(initial, window, cx));
+        }
+        self.update_cte_lenses(cx);
         self.check_sql(None, cx);
         cx.emit(QueryTabEvent::Changed);
         cx.notify();
@@ -392,6 +442,13 @@ impl QueryTab {
 
     pub fn focus_editor(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.editor.update(cx, |e, cx| e.focus(window, cx));
+    }
+
+    /// A starting native query when the tab's connection is MongoDB.
+    fn initial_mongo_query(&self) -> Option<String> {
+        let id = self.connection()?;
+        let c = self.engine.connection(&id).filter(|c| c.dialect == Dialect::MongoDb)?;
+        (!self.mongo_sql).then(|| omni_sql::initial_mongo_query(&c.endpoint, &self.engine.catalog(&id)))
     }
 
     fn dialect(&self) -> Dialect {
@@ -451,11 +508,83 @@ impl QueryTab {
         if self.dialect() == Dialect::MongoDb && !self.mongo_sql && self.convert_mongo_sql(window, cx) {
             return;
         }
+        self.cte_preview = None;
+        // The cursor between statements of a script: ask which to run.
+        let editor = self.editor.read(cx);
+        if editor.selected_text().to_string().trim().is_empty() && (self.dialect() != Dialect::MongoDb || self.mongo_sql) {
+            let text = editor.value().to_string();
+            let count = statements_around(&text, editor.cursor().min(text.len()), self.dialect());
+            if count > 1 {
+                self.ask_run_choice(count, window, cx);
+                return;
+            }
+        }
         let sql = self.current_sql(cx);
         self.confirm_and_run(sql, window, cx);
     }
 
+    fn ask_run_choice(&mut self, count: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        let this = cx.entity().downgrade();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let (current, all) = (this.clone(), this.clone());
+            dialog.title("This tab contains multiple SQL statements").w(px(460.)).footer(
+                h_flex()
+                    .gap_2()
+                    .justify_end()
+                    .child(Button::new("choice-cancel").outline().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
+                    .child(Button::new("choice-all").outline().label(format!("Run all ({count})")).on_click(move |_, window, cx| {
+                        window.close_dialog(cx);
+                        all.update(cx, |tab, cx| {
+                            let sql = tab.editor.read(cx).value().to_string();
+                            tab.confirm_and_run(sql, window, cx);
+                        })
+                        .ok();
+                    }))
+                    .child(Button::new("choice-current").primary().label("Run current SQL statement").on_click(move |_, window, cx| {
+                        window.close_dialog(cx);
+                        current.update(cx, |tab, cx| {
+                            let sql = tab.current_sql(cx);
+                            tab.confirm_and_run(sql, window, cx);
+                        })
+                        .ok();
+                    })),
+            )
+        });
+    }
+
+    /// Runs `WITH <CTEs up to the one under the cursor> SELECT * FROM it`.
+    pub fn preview_cte(&mut self, _: &PreviewCte, window: &mut Window, cx: &mut Context<Self>) {
+        let cursor = self.editor.read(cx).cursor();
+        self.preview_cte_at(cursor, window, cx);
+    }
+
+    fn preview_cte_at(&mut self, cursor: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let dialect = self.dialect();
+        if dialect == Dialect::MongoDb {
+            window.push_notification("CTE preview is not available for MongoDB.", cx);
+            return;
+        }
+        if self.running() {
+            return;
+        }
+        let text = self.editor.read(cx).value().to_string();
+        let cursor = cursor.min(text.len());
+        let Some(statement) = omni_sql::statement_at(&text, cursor, omni_sql::SqlDialect::get(dialect)) else { return };
+        let offset = cursor.saturating_sub(statement.range.start);
+        match omni_sql::cte_preview(&text[statement.range], offset, dialect) {
+            Ok(preview) => {
+                self.cte_preview = Some(preview.name);
+                self.confirm_and_run(preview.sql, window, cx);
+            }
+            Err(e) => window.push_notification(e.to_string(), cx),
+        }
+    }
+
     pub fn run_all(&mut self, _: &RunAll, window: &mut Window, cx: &mut Context<Self>) {
+        self.cte_preview = None;
         let editor = self.editor.read(cx);
         let selected = editor.selected_text().to_string();
         let sql = if selected.trim().is_empty() { editor.value().to_string() } else { selected };
@@ -594,48 +723,16 @@ impl QueryTab {
     fn confirm_risk(&mut self, sql: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(conn) = self.connection() else { return };
         let risk = omni_sql::analyze_risk(&sql, self.dialect());
-        if risk.level() == RiskLevel::None {
+        if !crate::risk_dialog::needs_confirmation(&self.engine, &conn, &risk) {
             self.start(conn, sql, window, cx);
             return;
         }
-        let env = self.engine.connection(&conn).and_then(|c| c.environment().map(str::to_string));
-        let lines: Vec<String> = risk
-            .findings
-            .iter()
-            .map(|f| {
-                let what = match f.kind {
-                    RiskKind::Truncate => "TRUNCATE removes every row",
-                    RiskKind::Drop => "DROP removes the object",
-                    RiskKind::DeleteWithoutWhere => "DELETE without WHERE removes every row",
-                    RiskKind::UpdateWithoutWhere => "UPDATE without WHERE changes every row",
-                    RiskKind::AlterDrop => "ALTER … DROP removes part of the object",
-                    RiskKind::MongoUpdate => "update without a filter changes every document",
-                    RiskKind::MongoDelete => "delete without a filter removes every document",
-                };
-                format!("• {what}{}", f.object.as_ref().map(|o| format!(": {o}")).unwrap_or_default())
-            })
-            .collect();
-        let description = format!(
-            "{}{}",
-            env.map(|e| format!("Connection environment: {e}\n")).unwrap_or_default(),
-            lines.join("\n")
-        );
         let this = cx.entity().downgrade();
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            let (this, conn, sql) = (this.clone(), conn.clone(), sql.clone());
-            // Own buttons: the default ones dispatch through an anchor that
-            // misses the first click.
-            alert.title("Run a destructive statement?").description(description.clone()).footer(
-                h_flex()
-                    .gap_2()
-                    .justify_end()
-                    .child(Button::new("risk-cancel").outline().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
-                    .child(Button::new("risk-run").danger().label("Run").on_click(move |_, window, cx| {
-                        window.close_dialog(cx);
-                        this.update(cx, |tab, cx| tab.start(conn.clone(), sql.clone(), window, cx)).ok();
-                    })),
-            )
+        let run = conn.clone();
+        let on_confirm: crate::risk_dialog::OnConfirm = Rc::new(move |window, cx| {
+            this.update(cx, |tab, cx| tab.start(run.clone(), sql.clone(), window, cx)).ok();
         });
+        crate::risk_dialog::RiskDialog::open(self.engine.clone(), conn, risk, on_confirm, window, cx);
     }
 
     fn start(&mut self, conn: String, sql: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -657,17 +754,27 @@ impl QueryTab {
         self.shown_failure = false;
         self.table = None;
         self.editable = None;
+        self.doc_toggled.clear();
+        self.doc_lines = None;
         cx.notify();
         let started = std::time::Instant::now();
         let mut announced = false;
+        // DDL makes the explorer's catalog stale: reload it once the run ends.
+        let mut ddl = omni_sql::changes_schema(&sql, self.dialect());
         cx.spawn_in(window, async move |this, cx| {
             while rx.next().await.is_some() {
                 // Coalesce bursts of progress into one repaint.
                 while rx.try_recv().is_ok() {}
                 let updated = this.update_in(cx, |this, window, cx| {
                     this.refresh_results(window, cx);
-                    // A long run that finished while the window was in the background.
                     let results = this.results();
+                    if ddl && !results.is_empty() && !this.running() {
+                        ddl = false;
+                        if results.iter().any(|r| matches!(r.state(), ResultState::Done | ResultState::Truncated)) {
+                            cx.emit(QueryTabEvent::SchemaChanged(conn.clone()));
+                        }
+                    }
+                    // A long run that finished while the window was in the background.
                     if !announced && !results.is_empty() && !this.running() && started.elapsed() >= crate::notify::LONG_QUERY {
                         announced = true;
                         let failed = results.iter().any(|r| matches!(r.state(), ResultState::Failed(_)));
@@ -721,8 +828,13 @@ impl QueryTab {
                 }
                 _ => {
                     // No row-header gutter: the grid starts at its first column, as the old one.
-                    let table = cx.new(|cx| TableState::new(ResultTable::new(rs.clone()), window, cx).cell_selectable(true).row_header(false));
-                    let sub = cx.subscribe_in(&table, window, |this, _, event: &TableEvent, window, cx| {
+                    let grid = ResultTable::new(rs.clone()).with_widths(self.saved_widths.clone());
+                    let table = cx.new(|cx| TableState::new(grid, window, cx).cell_selectable(true).row_header(false));
+                    let sub = cx.subscribe_in(&table, window, |this, table, event: &TableEvent, window, cx| {
+                        if let TableEvent::ColumnWidthsChanged(widths) = event {
+                            let saved = table.update(cx, |t, _| t.delegate_mut().record_widths(widths));
+                            this.saved_widths = Some(saved);
+                        }
                         let cell = match event {
                             TableEvent::DoubleClickedCell(row, col) => Some((*row, *col)),
                             TableEvent::SelectCell(row, col) if this.quick_edit => Some((*row, *col)),
@@ -760,6 +872,12 @@ impl QueryTab {
             return;
         }
         let Some(conn) = self.connection() else { return };
+        // A preview is generated SQL, not what the user wrote.
+        if self.cte_preview.is_some() {
+            self.editable = Some(Err("CTE preview".into()));
+            cx.notify();
+            return;
+        }
         let editable = self.engine.editability(&conn, rs);
         // Columns of the source table that reference another table's key get a link.
         if let (Ok(target), Some((_, table))) = (&editable, &self.table) {
@@ -1083,7 +1201,7 @@ impl QueryTab {
                 Ok(n)
             })();
             cx.update(|window, cx| match res {
-                Ok(n) => window.push_notification(format!("Exported {n} rows to {}", path.display()), cx),
+                Ok(n) => crate::notify::file_written(format!("Exported {n} rows to {}", path.display()), path.clone(), window, cx),
                 Err(e) => window.push_notification(format!("Export failed: {e:#}"), cx),
             })
             .ok();
@@ -1312,21 +1430,22 @@ impl QueryTab {
                     .small()
                     .icon(Icon::new(Lucide::EllipsisVertical))
                     .tooltip("More actions")
-                    .dropdown_menu(move |menu, _, _| {
-                        let item = |label: &'static str, f: fn(&mut QueryTab, &mut Window, &mut Context<QueryTab>)| {
+                    .dropdown_menu(move |menu, _, cx| {
+                        let format_label = format!("Format SQL ({})", crate::settings::Settings::get(cx).format_shortcut);
+                        let item = |label: SharedString, f: fn(&mut QueryTab, &mut Window, &mut Context<QueryTab>)| {
                             let view = view.clone();
                             PopupMenuItem::new(label).on_click(move |_, window, cx| {
                                 view.update(cx, |this, cx| f(this, window, cx)).ok();
                             })
                         };
-                        menu.item(item("New SQL tab (Ctrl+T)", Self::new_tab_menu))
-                            .item(item("Open saved tab…", Self::open_file))
+                        menu.item(item("New SQL tab (Ctrl+T)".into(), Self::new_tab_menu))
+                            .item(item("Open saved tab…".into(), Self::open_file))
                             .separator()
-                            .item(item("Run script (F5)", Self::run_script))
-                            .item(item("Format SQL (Ctrl+Alt+L)", Self::format_menu))
+                            .item(item("Run script (F5)".into(), Self::run_script))
+                            .item(item(format_label.into(), Self::format_menu))
                             .separator()
-                            .item(item("Command library…", Self::open_commands))
-                            .item(item("History…", Self::open_history))
+                            .item(item("Command library…".into(), Self::open_commands))
+                            .item(item("History…".into(), Self::open_history))
                     })
             })
     }
@@ -1489,7 +1608,58 @@ impl QueryTab {
         v_flex().size_full().child(header).child(div().flex_1().min_h_0().child(body)).into_any_element()
     }
 
-    fn render_data(&self, rs: Option<&ResultSet>, cx: &mut Context<Self>) -> AnyElement {
+    /// The flattened rows of the documents at `rows` (the grid's current
+    /// page, filtered and sorted), rebuilt when the documents, the rows or
+    /// the open nodes change.
+    fn doc_lines(&mut self, docs: &Arc<Vec<omni_core::DocValue>>, rows: Vec<usize>) -> Rc<Vec<crate::documents::Line>> {
+        let key = Arc::as_ptr(docs) as usize;
+        match &self.doc_lines {
+            Some((k, r, lines)) if *k == key && *r == rows => lines.clone(),
+            _ => {
+                let lines = Rc::new(crate::documents::flatten(docs, &rows, &self.doc_toggled));
+                self.doc_lines = Some((key, rows, lines.clone()));
+                lines
+            }
+        }
+    }
+
+    fn toggle_doc(&mut self, path: String, cx: &mut Context<Self>) {
+        if !self.doc_toggled.remove(&path) {
+            self.doc_toggled.insert(path);
+        }
+        self.doc_lines = None;
+        cx.notify();
+    }
+
+    /// Table / Documents, for results that carry MongoDB documents.
+    fn render_view_switch(&self, cx: &mut Context<Self>) -> AnyElement {
+        let item = |id: &'static str, label: &'static str, icon: Lucide, documents: bool, cx: &mut Context<Self>| {
+            Button::new(id)
+                .xsmall()
+                .ghost()
+                .icon(Icon::new(icon))
+                .label(label)
+                .selected(self.doc_view == documents)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.doc_view = documents;
+                    cx.notify();
+                }))
+        };
+        h_flex()
+            .gap_0p5()
+            .flex_shrink_0()
+            .child(item("view-table", "Table", Lucide::Table, false, cx))
+            .child(item("view-documents", "Documents", Lucide::FileText, true, cx))
+            .into_any_element()
+    }
+
+    fn render_data(&mut self, rs: Option<&ResultSet>, cx: &mut Context<Self>) -> AnyElement {
+        let documents = rs.and_then(|r| r.documents()).filter(|_| self.doc_view);
+        // The documents follow the grid's filter, sort and page.
+        let doc_rows = self.table.as_ref().map(|(_, t)| t.read(cx).delegate().page_rows());
+        let doc_lines = documents.as_ref().zip(doc_rows).map(|(d, rows)| self.doc_lines(d, rows));
+        let has_documents = rs.is_some_and(|r| r.documents().is_some());
+        let switch = has_documents.then(|| self.render_view_switch(cx));
         let theme = cx.theme();
         let Some(rs) = rs else {
             return div()
@@ -1509,6 +1679,7 @@ impl QueryTab {
                 let columns_list = self.render_columns_list(cx);
                 let grid = table.read(cx).delegate();
                 let pending = grid.pending().len();
+                let sort_label = grid.sort_label();
                 let (page, pages, shown, total) = (grid.page(), grid.page_count(), grid.shown_rows(), rs.row_count());
                 let hidden = (0..grid.columns().len()).filter(|&i| grid.is_hidden(i)).count();
                 let columns = gpui_kit::component::popover::Popover::new("columns-popover")
@@ -1565,7 +1736,7 @@ impl QueryTab {
                     .text_color(theme.muted_foreground)
                     .border_t_1()
                     .border_color(theme.border)
-                    .child(div().flex_1().child(format!("{shown} of {total} rows")))
+                    .child(div().flex_1().child(format!("{shown} of {total} {}", if doc_lines.is_some() { "documents" } else { "rows" })))
                     .child(
                         Button::new("page-prev")
                             .ghost()
@@ -1613,33 +1784,61 @@ impl QueryTab {
                             .text_color(theme.muted_foreground)
                             .border_b_1()
                             .border_color(theme.border)
+                            .children(switch)
+                            .when_some(self.cte_preview.clone(), |el, name| {
+                                el.child(div().flex_shrink_0().text_color(theme.foreground).child(format!("Preview of CTE {name}")))
+                            })
                             .child(div().flex_1().min_w_0().children(editable))
                             .children(pending_bar)
+                            // The documents use the grid's sort, set from its headers.
+                            .when_some(sort_label.filter(|_| doc_lines.is_some()), |el, label| {
+                                el.child(div().flex_shrink_0().child(format!("Sorted by {label}")))
+                            })
                             .child(
                                 div().w(px(200.)).child(
                                     Input::new(&self.filter).xsmall().prefix(Icon::new(Lucide::Funnel).xsmall().text_color(theme.muted_foreground)).cleanable(true),
                                 ),
                             )
-                            .child(columns)
-                            .children(quick_edit)
+                            .when(doc_lines.is_none(), |el| {
+                                el.child(columns)
+                                .children(quick_edit)
+                                .child(
+                                    h_flex()
+                                        .id("shortcuts")
+                                        .gap_1()
+                                        .cursor_default()
+                                        .child(Icon::new(Lucide::Info).xsmall())
+                                        .child("Shortcuts")
+                                        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(shortcuts).build(window, cx)),
+                                )
+                            }),
+                    )
+                    .child(match doc_lines {
+                        Some(lines) => {
+                            let view = cx.entity().downgrade();
+                            let on_toggle: crate::documents::OnToggle = Rc::new(move |path, cx| {
+                                view.update(cx, |this, cx| this.toggle_doc(path, cx)).ok();
+                            });
+                            v_flex()
+                                .flex_1()
+                                .min_h_0()
+                                .child(div().flex_1().min_h_0().child(crate::documents::view(lines, on_toggle, cx)))
+                                .child(footer)
+                                .into_any_element()
+                        }
+                        None => v_flex()
+                            .flex_1()
+                            .min_h_0()
                             .child(
-                                h_flex()
-                                    .id("shortcuts")
-                                    .gap_1()
-                                    .cursor_default()
-                                    .child(Icon::new(Lucide::Info).xsmall())
-                                    .child("Shortcuts")
-                                    .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(shortcuts).build(window, cx)),
-                            ),
-                    )
-                    .child(
-                        div().flex_1().min_h_0().child(
-                            DataTable::new(table)
-                                .stripe(true)
-                                .with_size(if crate::settings::Settings::get(cx).compact { gpui_kit::component::Size::XSmall } else { gpui_kit::component::Size::Small }),
-                        ),
-                    )
-                    .child(footer)
+                                div().flex_1().min_h_0().child(
+                                    DataTable::new(table)
+                                        .stripe(true)
+                                        .with_size(if crate::settings::Settings::get(cx).compact { gpui_kit::component::Size::XSmall } else { gpui_kit::component::Size::Small }),
+                                ),
+                            )
+                            .child(footer)
+                            .into_any_element(),
+                    })
                     .into_any_element()
             }
             _ => div().p_3().text_color(theme.muted_foreground).child(rs.messages().join("\n")).into_any_element(),
@@ -1725,7 +1924,66 @@ impl QueryTab {
             .on_action(cx.listener(Self::cancel))
             .on_action(cx.listener(Self::format))
             .on_action(cx.listener(Self::explain))
+            .on_action(cx.listener(Self::preview_cte))
             .on_action(cx.listener(Self::save_file))
+    }
+
+    /// "▶ Preview name" on the blank row above each CTE, as the old app's
+    /// CodeLens. Placed from the editor's last layout; rows out of view get none.
+    fn render_cte_lenses(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let editor = self.editor.read(cx);
+        let origin = editor.input_bounds().origin;
+        let Some(line_height) = editor.line_height() else { return vec![] };
+        let text = editor.text().clone();
+        let value = editor.value().to_string();
+        self.cte_names
+            .iter()
+            .filter_map(|range| {
+                let row = text.offset_to_position(range.start.min(text.len())).line as usize;
+                let row_top = editor.row_bounds(row)?.origin.y;
+                let left = editor.range_to_bounds(&(range.start..range.start))?.origin.x;
+                // Window coordinates, as the editor reports them.
+                let top = row_top - line_height;
+                if top < origin.y {
+                    return None;
+                }
+                let name = value.get(range.clone())?.to_string();
+                let at = range.start;
+                let lens = div()
+                        .id(SharedString::from(format!("cte-lens-{at}")))
+                        .h(line_height)
+                        .flex()
+                        .items_center()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .cursor_pointer()
+                        .hover(|s| s.text_color(cx.theme().link).underline())
+                        .child(format!("▶ Preview {name}"))
+                        .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.preview_cte_at(at, window, cx);
+                        }));
+                Some(anchored().position(point(left, top)).child(lens).into_any_element())
+            })
+            .collect()
+    }
+
+    /// Finds the CTEs of the text and asks the editor for a blank row above each.
+    fn update_cte_lenses(&mut self, cx: &mut Context<Self>) {
+        let names = match self.connection() {
+            Some(_) if self.dialect() != Dialect::MongoDb => omni_sql::cte_names(&self.editor.read(cx).value(), self.dialect()),
+            _ => vec![],
+        };
+        let text = self.editor.read(cx).text().clone();
+        let mut lines: Vec<usize> = names.iter().map(|r| text.offset_to_position(r.start.min(text.len())).line as usize).collect();
+        lines.dedup();
+        // Two CTEs on one line share one lens row: keep the first.
+        let mut seen = std::collections::HashSet::new();
+        self.cte_names = names.into_iter().filter(|r| seen.insert(text.offset_to_position(r.start.min(text.len())).line)).collect();
+        if *self.cte_lines.borrow() != lines {
+            *self.cte_lines.borrow_mut() = lines;
+            self.editor.update(cx, |e, cx| e.refresh_spacers(cx));
+        }
     }
 
     pub fn render_editor_pane(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -1739,7 +1997,15 @@ impl QueryTab {
                 h_flex()
                     .flex_1()
                     .min_h_0()
-                    .child(div().flex_1().min_w_0().h_full().child(Editor::new(&self.editor).bordered(false).h_full()))
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .child(Editor::new(&self.editor).bordered(false).h_full())
+                            .children(self.render_cte_lenses(cx)),
+                    )
                     .child(minimap),
             )
             .into_any_element()
@@ -1748,5 +2014,37 @@ impl QueryTab {
     pub fn render_results_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let results = self.render_results(window, cx);
         self.with_actions(div(), cx).size_full().child(results).into_any_element()
+    }
+}
+
+/// The number of statements in `text` when the cursor is on none of them
+/// (on a line of its own between two), else 0: Run then asks which to run.
+/// The rest of a statement's first or last line counts as on it.
+fn statements_around(text: &str, cursor: usize, dialect: Dialect) -> usize {
+    let all = omni_sql::split(text, omni_sql::SqlDialect::get(dialect));
+    let on_one = all.iter().any(|s| {
+        (s.range.start <= cursor && cursor <= s.range.end)
+            || (cursor > s.range.end && !text[s.range.end..cursor].contains('\n'))
+            || (cursor < s.range.start && !text[cursor..s.range.start].contains('\n'))
+    });
+    if on_one { 0 } else { all.len() }
+}
+
+#[cfg(test)]
+mod tests {
+    use omni_core::Dialect;
+
+    use super::statements_around;
+
+    #[test]
+    fn asks_only_when_the_cursor_is_between_statements() {
+        let text = "select 1;\n\nselect 2;";
+        assert_eq!(statements_around(text, text.find("\n\n").unwrap() + 1, Dialect::Postgres), 2);
+        assert_eq!(statements_around(text, 3, Dialect::Postgres), 0);
+        assert_eq!(statements_around(text, text.len() - 2, Dialect::Postgres), 0);
+        // Right after the last `;`.
+        assert_eq!(statements_around(text, text.len(), Dialect::Postgres), 0);
+        // One statement runs as it is, wherever the cursor is.
+        assert_eq!(statements_around("select 1;\n\n", 11, Dialect::Postgres), 1);
     }
 }

@@ -160,9 +160,9 @@ impl ConnectionImport {
     }
 }
 
-/// Writes every exportable connection (without passwords) to a file the user picks.
-pub fn export(engine: &Engine, window: &mut Window, cx: &mut App) {
-    let connections = engine.connections();
+/// Writes every exportable connection (without passwords) to a file the user picks. Only `only`, when given.
+pub fn export(engine: &Engine, only: Option<Vec<String>>, window: &mut Window, cx: &mut App) {
+    let connections: Vec<_> = engine.connections().into_iter().filter(|c| only.as_ref().is_none_or(|ids| ids.contains(&c.id))).collect();
     let groups = engine.store().groups().unwrap_or_default();
     let stamp = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     let text = transfer::export(&connections, &groups, &stamp);
