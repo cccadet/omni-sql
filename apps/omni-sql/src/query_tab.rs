@@ -19,7 +19,7 @@ use gpui_kit::component::Disableable as _;
 use gpui_kit::component::Selectable as _;
 use omni_core::{Dialect, ResultSet, ResultState};
 use omni_engine::{EditableResult, Engine, Run};
-use omni_sql::{RiskKind, RiskLevel, RowEdit};
+use omni_sql::RowEdit;
 use parking_lot::Mutex;
 
 use crate::completion::{ConnSlot, SqlCompletion};
@@ -500,9 +500,51 @@ impl QueryTab {
         if self.dialect() == Dialect::MongoDb && !self.mongo_sql && self.convert_mongo_sql(window, cx) {
             return;
         }
-        let sql = self.current_sql(cx);
         self.cte_preview = None;
+        // The cursor between statements of a script: ask which to run.
+        let editor = self.editor.read(cx);
+        if editor.selected_text().to_string().trim().is_empty() && (self.dialect() != Dialect::MongoDb || self.mongo_sql) {
+            let text = editor.value().to_string();
+            let count = statements_around(&text, editor.cursor().min(text.len()), self.dialect());
+            if count > 1 {
+                self.ask_run_choice(count, window, cx);
+                return;
+            }
+        }
+        let sql = self.current_sql(cx);
         self.confirm_and_run(sql, window, cx);
+    }
+
+    fn ask_run_choice(&mut self, count: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        let this = cx.entity().downgrade();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let (current, all) = (this.clone(), this.clone());
+            dialog.title("This tab contains multiple SQL statements").w(px(460.)).footer(
+                h_flex()
+                    .gap_2()
+                    .justify_end()
+                    .child(Button::new("choice-cancel").outline().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
+                    .child(Button::new("choice-all").outline().label(format!("Run all ({count})")).on_click(move |_, window, cx| {
+                        window.close_dialog(cx);
+                        all.update(cx, |tab, cx| {
+                            let sql = tab.editor.read(cx).value().to_string();
+                            tab.confirm_and_run(sql, window, cx);
+                        })
+                        .ok();
+                    }))
+                    .child(Button::new("choice-current").primary().label("Run current SQL statement").on_click(move |_, window, cx| {
+                        window.close_dialog(cx);
+                        current.update(cx, |tab, cx| {
+                            let sql = tab.current_sql(cx);
+                            tab.confirm_and_run(sql, window, cx);
+                        })
+                        .ok();
+                    })),
+            )
+        });
     }
 
     /// Runs `WITH <CTEs up to the one under the cursor> SELECT * FROM it`.
@@ -673,48 +715,16 @@ impl QueryTab {
     fn confirm_risk(&mut self, sql: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(conn) = self.connection() else { return };
         let risk = omni_sql::analyze_risk(&sql, self.dialect());
-        if risk.level() == RiskLevel::None {
+        if !crate::risk_dialog::needs_confirmation(&self.engine, &conn, &risk) {
             self.start(conn, sql, window, cx);
             return;
         }
-        let env = self.engine.connection(&conn).and_then(|c| c.environment().map(str::to_string));
-        let lines: Vec<String> = risk
-            .findings
-            .iter()
-            .map(|f| {
-                let what = match f.kind {
-                    RiskKind::Truncate => "TRUNCATE removes every row",
-                    RiskKind::Drop => "DROP removes the object",
-                    RiskKind::DeleteWithoutWhere => "DELETE without WHERE removes every row",
-                    RiskKind::UpdateWithoutWhere => "UPDATE without WHERE changes every row",
-                    RiskKind::AlterDrop => "ALTER … DROP removes part of the object",
-                    RiskKind::MongoUpdate => "update without a filter changes every document",
-                    RiskKind::MongoDelete => "delete without a filter removes every document",
-                };
-                format!("• {what}{}", f.object.as_ref().map(|o| format!(": {o}")).unwrap_or_default())
-            })
-            .collect();
-        let description = format!(
-            "{}{}",
-            env.map(|e| format!("Connection environment: {e}\n")).unwrap_or_default(),
-            lines.join("\n")
-        );
         let this = cx.entity().downgrade();
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            let (this, conn, sql) = (this.clone(), conn.clone(), sql.clone());
-            // Own buttons: the default ones dispatch through an anchor that
-            // misses the first click.
-            alert.title("Run a destructive statement?").description(description.clone()).footer(
-                h_flex()
-                    .gap_2()
-                    .justify_end()
-                    .child(Button::new("risk-cancel").outline().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
-                    .child(Button::new("risk-run").danger().label("Run").on_click(move |_, window, cx| {
-                        window.close_dialog(cx);
-                        this.update(cx, |tab, cx| tab.start(conn.clone(), sql.clone(), window, cx)).ok();
-                    })),
-            )
+        let run = conn.clone();
+        let on_confirm: crate::risk_dialog::OnConfirm = Rc::new(move |window, cx| {
+            this.update(cx, |tab, cx| tab.start(run.clone(), sql.clone(), window, cx)).ok();
         });
+        crate::risk_dialog::RiskDialog::open(self.engine.clone(), conn, risk, on_confirm, window, cx);
     }
 
     fn start(&mut self, conn: String, sql: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -1337,21 +1347,22 @@ impl QueryTab {
                     .small()
                     .icon(Icon::new(Lucide::EllipsisVertical))
                     .tooltip("More actions")
-                    .dropdown_menu(move |menu, _, _| {
-                        let item = |label: &'static str, f: fn(&mut QueryTab, &mut Window, &mut Context<QueryTab>)| {
+                    .dropdown_menu(move |menu, _, cx| {
+                        let format_label = format!("Format SQL ({})", crate::settings::Settings::get(cx).format_shortcut);
+                        let item = |label: SharedString, f: fn(&mut QueryTab, &mut Window, &mut Context<QueryTab>)| {
                             let view = view.clone();
                             PopupMenuItem::new(label).on_click(move |_, window, cx| {
                                 view.update(cx, |this, cx| f(this, window, cx)).ok();
                             })
                         };
-                        menu.item(item("New SQL tab (Ctrl+T)", Self::new_tab_menu))
-                            .item(item("Open saved tab…", Self::open_file))
+                        menu.item(item("New SQL tab (Ctrl+T)".into(), Self::new_tab_menu))
+                            .item(item("Open saved tab…".into(), Self::open_file))
                             .separator()
-                            .item(item("Run script (F5)", Self::run_script))
-                            .item(item("Format SQL (Ctrl+Alt+L)", Self::format_menu))
+                            .item(item("Run script (F5)".into(), Self::run_script))
+                            .item(item(format_label.into(), Self::format_menu))
                             .separator()
-                            .item(item("Command library…", Self::open_commands))
-                            .item(item("History…", Self::open_history))
+                            .item(item("Command library…".into(), Self::open_commands))
+                            .item(item("History…".into(), Self::open_history))
                     })
             })
     }
@@ -1953,5 +1964,37 @@ impl QueryTab {
     pub fn render_results_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let results = self.render_results(window, cx);
         self.with_actions(div(), cx).size_full().child(results).into_any_element()
+    }
+}
+
+/// The number of statements in `text` when the cursor is on none of them
+/// (on a line of its own between two), else 0: Run then asks which to run.
+/// The rest of a statement's first or last line counts as on it.
+fn statements_around(text: &str, cursor: usize, dialect: Dialect) -> usize {
+    let all = omni_sql::split(text, omni_sql::SqlDialect::get(dialect));
+    let on_one = all.iter().any(|s| {
+        (s.range.start <= cursor && cursor <= s.range.end)
+            || (cursor > s.range.end && !text[s.range.end..cursor].contains('\n'))
+            || (cursor < s.range.start && !text[cursor..s.range.start].contains('\n'))
+    });
+    if on_one { 0 } else { all.len() }
+}
+
+#[cfg(test)]
+mod tests {
+    use omni_core::Dialect;
+
+    use super::statements_around;
+
+    #[test]
+    fn asks_only_when_the_cursor_is_between_statements() {
+        let text = "select 1;\n\nselect 2;";
+        assert_eq!(statements_around(text, text.find("\n\n").unwrap() + 1, Dialect::Postgres), 2);
+        assert_eq!(statements_around(text, 3, Dialect::Postgres), 0);
+        assert_eq!(statements_around(text, text.len() - 2, Dialect::Postgres), 0);
+        // Right after the last `;`.
+        assert_eq!(statements_around(text, text.len(), Dialect::Postgres), 0);
+        // One statement runs as it is, wherever the cursor is.
+        assert_eq!(statements_around("select 1;\n\n", 11, Dialect::Postgres), 1);
     }
 }

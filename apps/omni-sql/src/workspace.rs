@@ -29,7 +29,6 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-shift-c", Cancel, Some("QueryTab")),
         KeyBinding::new("ctrl-e", Explain, Some("QueryTab")),
         KeyBinding::new("ctrl-alt-enter", PreviewCte, Some("QueryTab")),
-        KeyBinding::new("ctrl-alt-l", FormatSql, Some("QueryTab")),
         KeyBinding::new("ctrl-s", SaveTab, Some("QueryTab")),
         KeyBinding::new("ctrl-space", gpui_kit::component::input::ShowCompletions, Some("Input && mode == editor")),
         KeyBinding::new("ctrl-t", NewTab, Some("Workspace")),

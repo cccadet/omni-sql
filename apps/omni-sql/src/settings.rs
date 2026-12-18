@@ -7,8 +7,10 @@ use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Selectable as _, Sizable as _, WindowExt as _};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use omni_core::Dialect;
 use omni_engine::Engine;
@@ -23,6 +25,10 @@ const DENSITY: &str = "density";
 const COLUMN_COMMENTS: &str = "columnComments";
 const LINKED_TABLES: &str = "linkedTables";
 const DESKTOP_NOTIFICATIONS: &str = "desktopNotifications";
+const WORD_SUGGESTIONS: &str = "wordSuggestions";
+const FORMAT_SHORTCUT: &str = "formatShortcut";
+/// The format shortcut when none was chosen (the old app's default).
+pub const DEFAULT_FORMAT_SHORTCUT: &str = "Ctrl+Alt+L";
 
 #[derive(Clone, PartialEq)]
 pub struct Settings {
@@ -31,12 +37,16 @@ pub struct Settings {
     pub column_comments: bool,
     pub linked_tables: bool,
     pub desktop_notifications: bool,
+    /// Words of the editor's own text join the database suggestions.
+    pub word_suggestions: bool,
+    /// Shortcut of Format SQL as shown, e.g. `Ctrl+Alt+L`.
+    pub format_shortcut: String,
 }
 
 impl Global for Settings {}
 
 /// A value the previous app saved, as imported from its localStorage.
-fn legacy<T: DeserializeOwned>(engine: &Engine, key: &str) -> Option<T> {
+pub(crate) fn legacy<T: DeserializeOwned>(engine: &Engine, key: &str) -> Option<T> {
     let raw = engine.store().setting::<String>(&format!("legacy:omni-sql:{key}"))?;
     serde_json::from_str(&raw).ok().or_else(|| serde_json::from_value(serde_json::Value::String(raw)).ok())
 }
@@ -50,6 +60,16 @@ impl Settings {
             column_comments: s.setting(COLUMN_COMMENTS).or_else(|| legacy::<bool>(engine, "statusBar:columnComments")).unwrap_or(true),
             linked_tables: s.setting(LINKED_TABLES).or_else(|| legacy::<bool>(engine, "linkedTables")).unwrap_or(false),
             desktop_notifications: s.setting(DESKTOP_NOTIFICATIONS).or_else(|| legacy::<bool>(engine, "desktopNotifications")).unwrap_or(true),
+            // The old app kept both inside its formatter settings.
+            word_suggestions: s
+                .setting(WORD_SUGGESTIONS)
+                .or_else(|| legacy::<serde_json::Value>(engine, "formatterSettings")?.get("wordBasedSuggestions")?.as_bool())
+                .unwrap_or(true),
+            format_shortcut: s
+                .setting(FORMAT_SHORTCUT)
+                .or_else(|| Some(legacy::<serde_json::Value>(engine, "formatterSettings")?.get("keybinding")?.as_str()?.to_string()))
+                .filter(|k| shortcut_keystrokes(k).is_some())
+                .unwrap_or_else(|| DEFAULT_FORMAT_SHORTCUT.to_string()),
         }
     }
 
@@ -60,6 +80,8 @@ impl Settings {
         s.set_setting(COLUMN_COMMENTS, &self.column_comments)?;
         s.set_setting(LINKED_TABLES, &self.linked_tables)?;
         s.set_setting(DESKTOP_NOTIFICATIONS, &self.desktop_notifications)?;
+        s.set_setting(WORD_SUGGESTIONS, &self.word_suggestions)?;
+        s.set_setting(FORMAT_SHORTCUT, &self.format_shortcut)?;
         Ok(())
     }
 
@@ -68,11 +90,54 @@ impl Settings {
     }
 }
 
+/// `Ctrl+Alt+L` as GPUI keystrokes (`ctrl-alt-l`); None without a key or
+/// without a modifier (a bare key would steal typing).
+pub fn shortcut_keystrokes(shortcut: &str) -> Option<String> {
+    let mut parts: Vec<String> = shortcut.split('+').map(|p| p.trim().to_lowercase()).collect();
+    let key = parts.pop().filter(|k| !k.is_empty())?;
+    if key.chars().count() == 1 && !key.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return None;
+    }
+    let mut modifiers = Vec::new();
+    for p in &parts {
+        let m = match p.as_str() {
+            "ctrl" | "control" => "ctrl",
+            "alt" | "option" => "alt",
+            "shift" => "shift",
+            "cmd" | "command" | "meta" | "win" | "super" => "cmd",
+            _ => return None,
+        };
+        if !modifiers.contains(&m) {
+            modifiers.push(m);
+        }
+    }
+    if modifiers.is_empty() {
+        return None;
+    }
+    modifiers.push(&key);
+    Some(modifiers.join("-"))
+}
+
+/// Binds Format SQL to `shortcut` in the query tabs, disabling `previous`.
+/// Returns false when GPUI does not accept the keys.
+pub fn bind_format_shortcut(previous: Option<&str>, shortcut: &str, cx: &mut App) -> bool {
+    let Some(keys) = shortcut_keystrokes(shortcut) else { return false };
+    let context = || KeyBindingContextPredicate::parse("QueryTab").ok().map(Rc::new);
+    let Ok(binding) = KeyBinding::load(&keys, Box::new(crate::workspace::FormatSql), context(), false, None, cx) else { return false };
+    let old = previous
+        .and_then(shortcut_keystrokes)
+        .filter(|k| *k != keys)
+        .and_then(|k| KeyBinding::load(&k, Box::new(NoAction), context(), false, None, cx).ok());
+    cx.bind_keys(old.into_iter().chain([binding]));
+    true
+}
+
 const PREVIEW: &str = "select o.id, count(*) as total, cast(o.amount as decimal(10,2)) from orders o join users u on u.id = o.user_id where o.status in ('paid', 'sent') group by o.id";
 
 #[derive(Clone, Copy, PartialEq)]
 enum Section {
     General,
+    Editor,
     Formatting,
 }
 
@@ -82,12 +147,18 @@ pub struct SettingsDialog {
     section: Section,
     dialect: Dialect,
     on_saved: OnSaved,
+    shortcut: Entity<InputState>,
+    _sub: Subscription,
 }
 
 impl SettingsDialog {
     pub fn open(engine: Engine, dialect: Dialect, on_saved: OnSaved, window: &mut Window, cx: &mut App) {
         let draft = Settings::get(cx).clone();
-        let view = cx.new(|_| Self { engine, draft, section: Section::General, dialect, on_saved });
+        let view = cx.new(|cx| {
+            let shortcut = cx.new(|cx| InputState::new(window, cx).placeholder(DEFAULT_FORMAT_SHORTCUT).default_value(draft.format_shortcut.clone()));
+            let _sub = cx.observe(&shortcut, |_, _, cx| cx.notify());
+            Self { engine, draft, section: Section::General, dialect, on_saved, shortcut, _sub }
+        });
         window.open_dialog(cx, move |dialog, _, _| dialog.title("Settings").w(px(760.)).child(view.clone()));
     }
 
@@ -160,13 +231,37 @@ impl SettingsDialog {
             )
     }
 
+    fn render_editor(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let hint = |s: &'static str| div().pl_6().text_xs().text_color(cx.theme().muted_foreground).child(s);
+        v_flex().gap_3().child(
+            v_flex()
+                .gap_1()
+                .child(Checkbox::new("word-suggestions").label("Suggest words from the current SQL document").checked(self.draft.word_suggestions).on_click(cx.listener(
+                    |this, v: &bool, _, cx| {
+                        this.draft.word_suggestions = *v;
+                        cx.notify();
+                    },
+                )))
+                .child(hint("Words already typed in the editor are listed after the database suggestions.")),
+        )
+    }
+
     fn render_formatting(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let f = self.draft.format.clone();
+        let typed = self.shortcut.read(cx).value().to_string();
+        let invalid = shortcut_keystrokes(&typed).is_none();
         let preview = omni_sql::format_sql_with(PREVIEW, self.dialect, &f);
         let indent_label = if f.use_tabs { "Tab".to_string() } else { format!("{} spaces", f.tab_width) };
         let view = cx.entity().downgrade();
         v_flex()
             .gap_2()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(div().w(px(150.)).text_sm().child("Shortcut"))
+                    .child(div().w(px(200.)).child(Input::new(&self.shortcut).small()))
+                    .when(invalid, |row| row.child(div().text_xs().text_color(cx.theme().danger).child("Invalid shortcut. Use at least one modifier."))),
+            )
             .child(Self::case_picker("kw-case", "Keywords", f.keyword_case, "As formatted (UPPER)", |o, c| o.keyword_case = c, cx))
             .child(Self::case_picker("fn-case", "Functions", f.function_case, "As formatted (UPPER)", |o, c| o.function_case = c, cx))
             .child(Self::case_picker("type-case", "Data types", f.data_type_case, "As formatted", |o, c| o.data_type_case = c, cx))
@@ -206,6 +301,7 @@ impl Render for SettingsDialog {
         };
         let body = match section {
             Section::General => self.render_general(cx).into_any_element(),
+            Section::Editor => self.render_editor(cx).into_any_element(),
             Section::Formatting => self.render_formatting(cx).into_any_element(),
         };
         v_flex()
@@ -214,7 +310,15 @@ impl Render for SettingsDialog {
                 h_flex()
                     .gap_4()
                     .items_start()
-                    .child(v_flex().w(px(140.)).flex_shrink_0().gap_1().child(tab("sec-general", "General", Section::General, cx)).child(tab("sec-format", "Formatting", Section::Formatting, cx)))
+                    .child(
+                        v_flex()
+                            .w(px(140.))
+                            .flex_shrink_0()
+                            .gap_1()
+                            .child(tab("sec-general", "General", Section::General, cx))
+                            .child(tab("sec-editor", "Editor", Section::Editor, cx))
+                            .child(tab("sec-format", "Formatting", Section::Formatting, cx)),
+                    )
                     .child(div().flex_1().min_w_0().min_h(px(320.)).child(body)),
             )
             .child(
@@ -223,6 +327,15 @@ impl Render for SettingsDialog {
                     .justify_end()
                     .child(Button::new("set-cancel").outline().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
                     .child(Button::new("set-save").primary().label("Save").on_click(cx.listener(|this, _, window, cx| {
+                        let shortcut = this.shortcut.read(cx).value().trim().to_string();
+                        let previous = Settings::get(cx).format_shortcut.clone();
+                        if shortcut != previous && !bind_format_shortcut(Some(&previous), &shortcut, cx) {
+                            this.section = Section::Formatting;
+                            window.push_notification("Invalid shortcut. Use at least one modifier.", cx);
+                            cx.notify();
+                            return;
+                        }
+                        this.draft.format_shortcut = shortcut;
                         if let Err(e) = this.draft.save(&this.engine) {
                             window.push_notification(format!("Could not save the settings: {e:#}"), cx);
                             return;
