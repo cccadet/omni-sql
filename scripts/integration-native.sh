@@ -35,6 +35,12 @@ done
 
 # ODBC needs a driver: on Linux the live test runs only when
 # OMNI_SQL_ODBC_CONNECTION is set, and says so when it is skipped.
-OMNI_SQL_LIVE=1 cargo test -p omni-drivers -p omni-engine -p omni-mcp --tests -- --nocapture 2>&1 \
+# On Windows, --workspace matches `cargo test --workspace` and reuses its build
+# cache; the GPUI app is not built on Linux, so CI there names the crates.
+case "${OSTYPE:-}" in
+  msys*|cygwin*|win32*) packages=(--workspace) ;;
+  *) packages=(-p omni-drivers -p omni-engine -p omni-mcp) ;;
+esac
+OMNI_SQL_LIVE=1 cargo test "${packages[@]}" --tests -- --nocapture 2>&1 \
   | tee "$artifact_dir/cargo-test.log"
 grep -E "^test result|skipp" "$artifact_dir/cargo-test.log" > "$artifact_dir/summary.txt" || true

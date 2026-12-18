@@ -28,6 +28,10 @@ it the build links the prebuilt DuckDB like development builds do, and
 `duckdb.dll` (`libduckdb.so`, `libduckdb.dylib`) has to ship beside the
 executable.
 
+`.cargo/config.toml` has both as aliases: `cargo dist` (the line above) and
+`cargo dist-local` (prebuilt DuckDB). Always build releases through them: the
+same flags every time keep the release cache valid.
+
 The executable is `target/release/omni-sql` (`omni-sql.exe` on Windows). For
 JDBC, put `omni-sql-sidecar.jar` beside it (or set `OMNI_SQL_JDBC_JAR`); a JRE
 in `runtime/jre` beside it is used before any installed Java.

@@ -5,6 +5,13 @@
 # which compiles DuckDB into the executable.
 DUCKDB_DOWNLOAD_LIB = "1"
 
+# Release builds with fixed flags, so the release cache is reused between runs.
+# `cargo dist`: DuckDB compiled into omni-sql.exe (slow the first time).
+# `cargo dist-local`: prebuilt DuckDB; duckdb.dll must stay beside the exe.
+[alias]
+dist = "build --release -p omni-sql-app --features bundled-duckdb"
+dist-local = "build --release -p omni-sql-app"
+
 # LLVM's linker ships with the Rust toolchain and links much faster than link.exe.
 [target.x86_64-pc-windows-msvc]
 linker = "rust-lld.exe"
