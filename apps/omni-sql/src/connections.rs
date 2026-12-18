@@ -1,15 +1,15 @@
-//! Connections as the old app listed them: the title bar's switcher (recent
-//! ones first, folders that collapse and stay so, search by name, host,
-//! type, folder or environment, arrows and Enter) and Manage connections
-//! (folders, and moving or removing several connections at once).
+//! Connections as the old app listed them: the switcher's sections
+//! (recent ones first, folders that collapse and stay so, search by name,
+//! host, type, folder or environment) and Manage connections (folders, and
+//! moving or removing several connections at once).
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{Input, InputEvent, InputState, MoveDown, MoveUp};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -17,9 +17,9 @@ use omni_core::{ConnectionConfig, ConnectionGroup};
 use omni_engine::Engine;
 
 const LAST_USED: &str = "connectionLastUsed";
-const COLLAPSED: &str = "collapsedConnectionFolders";
+pub(crate) const COLLAPSED: &str = "collapsedConnectionFolders";
 /// The collapsed-state id of "No folder".
-const ROOT: &str = "__root__";
+pub(crate) const ROOT: &str = "__root__";
 
 /// When each connection was last switched to (ms since the epoch).
 pub type Usage = HashMap<String, i64>;
@@ -40,7 +40,7 @@ pub fn record_use(engine: &Engine, id: &str) {
     }
 }
 
-fn collapsed(engine: &Engine) -> HashSet<String> {
+pub(crate) fn collapsed(engine: &Engine) -> HashSet<String> {
     engine.store().setting(COLLAPSED).or_else(|| crate::settings::legacy(engine, COLLAPSED)).unwrap_or_default()
 }
 
@@ -73,17 +73,17 @@ fn matches(c: &ConnectionConfig, folder: Option<&str>, environment: Option<&str>
 }
 
 #[derive(Debug, Clone, PartialEq)]
-struct Section {
-    title: String,
+pub(crate) struct Section {
+    pub title: String,
     /// The id that collapses it (a folder id or [`ROOT`]); None for Recent.
-    folder: Option<String>,
-    collapsed: bool,
-    items: Vec<ConnectionConfig>,
+    pub folder: Option<String>,
+    pub collapsed: bool,
+    pub items: Vec<ConnectionConfig>,
 }
 
 /// Recent (without a search, when there are more connections than recent
 /// ones), each folder, then the connections in no folder.
-fn sections(
+pub(crate) fn sections(
     conns: &[ConnectionConfig],
     groups: &[ConnectionGroup],
     usage: &Usage,
@@ -122,10 +122,7 @@ fn sections(
 /// What the switcher and Manage connections ask the window to do.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ConnectionAction {
-    Select(String),
     Edit(String),
-    Duplicate(String),
-    Remove(String),
     New,
     Manage,
     Import,
@@ -136,233 +133,8 @@ pub enum ConnectionAction {
 
 pub type OnAction = Rc<dyn Fn(ConnectionAction, &mut Window, &mut App)>;
 
-fn environment_name(cx: &App) -> impl Fn(&ConnectionConfig) -> Option<String> + '_ {
+pub(crate) fn environment_name(cx: &App) -> impl Fn(&ConnectionConfig) -> Option<String> + '_ {
     move |c| crate::environments::Environments::of(cx, c).map(|e| e.name().to_string())
-}
-
-/// The row actions shared by the switcher and Manage connections.
-fn row_menu(id: String, groups: Vec<ConnectionGroup>, current: Option<String>, engine: Engine, on_action: OnAction) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
-    move |menu, _, _| {
-        let act = |a: ConnectionAction| {
-            let on_action = on_action.clone();
-            move |_: &ClickEvent, window: &mut Window, cx: &mut App| on_action(a.clone(), window, cx)
-        };
-        let mut menu = menu
-            .item(PopupMenuItem::new("Edit connection").on_click(act(ConnectionAction::Edit(id.clone()))))
-            .item(PopupMenuItem::new("Duplicate").on_click(act(ConnectionAction::Duplicate(id.clone()))))
-            .separator()
-            .label("Move to folder");
-        let targets = groups.iter().map(|g| (Some(g.id.clone()), g.name.clone())).chain([(None, "No folder".to_string())]);
-        for (target, name) in targets {
-            let (engine, on_action, id) = (engine.clone(), on_action.clone(), id.clone());
-            let here = target == current;
-            menu = menu.item(PopupMenuItem::new(name).checked(here).on_click(move |_, window, cx| {
-                if let Err(e) = engine.move_connection(&id, target.as_deref()) {
-                    window.push_notification(format!("{e:#}"), cx);
-                }
-                on_action(ConnectionAction::Changed, window, cx);
-            }));
-        }
-        menu.separator().item(PopupMenuItem::new("Remove…").danger().on_click(act(ConnectionAction::Remove(id.clone()))))
-    }
-}
-
-// ───────────────────────── switcher
-
-pub struct ConnectionSwitcher {
-    engine: Engine,
-    on_action: OnAction,
-    search: Entity<InputState>,
-    highlight: usize,
-    collapsed: HashSet<String>,
-    active: Option<String>,
-    _subs: Vec<Subscription>,
-}
-
-impl ConnectionSwitcher {
-    pub fn new(engine: Engine, on_action: OnAction, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search connections"));
-        let subs = vec![cx.subscribe_in(&search, window, |this: &mut Self, _, e: &InputEvent, window, cx| match e {
-            InputEvent::Change => {
-                this.highlight = 0;
-                cx.notify();
-            }
-            InputEvent::PressEnter { .. } => {
-                if let Some(id) = this.visible(cx).get(this.highlight).cloned() {
-                    (this.on_action)(ConnectionAction::Select(id), window, cx);
-                }
-            }
-            _ => {}
-        })];
-        let collapsed = collapsed(&engine);
-        Self { engine, on_action, search, highlight: 0, collapsed, active: None, _subs: subs }
-    }
-
-    /// Called as the panel opens: an empty search, the active connection
-    /// highlighted.
-    pub fn opened(&mut self, active: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        self.active = active;
-        self.search.update(cx, |s, cx| {
-            s.set_value("", window, cx);
-            s.focus(window, cx);
-        });
-        let visible = self.visible(cx);
-        self.highlight = self.active.as_ref().and_then(|a| visible.iter().position(|v| v == a)).unwrap_or(0);
-        cx.notify();
-    }
-
-    fn sections(&self, cx: &App) -> Vec<Section> {
-        let groups = self.engine.store().groups().unwrap_or_default();
-        let query = self.search.read(cx).value().to_string();
-        sections(&self.engine.connections(), &groups, &usage(&self.engine), &self.collapsed, &query, &environment_name(cx))
-    }
-
-    /// The ids the arrows walk through, in order.
-    fn visible(&self, cx: &App) -> Vec<String> {
-        self.sections(cx).into_iter().filter(|s| !s.collapsed).flat_map(|s| s.items.into_iter().map(|c| c.id)).collect()
-    }
-
-    fn toggle(&mut self, folder: String, cx: &mut Context<Self>) {
-        if !self.collapsed.remove(&folder) {
-            self.collapsed.insert(folder);
-        }
-        if let Err(e) = self.engine.store().set_setting(COLLAPSED, &self.collapsed) {
-            tracing::warn!("saving collapsed folders: {e:#}");
-        }
-        cx.notify();
-    }
-
-    fn step(&mut self, by: isize, cx: &mut Context<Self>) {
-        let n = self.visible(cx).len();
-        if n > 0 {
-            self.highlight = (self.highlight as isize + by).rem_euclid(n as isize) as usize;
-            cx.notify();
-        }
-    }
-}
-
-impl Render for ConnectionSwitcher {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        let amber = crate::chrome::amber();
-        let all = self.engine.connections();
-        let groups = self.engine.store().groups().unwrap_or_default();
-        let sections = self.sections(cx);
-        let usage = usage(&self.engine);
-        let now = now_ms();
-        let highlighted = self.visible(cx).get(self.highlight).cloned();
-        let act = |a: ConnectionAction, on_action: &OnAction| {
-            let on_action = on_action.clone();
-            move |_: &ClickEvent, window: &mut Window, cx: &mut App| on_action(a.clone(), window, cx)
-        };
-        let mut list = v_flex().gap_1();
-        for (si, s) in sections.iter().enumerate() {
-            let count = s.items.len();
-            let header = h_flex()
-                .id(("sw-section", si))
-                .gap_1()
-                .px_1()
-                .pt_1()
-                .text_xs()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.muted_foreground)
-                .when_some(s.folder.clone(), |el, folder| {
-                    el.cursor_pointer()
-                        .child(Icon::new(if s.collapsed { IconName::ChevronRight } else { IconName::ChevronDown }).xsmall())
-                        .on_click(cx.listener(move |this, _, _, cx| this.toggle(folder.clone(), cx)))
-                })
-                .child(s.title.to_uppercase())
-                .child(format!("{count}"));
-            list = list.child(header);
-            if s.collapsed {
-                continue;
-            }
-            for (ci, c) in s.items.iter().enumerate() {
-                let active = self.active.as_deref() == Some(c.id.as_str());
-                let lit = highlighted.as_deref() == Some(c.id.as_str());
-                let env = crate::environments::Environments::of(cx, c).cloned();
-                let age = (s.folder.is_none()).then(|| format_age(usage.get(&c.id).copied(), now)).flatten();
-                let sub = format!("{}  ·  {}", c.dialect.label(), c.endpoint);
-                let menu = row_menu(c.id.clone(), groups.clone(), c.group_id.clone(), self.engine.clone(), self.on_action.clone());
-                list = list.child(
-                    h_flex()
-                        .gap_2()
-                        .px_2()
-                        .py_1()
-                        .rounded_md()
-                        .border_l_2()
-                        .border_color(if active { amber } else { transparent_black() })
-                        .when(lit, |el| el.bg(theme.list_active))
-                        .hover(|st| st.bg(theme.list_hover))
-                        .child(
-                            h_flex()
-                                .id(SharedString::from(format!("sw-{si}-{ci}")))
-                                .flex_1()
-                                .min_w_0()
-                                .gap_2()
-                                .cursor_pointer()
-                                .child(crate::chrome::dialect_icon(c.dialect))
-                                .child(
-                                    v_flex()
-                                        .min_w_0()
-                                        .child(div().text_sm().truncate().when(active, |el| el.font_weight(FontWeight::SEMIBOLD)).child(c.label.clone()))
-                                        .child(div().text_xs().truncate().text_color(theme.muted_foreground).child(sub)),
-                                )
-                                .on_click(act(ConnectionAction::Select(c.id.clone()), &self.on_action)),
-                        )
-                        .when_some(env, |el, e| el.child(crate::environments::badge(&e)))
-                        .when_some(age, |el, a| el.child(div().text_xs().text_color(theme.muted_foreground).child(a)))
-                        .child(
-                            Button::new(SharedString::from(format!("sw-act-{si}-{ci}")))
-                                .ghost()
-                                .xsmall()
-                                .icon(IconName::Ellipsis)
-                                .tooltip(format!("Actions for {}", c.label))
-                                .dropdown_menu(menu),
-                        ),
-                );
-            }
-        }
-        let query = self.search.read(cx).value().trim().to_string();
-        let body = if all.is_empty() {
-            v_flex()
-                .gap_2()
-                .p_3()
-                .items_center()
-                .child(div().text_sm().text_color(theme.muted_foreground).child("Connect a database to start exploring."))
-                .child(Button::new("sw-first").primary().small().label("New connection").on_click(act(ConnectionAction::New, &self.on_action)))
-                .into_any_element()
-        } else if !query.is_empty() && sections.iter().all(|s| s.items.is_empty()) {
-            div().p_3().text_sm().text_color(theme.muted_foreground).child("No connections match the search.").into_any_element()
-        } else {
-            div().id("sw-list").max_h(px(420.)).overflow_y_scroll().child(list).into_any_element()
-        };
-        v_flex()
-            .w(px(420.))
-            .gap_2()
-            .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
-                this.step(1, cx);
-                cx.stop_propagation();
-            }))
-            .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
-                this.step(-1, cx);
-                cx.stop_propagation();
-            }))
-            .child(Input::new(&self.search).small().prefix(Icon::new(IconName::Search).xsmall()))
-            .child(body)
-            .child(
-                h_flex()
-                    .gap_1()
-                    .pt_1()
-                    .border_t_1()
-                    .border_color(theme.border)
-                    .child(Button::new("sw-new").ghost().xsmall().icon(IconName::Plus).label("New connection").on_click(act(ConnectionAction::New, &self.on_action)))
-                    .child(Button::new("sw-manage").ghost().xsmall().label("Manage connections…").on_click(act(ConnectionAction::Manage, &self.on_action)))
-                    .child(div().flex_1())
-                    .child(Button::new("sw-import").ghost().xsmall().label("Import…").on_click(act(ConnectionAction::Import, &self.on_action)))
-                    .child(Button::new("sw-export").ghost().xsmall().label("Export…").on_click(act(ConnectionAction::Export(None), &self.on_action))),
-            )
-    }
 }
 
 // ───────────────────────── manage

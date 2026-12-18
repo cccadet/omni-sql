@@ -13,8 +13,16 @@ cargo run -p omni-sql-app -- mcp     # the MCP stdio bridge (needs the window ru
 
 Limit local builds to two jobs (`CARGO_BUILD_JOBS=2`, or
 `$env:CARGO_BUILD_JOBS='2'` in PowerShell) unless the machine has room for more.
-Use the same flags for every command (for example always `--workspace`): a
-different feature set rebuilds DuckDB, which takes several minutes.
+Use the same flags for every command (for example always `--workspace`) so
+builds are reused.
+
+Development builds do not compile DuckDB: `.cargo/config.toml` sets
+`DUCKDB_DOWNLOAD_LIB`, so the first build downloads the official prebuilt
+library of the pinned version into the target dir and copies `duckdb.dll`
+beside the debug and test binaries (`cargo run` and `cargo test` find it). To
+use a library you already have, set `DUCKDB_LIB_DIR`. The same file links with
+`rust-lld` on Windows, and `[profile.dev]` keeps only line tables for our
+crates and no debug info for dependencies.
 
 To try the app without touching your own data, point it at a temporary folder:
 

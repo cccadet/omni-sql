@@ -6,11 +6,18 @@ rust-version.workspace = true
 license.workspace = true
 description = "Local analysis for omni-sql: DuckDB datasets, files, S3, DuckLake and linked source tables"
 
+[features]
+# Compile DuckDB's C++ into the binary (release builds; several minutes).
+# Without it the build links the official prebuilt library that
+# DUCKDB_DOWNLOAD_LIB (.cargo/config.toml) downloads.
+bundled-duckdb = ["duckdb/bundled"]
+
 [dependencies]
-# Same DuckDB as the previous app, so its local.duckdb opens unchanged.
-duckdb = { version = "~1.10506.1", features = ["bundled", "appender-arrow"] }
+# DuckDB 2 (1.20001 = DuckDB 2.0.1). It opens the previous app's 1.x local.duckdb;
+# once written by 2.x, that file may no longer open in the previous app.
+duckdb = { version = "~1.20001.0", features = ["appender-arrow"] }
 arrow.workspace = true
-parquet = { version = "58", default-features = false, features = ["arrow", "snap"] }
+parquet = { version = "60", default-features = false, features = ["arrow", "snap"] }
 serde.workspace = true
 serde_json.workspace = true
 chrono.workspace = true

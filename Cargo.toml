@@ -26,14 +26,63 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"
 tokio-util = { version = "0.7", features = ["compat"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
-arrow = { version = "58", default-features = false, features = ["csv", "ipc", "json", "prettyprint"] }
+arrow = { version = "60", default-features = false, features = ["csv", "ipc", "json", "prettyprint"] }
 chrono = "0.4"
 uuid = { version = "1", features = ["v4"] }
 tracing = "0.1"
 parking_lot = "0.12"
 dirs = "6"
 
+# Dev builds: line tables only for our crates (backtraces keep file:line) and
+# no debug info for dependencies; smaller PDBs and faster links.
+[profile.dev]
+debug = "line-tables-only"
+
 [profile.dev.package."*"]
+opt-level = 1
+debug = false
+
+# Dependencies the window and editor run on every frame or keystroke stay at
+# opt-level 2; everything else at 1 to compile faster.
+[profile.dev.package.gpui]
+opt-level = 2
+[profile.dev.package.gpui-base]
+opt-level = 2
+[profile.dev.package.gpui-component]
+opt-level = 2
+[profile.dev.package.gpui-kit]
+opt-level = 2
+[profile.dev.package.gpui_platform_windows]
+opt-level = 2
+[profile.dev.package.gpui_renderer_d3d11]
+opt-level = 2
+[profile.dev.package.gpui_scheduler]
+opt-level = 2
+[profile.dev.package.gpui_sum_tree]
+opt-level = 2
+[profile.dev.package.taffy]
+opt-level = 2
+[profile.dev.package.tiny-skia]
+opt-level = 2
+[profile.dev.package.ropey]
+opt-level = 2
+[profile.dev.package.tree-sitter]
+opt-level = 2
+[profile.dev.package.tree-sitter-sequel]
+opt-level = 2
+[profile.dev.package.polyglot-sql]
+opt-level = 2
+[profile.dev.package.arrow-array]
+opt-level = 2
+[profile.dev.package.arrow-buffer]
+opt-level = 2
+[profile.dev.package.arrow-cast]
+opt-level = 2
+[profile.dev.package.arrow-data]
+opt-level = 2
+[profile.dev.package.arrow-select]
+opt-level = 2
+[profile.dev.package.arrow-ipc]
 opt-level = 2
 
 # oracledb with a break handle for cancel (vendor/oracledb/OMNI_PATCH.md).

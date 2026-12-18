@@ -8,7 +8,7 @@
 //! order and the visible columns); everything else in this module and
 //! outside it uses the result's own (*source*) indices.
 
-use std::cmp::Ordering;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
@@ -54,14 +54,8 @@ pub struct ResultTable {
     matches: Vec<usize>,
     /// Source rows already checked against `filter` (rows keep streaming in).
     scanned: usize,
-    /// Sorted column (source index) and whether descending.
-    sort: Option<(usize, bool)>,
-    /// The shown source rows in sorted order (only while `sort` is set).
-    order: Vec<usize>,
     /// Widths to reuse when the columns arrive with these names.
     saved_widths: Option<SavedWidths>,
-    /// The column found from the Columns list, highlighted for a moment.
-    focused: Option<usize>,
     page: usize,
     hidden: BTreeSet<usize>,
     /// Display column → source column.
@@ -69,6 +63,14 @@ pub struct ResultTable {
     /// Edited cells by (source row, source column), waiting for Apply.
     pending: BTreeMap<(usize, usize), PendingValue>,
     editing: Option<Editing>,
+    /// Sorted by (source column, ascending), as the old grid's header arrows.
+    sort: Option<(usize, bool)>,
+    /// Source rows in sorted order (after the filter), while `sort` is set.
+    order: Option<Vec<usize>>,
+    /// Column picked in the Columns list: highlighted for a moment.
+    focused: Option<usize>,
+    /// Per column, its catalog comment (header tooltip).
+    comments: Vec<Option<String>>,
 }
 
 /// Short type label of a header, as in the old grid: `123`, `abc`, …
@@ -101,15 +103,16 @@ impl ResultTable {
             filter: String::new(),
             matches: vec![],
             scanned: 0,
-            sort: None,
-            order: vec![],
             saved_widths: None,
-            focused: None,
             page: 0,
             hidden: BTreeSet::new(),
             visible: vec![],
             pending: BTreeMap::new(),
             editing: None,
+            sort: None,
+            order: None,
+            focused: None,
+            comments: vec![],
         };
         t.sync();
         t
@@ -151,6 +154,14 @@ impl ResultTable {
         let mut changed = false;
         if self.columns.is_empty() && self.rs.has_columns() {
             self.columns = self.rs.columns();
+            // Exact decimals (PostgreSQL numeric, MySQL decimal…) arrive as text
+            // to keep their precision; the grid still treats them as numbers.
+            for c in &mut self.columns {
+                let t = c.data_type.to_ascii_lowercase();
+                if !c.numeric && ["numeric", "decimal", "money", "number"].iter().any(|n| t.starts_with(n)) {
+                    c.numeric = true;
+                }
+            }
             let sample = self.rs.row_count().min(50);
             self.widths = (0..self.columns.len())
                 .map(|c| {
@@ -178,55 +189,52 @@ impl ResultTable {
             }
         }
         self.scanned = rows;
-        if grew && self.sort.is_some() {
+        if grew {
             self.resort();
         }
     }
 
-    /// Orders the shown rows by the sorted column: numbers as numbers, the
-    /// rest as text, NULLs last either way; equal values keep their order.
+    /// Orders the rows that pass the filter by the sorted column: numbers
+    /// as numbers, text without case, NULL last either way.
     fn resort(&mut self) {
-        let Some((col, desc)) = self.sort else {
-            self.order.clear();
+        let Some((col, ascending)) = self.sort else {
+            self.order = None;
             return;
         };
         let rows: Vec<usize> = if self.filter.is_empty() { (0..self.rs.row_count()).collect() } else { self.matches.clone() };
         let numeric = self.columns.get(col).is_some_and(|c| c.numeric);
-        let mut keyed: Vec<(usize, Option<String>, Option<f64>)> = rows
-            .into_iter()
-            .map(|r| {
-                let text = self.rs.cell_text(r, col);
-                let num = if numeric { text.as_deref().and_then(|t| t.trim().parse::<f64>().ok()) } else { None };
-                (r, text, num)
-            })
-            .collect();
-        keyed.sort_by(|a, b| {
-            let ord = match (&a.1, &b.1) {
-                (None, None) => return Ordering::Equal,
-                (None, Some(_)) => return Ordering::Greater,
-                (Some(_), None) => return Ordering::Less,
-                (Some(x), Some(y)) => match (a.2, b.2) {
-                    (Some(x), Some(y)) => x.total_cmp(&y),
-                    _ => x.cmp(y),
-                },
-            };
-            if desc { ord.reverse() } else { ord }
+        let mut keyed: Vec<(usize, Option<String>)> = rows.into_iter().map(|r| (r, self.value(r, col))).collect();
+        keyed.sort_by(|(_, x), (_, y)| match (x, y) {
+            (None, None) => std::cmp::Ordering::Equal,
+            (None, _) => std::cmp::Ordering::Greater,
+            (_, None) => std::cmp::Ordering::Less,
+            (Some(x), Some(y)) => {
+                let o = match (numeric, x.trim().parse::<f64>(), y.trim().parse::<f64>()) {
+                    (true, Ok(p), Ok(q)) => p.total_cmp(&q),
+                    _ => x.to_lowercase().cmp(&y.to_lowercase()),
+                };
+                if ascending { o } else { o.reverse() }
+            }
         });
-        self.order = keyed.into_iter().map(|k| k.0).collect();
+        self.order = Some(keyed.into_iter().map(|(r, _)| r).collect());
     }
 
-    /// Sorts by a column (source index) and direction (descending when
-    /// true), or restores the result's own order.
+    /// Sorts by the source column `col` (`None`: back to the result's order).
     pub fn set_sort(&mut self, sort: Option<(usize, bool)>) {
         self.sort = sort;
         self.page = 0;
         self.resort();
     }
 
+    /// Highlights a column (picked in the Columns list); `None` clears it.
+    pub fn set_focused(&mut self, col: Option<usize>) {
+        self.focused = col;
+    }
+
     /// "name ↑" or "name ↓" while sorted, for views without the headers.
     pub fn sort_label(&self) -> Option<String> {
-        let (col, desc) = self.sort?;
-        Some(format!("{} {}", self.columns.get(col)?.name, if desc { "↓" } else { "↑" }))
+        let (col, ascending) = self.sort?;
+        Some(format!("{} {}", self.columns.get(col)?.name, if ascending { "↑" } else { "↓" }))
     }
 
     /// The source rows of the current page, in the shown order.
@@ -234,21 +242,13 @@ impl ResultTable {
         (0..PAGE_SIZE).map_while(|r| self.source_row(r)).collect()
     }
 
-    /// Highlights a column (source index), or none.
-    pub fn set_focused(&mut self, col: Option<usize>) {
-        self.focused = col;
+    /// The display index of the source column `col`, when it is visible.
+    pub fn display_col(&self, col: usize) -> Option<usize> {
+        self.visible.iter().position(|&c| c == col)
     }
 
-    pub fn focused(&self) -> Option<usize> {
-        self.focused
-    }
-
-    /// Shows the column (source index) if hidden; returns where it is shown.
-    pub fn reveal_column(&mut self, col: usize) -> Option<usize> {
-        if self.hidden.remove(&col) {
-            self.update_visible();
-        }
-        self.visible.iter().position(|c| *c == col)
+    pub fn set_comments(&mut self, comments: Vec<Option<String>>) {
+        self.comments = comments;
     }
 
     fn update_visible(&mut self) {
@@ -266,10 +266,7 @@ impl ResultTable {
         self.scanned = 0;
         self.page = 0;
         self.scan();
-        // `scan` sorts only when rows were added; with none it must here.
-        if self.sort.is_some() && self.rs.row_count() == 0 {
-            self.resort();
-        }
+        self.resort();
     }
 
     pub fn columns(&self) -> &[ResultColumn] {
@@ -290,13 +287,7 @@ impl ResultTable {
 
     /// Rows that pass the filter.
     pub fn shown_rows(&self) -> usize {
-        if self.sort.is_some() {
-            self.order.len()
-        } else if self.filter.is_empty() {
-            self.rs.row_count()
-        } else {
-            self.matches.len()
-        }
+        if self.filter.is_empty() { self.rs.row_count() } else { self.matches.len() }
     }
 
     pub fn page(&self) -> usize {
@@ -314,13 +305,10 @@ impl ResultTable {
     /// The result row shown at `row` of the page.
     pub fn source_row(&self, row: usize) -> Option<usize> {
         let ix = self.page * PAGE_SIZE + row;
-        if self.sort.is_some() {
-            self.order.get(ix).copied()
-        } else if self.filter.is_empty() {
-            (ix < self.rs.row_count()).then_some(ix)
-        } else {
-            self.matches.get(ix).copied()
+        if let Some(order) = &self.order {
+            return order.get(ix).copied();
         }
+        if self.filter.is_empty() { (ix < self.rs.row_count()).then_some(ix) } else { self.matches.get(ix).copied() }
     }
 
     /// The result column shown at `col`.
@@ -437,9 +425,10 @@ impl TableDelegate for ResultTable {
         let src = self.visible[col];
         let c = &self.columns[src];
         let column = Column::new(format!("c{src}"), c.name.clone()).width(px(self.widths.get(src).copied().unwrap_or(120.)));
+        // `column` is read again on each refresh: it must keep the sort shown.
         match self.sort {
-            Some((s, false)) if s == src => column.ascending(),
-            Some((s, true)) if s == src => column.descending(),
+            Some((s, true)) if s == src => column.ascending(),
+            Some((s, false)) if s == src => column.descending(),
             _ => column.sortable(),
         }
     }
@@ -447,18 +436,26 @@ impl TableDelegate for ResultTable {
     fn perform_sort(&mut self, col: usize, sort: ColumnSort, _: &mut Window, cx: &mut Context<TableState<Self>>) {
         let Some(src) = self.source_col(col) else { return };
         self.set_sort(match sort {
-            ColumnSort::Ascending => Some((src, false)),
-            ColumnSort::Descending => Some((src, true)),
+            ColumnSort::Ascending => Some((src, true)),
+            ColumnSort::Descending => Some((src, false)),
             ColumnSort::Default => None,
         });
         cx.notify();
+    }
+
+    fn th_bg(&self, col: usize, _: &App) -> Option<Background> {
+        let src = self.source_col(col)?;
+        (self.focused == Some(src)).then(|| crate::chrome::amber().opacity(0.28).into())
     }
 
     fn render_th(&mut self, col: usize, _: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
         let src = self.visible[col];
         let c = &self.columns[src];
         let badge = type_badge(c);
-        let tip: SharedString = c.data_type.clone().into();
+        let tip: SharedString = match self.comments.get(src).cloned().flatten() {
+            Some(comment) => format!("{}\n{comment}", c.data_type).into(),
+            None => c.data_type.clone().into(),
+        };
         h_flex()
             .w_full()
             .gap_1p5()
@@ -473,9 +470,17 @@ impl TableDelegate for ResultTable {
                     .child(badge)
                     .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)),
             )
-            .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).text_color(cx.theme().foreground).child(c.name.clone()))
-            .when(self.is_editable(src), |el| {
-                el.child(Icon::new(gpui_kit::assets::IconName::Pencil).xsmall().text_color(cx.theme().muted_foreground))
+            .child({
+                let name = div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).text_color(cx.theme().foreground).child(c.name.clone());
+                match self.comments.get(src).cloned().flatten() {
+                    Some(comment) => div()
+                        .id(("name", src))
+                        .min_w_0()
+                        .child(name)
+                        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(comment.clone()).build(window, cx))
+                        .into_any_element(),
+                    None => name.into_any_element(),
+                }
             })
     }
 
@@ -531,13 +536,20 @@ impl TableDelegate for ResultTable {
             }
             _ => None,
         };
+        // Numbers line up on the right, as in the old grid.
+        let numeric = self.columns.get(col).is_some_and(|c| c.numeric);
         let cell = match text {
-            None => h_flex().text_color(cx.theme().muted_foreground).italic().child("NULL"),
-            text => h_flex().gap_1().child(div().flex_1().overflow_hidden().child(display(text))).children(link),
+            None => h_flex().text_color(cx.theme().muted_foreground).italic().when(numeric, |el| el.justify_end()).child("NULL"),
+            text => h_flex()
+                .gap_1()
+                .child(div().flex_1().overflow_hidden().when(numeric, |el| el.flex().justify_end()).child(display(text)))
+                .children(link),
         };
-        // A pending change is marked, as in the old grid; so is a found column.
-        let focused = self.focused == Some(col) && !changed;
-        cell.w_full().when(focused, |el| el.bg(crate::chrome::amber().opacity(0.18))).when(changed,|el| el.bg(crate::chrome::amber().opacity(0.18)).text_color(cx.theme().foreground))
+        let focused = self.focused == Some(col);
+        // A pending change is marked, as in the old grid.
+        cell.w_full()
+            .when(focused && !changed, |el| el.bg(crate::chrome::amber().opacity(0.12)))
+            .when(changed, |el| el.bg(crate::chrome::amber().opacity(0.18)).text_color(cx.theme().foreground))
     }
 }
 
@@ -584,15 +596,15 @@ mod tests {
     #[test]
     fn sorts_numbers_and_text_with_nulls_last_and_follows_the_filter() {
         let mut t = ResultTable::new(result(25));
-        t.set_sort(Some((0, true)));
+        t.set_sort(Some((0, false)));
         assert_eq!(t.page_rows()[..3], [24, 23, 22], "numbers compare as numbers, not text");
 
-        t.set_sort(Some((1, false)));
+        t.set_sort(Some((1, true)));
         let names: Vec<Option<String>> = t.page_rows().iter().map(|r| t.rs.cell_text(*r, 1)).collect();
         assert_eq!(names[0].as_deref(), Some("Ana"));
         assert_eq!(t.page_rows()[..2], [2, 4], "equal values keep their order");
         assert!(names[names.len() - 3..].iter().all(Option::is_none), "NULLs come last");
-        t.set_sort(Some((1, true)));
+        t.set_sort(Some((1, false)));
         assert!(t.rs.cell_text(*t.page_rows().last().unwrap(), 1).is_none(), "NULLs stay last when descending");
         assert_eq!(t.sort_label().as_deref(), Some("name ↓"));
 

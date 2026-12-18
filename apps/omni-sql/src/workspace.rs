@@ -17,16 +17,16 @@ use omni_engine::Engine;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
-use gpui_kit::component::popover::Popover;
+
+
 
 use crate::connection_dialog::{ConnectionDialog, Mode};
-use crate::connections::{ConnectionAction, ConnectionSwitcher, ManageConnections, OnAction};
+use crate::connections::{ConnectionAction, ManageConnections, OnAction};
 use crate::explorer::{Explorer, ExplorerEvent};
 use crate::mcp::{McpPanel, McpService, UiRequest};
 use crate::query_tab::{QueryTab, QueryTabEvent};
 
-actions!(omni, [RunStatement, RunAll, Cancel, Explain, PreviewCte, FormatSql, NewTab, CloseTab, ToggleTheme, NextTab, FocusSearch, SaveTab]);
+actions!(omni, [RunStatement, RunAll, Cancel, Explain, PreviewCte, FormatSql, NewTab, CloseTab, ToggleTheme, NextTab, FocusSearch, SaveTab, SwitchConnection]);
 
 pub fn init(cx: &mut App) {
     cx.bind_keys([
@@ -42,6 +42,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-w", CloseTab, Some("Workspace")),
         KeyBinding::new("ctrl-tab", NextTab, Some("Workspace")),
         KeyBinding::new("ctrl-p", FocusSearch, Some("Workspace")),
+        KeyBinding::new("ctrl-alt-o", SwitchConnection, Some("Workspace")),
     ]);
 }
 
@@ -54,15 +55,15 @@ pub struct Workspace {
     focus: FocusHandle,
     save_pending: bool,
     mcp: Entity<McpService>,
-    switcher: Entity<ConnectionSwitcher>,
-    switcher_open: bool,
     /// The last answer of the active connection's check.
     health: HashMap<String, Health>,
     /// The connection the explorer last followed, to check it once per switch.
     followed: Option<String>,
-    /// The tab whose title is being edited, and its input.
-    renaming: Option<(usize, Entity<InputState>)>,
-    _rename_sub: Option<Subscription>,
+    /// The tab being renamed (double-click on its title) and its input.
+    renaming: Option<(usize, Entity<gpui_kit::component::input::InputState>, Subscription)>,
+    /// The connection button's panel and whether it is open.
+    switcher: Entity<crate::connection_switcher::ConnectionSwitcher>,
+    switcher_open: bool,
     _subs: Vec<Subscription>,
 }
 
@@ -79,15 +80,13 @@ impl Workspace {
         if let Some(mode) = engine.store().setting::<String>("theme") {
             Theme::change(if mode == "dark" { ThemeMode::Dark } else { ThemeMode::Light }, Some(window), cx);
         }
+        crate::chrome::apply_editor_theme(cx);
         let explorer = cx.new(|cx| Explorer::new(engine.clone(), window, cx));
         let sub = cx.subscribe_in(&explorer, window, Self::on_explorer);
         let dock = crate::dock::Dock::new(&engine, explorer.clone(), window, cx);
         let bounds = crate::dock::keep_window_bounds(engine.clone(), window, cx);
-        let workspace = cx.entity().downgrade();
-        let on_action: OnAction = Rc::new(move |action, window, cx| {
-            workspace.update(cx, |this, cx| this.on_connection_action(action, window, cx)).ok();
-        });
-        let switcher = cx.new(|cx| ConnectionSwitcher::new(engine.clone(), on_action, window, cx));
+        let switcher = cx.new(|cx| crate::connection_switcher::ConnectionSwitcher::new(engine.clone(), window, cx));
+        let switcher_sub = cx.subscribe_in(&switcher, window, Self::on_switcher);
         let mut this = Self {
             engine: engine.clone(),
             explorer,
@@ -97,13 +96,12 @@ impl Workspace {
             focus: cx.focus_handle(),
             save_pending: false,
             mcp: Self::start_mcp(&engine, window, cx),
-            switcher,
-            switcher_open: false,
             health: HashMap::new(),
             followed: None,
             renaming: None,
-            _rename_sub: None,
-            _subs: vec![sub, bounds],
+            switcher,
+            switcher_open: false,
+            _subs: vec![sub, bounds, switcher_sub],
         };
         cx.defer_in(window, |this, _, cx| {
             let workspace = cx.entity();
@@ -304,6 +302,43 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Double-click on a tab: its title becomes an input. Enter or leaving
+    /// it keeps the new title; Escape keeps the old one.
+    fn start_rename(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        use gpui_kit::component::input::{InputEvent, InputState};
+        let Some(tab) = self.tabs.get(ix) else { return };
+        let title = tab.read(cx).title.clone();
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(title));
+        input.update(cx, |s, cx| {
+            s.focus(window, cx);
+            s.select_all(window, cx);
+        });
+        let sub = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                this.finish_rename(true, window, cx);
+            }
+        });
+        self.renaming = Some((ix, input, sub));
+        cx.notify();
+    }
+
+    fn finish_rename(&mut self, keep: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((ix, input, _)) = self.renaming.take() else { return };
+        let title = input.read(cx).value().trim().to_string();
+        if keep
+            && !title.is_empty()
+            && let Some(tab) = self.tabs.get(ix)
+        {
+            tab.update(cx, |t, cx| {
+                t.title = title;
+                cx.notify();
+            });
+            self.schedule_save(cx);
+        }
+        self.focus_active(window, cx);
+        cx.notify();
+    }
+
     fn close_tab(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
         self.close_tab_at(self.active, window, cx);
     }
@@ -324,6 +359,7 @@ impl Workspace {
     fn toggle_theme(&mut self, _: &ToggleTheme, window: &mut Window, cx: &mut Context<Self>) {
         let dark = !cx.theme().mode.is_dark();
         Theme::change(if dark { ThemeMode::Dark } else { ThemeMode::Light }, Some(window), cx);
+        crate::chrome::apply_editor_theme(cx);
         let _ = self.engine.store().set_setting("theme", &if dark { "dark" } else { "light" });
         cx.notify();
     }
@@ -392,55 +428,10 @@ impl Workspace {
         .detach();
     }
 
-    /// Edits tab `i`'s title in place: Enter keeps a non-empty title, Esc
-    /// (or leaving the field) keeps the old one.
-    fn start_rename(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(tab) = self.tabs.get(i) else { return };
-        let title = tab.read(cx).title.clone();
-        let input = cx.new(|cx| InputState::new(window, cx).default_value(title));
-        input.update(cx, |s, cx| {
-            s.focus(window, cx);
-            s.select_all(window, cx);
-        });
-        let sub = cx.subscribe_in(&input, window, move |this: &mut Self, input, e: &InputEvent, window, cx| {
-            if !this.renaming.as_ref().is_some_and(|(_, r)| r == input) {
-                return;
-            }
-            match e {
-                InputEvent::PressEnter { .. } => {
-                    let title = input.read(cx).value().trim().to_string();
-                    this.renaming = None;
-                    if let Some(tab) = this.tabs.get(i).filter(|_| !title.is_empty()) {
-                        tab.update(cx, |t, cx| {
-                            t.title = title;
-                            cx.notify();
-                        });
-                        this.schedule_save(cx);
-                    }
-                    this.focus_active(window, cx);
-                    cx.notify();
-                }
-                InputEvent::Blur => {
-                    this.renaming = None;
-                    cx.notify();
-                }
-                _ => {}
-            }
-        });
-        self._rename_sub = Some(sub);
-        self.renaming = Some((i, input));
-        cx.notify();
-    }
-
     fn on_connection_action(&mut self, action: ConnectionAction, window: &mut Window, cx: &mut Context<Self>) {
-        // The switcher closes on any choice; Manage connections stays open.
-        let from_switcher = self.switcher_open;
-        self.switcher_open = false;
+        // Actions from Manage connections.
         match action {
-            ConnectionAction::Select(id) => self.set_tab_connection(id, window, cx),
             ConnectionAction::Edit(id) => self.open_connection_dialog(Some(id), Mode::Edit, window, cx),
-            ConnectionAction::Duplicate(id) => self.open_connection_dialog(Some(id), Mode::Duplicate, window, cx),
-            ConnectionAction::Remove(id) => self.explorer.update(cx, |e, cx| e.delete_connection(id, window, cx)),
             ConnectionAction::New => self.open_connection_dialog(None, Mode::New, window, cx),
             ConnectionAction::Manage => {
                 let workspace = cx.entity().downgrade();
@@ -459,8 +450,6 @@ impl Workspace {
             ConnectionAction::Export(only) => crate::connection_import::export(&self.engine, only, window, cx),
             ConnectionAction::Changed => {
                 self.explorer.update(cx, |e, cx| e.rebuild(cx));
-                // A move from the switcher's menu keeps the switcher open.
-                self.switcher_open = from_switcher;
                 window.refresh();
             }
         }
@@ -577,7 +566,7 @@ impl Workspace {
                 h_flex()
                     .gap_2()
                     .text_sm()
-                    .child(crate::chrome::dialect_icon(c.dialect))
+                    .child(crate::chrome::dialect_logo(c.dialect, px(16.)))
                     .child(div().font_weight(FontWeight::SEMIBOLD).max_w(px(220.)).truncate().child(c.label.clone()))
                     .child(sep())
                     .child(div().text_color(theme.muted_foreground).child(c.dialect.label()))
@@ -597,25 +586,65 @@ impl Workspace {
             }
             None => div().text_sm().text_color(theme.muted_foreground).child("Choose a connection").into_any_element(),
         };
-        let switcher = self.switcher.clone();
-        let workspace = cx.entity().downgrade();
-        let active = conn.as_ref().map(|c| c.id.clone());
-        Popover::new("connection-switcher")
+        let view = cx.entity().downgrade();
+        gpui_kit::component::popover::Popover::new("connection-switcher")
+            .anchor(Anchor::TopLeft)
             .open(self.switcher_open)
             .on_open_change(move |open, window, cx| {
-                let (open, active) = (*open, active.clone());
-                workspace
-                    .update(cx, |this, cx| {
-                        this.switcher_open = open;
-                        if open {
-                            this.switcher.update(cx, |s, cx| s.opened(active, window, cx));
-                        }
-                        cx.notify();
-                    })
-                    .ok();
+                let open = *open;
+                view.update(cx, |this, cx| this.set_switcher_open(open, window, cx)).ok();
             })
-            .trigger(Button::new("connection-pill").outline().small().child(content).dropdown_caret(true).tooltip("Switch connection"))
-            .content(move |_, _, _| switcher.clone())
+            .trigger(Button::new("connection-pill").outline().small().child(content).dropdown_caret(true).tooltip("Switch connection (Ctrl+Alt+O)"))
+            .child(self.switcher.clone())
+    }
+
+    fn set_switcher_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if open == self.switcher_open {
+            return;
+        }
+        self.switcher_open = open;
+        if open {
+            let active = self.active_connection(cx).map(|c| c.id);
+            self.switcher.update(cx, |s, cx| s.reset(active, window, cx));
+        } else {
+            self.focus_active(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn switch_connection(&mut self, _: &SwitchConnection, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_switcher_open(!self.switcher_open, window, cx);
+    }
+
+    fn on_switcher(
+        &mut self,
+        _: &Entity<crate::connection_switcher::ConnectionSwitcher>,
+        event: &crate::connection_switcher::SwitcherEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::connection_switcher::SwitcherEvent as E;
+        if !matches!(event, E::Changed) {
+            self.set_switcher_open(false, window, cx);
+        }
+        match event {
+            E::Choose(id) => self.set_tab_connection(id.clone(), window, cx),
+            E::New => self.open_connection_dialog(None, Mode::New, window, cx),
+            E::Manage => self.on_connection_action(ConnectionAction::Manage, window, cx),
+            E::Edit(id) => self.open_connection_dialog(Some(id.clone()), Mode::Edit, window, cx),
+            E::Delete(id) => self.explorer.update(cx, |e, cx| e.delete_connection(id.clone(), window, cx)),
+            E::Import => {
+                let x = self.explorer.downgrade();
+                let done: crate::connection_import::OnImported = std::rc::Rc::new(move |_, cx| {
+                    x.update(cx, |e, cx| e.rebuild(cx)).ok();
+                });
+                crate::connection_import::ConnectionImport::open(self.engine.clone(), done, window, cx);
+            }
+            E::Export => crate::connection_import::export(&self.engine, None, window, cx),
+            E::Changed => self.explorer.update(cx, |e, cx| e.rebuild(cx)),
+            E::Close => {}
+        }
+        cx.notify();
     }
 
     fn render_title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -653,10 +682,25 @@ impl Workspace {
     fn render_tabs(&self, active: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let amber = crate::chrome::amber();
+        let renaming = self.renaming.as_ref().map(|(i, input, _)| (*i, input.clone()));
         let tabs = self.tabs.iter().enumerate().map(|(i, t)| {
             let t = t.read(cx);
             let conn = t.connection().and_then(|id| self.engine.connection(&id));
             let selected = i == active;
+            let title: AnyElement = match &renaming {
+                Some((r, input)) if *r == i => div()
+                    .w(px(160.))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                        if ev.keystroke.key == "escape" {
+                            cx.stop_propagation();
+                            this.finish_rename(false, window, cx);
+                        }
+                    }))
+                    .child(gpui_kit::component::input::Input::new(input).xsmall())
+                    .into_any_element(),
+                _ => div().text_sm().truncate().when(selected, |el| el.font_weight(FontWeight::SEMIBOLD)).child(t.title.clone()).into_any_element(),
+            };
             h_flex()
                 .id(("query-tab", i))
                 .h_full()
@@ -669,24 +713,11 @@ impl Workspace {
                 .when(selected, |el| el.bg(theme.background))
                 .cursor_pointer()
                 .hover(|s| s.bg(theme.list_hover))
-                .children(conn.as_ref().map(|c| crate::chrome::dialect_icon(c.dialect)))
+                .children(conn.as_ref().map(|c| crate::chrome::dialect_logo(c.dialect, px(16.))))
                 .child(
                     v_flex()
                         .max_w(px(200.))
-                        .child(match self.renaming.as_ref().filter(|(r, _)| *r == i) {
-                            Some((_, input)) => div()
-                                .w(px(170.))
-                                // Esc leaves the title as it was.
-                                .capture_action(cx.listener(|this, _: &Escape, window, cx| {
-                                    this.renaming = None;
-                                    this.focus_active(window, cx);
-                                    cx.stop_propagation();
-                                    cx.notify();
-                                }))
-                                .child(Input::new(input).xsmall())
-                                .into_any_element(),
-                            None => div().text_sm().truncate().when(selected, |el| el.font_weight(FontWeight::SEMIBOLD)).child(t.title.clone()).into_any_element(),
-                        })
+                        .child(title)
                         .child(div().text_xs().truncate().text_color(theme.muted_foreground).child(crate::chrome::tab_subtitle(conn.as_ref()))),
                 )
                 .when(t.dirty(cx), |el| el.child(div().text_xs().text_color(amber).child("●")))
@@ -701,18 +732,14 @@ impl Workspace {
                             this.close_tab_at(i, window, cx);
                         })),
                 )
-                .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
-                    // Double-click renames the tab.
-                    if e.click_count() == 2 {
-                        this.start_rename(i, window, cx);
-                        return;
-                    }
-                    if this.renaming.as_ref().is_some_and(|(r, _)| *r == i) {
-                        return;
-                    }
+                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                     this.active = i;
                     this.sync_explorer(cx);
-                    this.focus_active(window, cx);
+                    if event.click_count() >= 2 {
+                        this.start_rename(i, window, cx);
+                    } else {
+                        this.focus_active(window, cx);
+                    }
                     this.schedule_save(cx);
                     cx.notify();
                 }))
@@ -776,7 +803,7 @@ impl Workspace {
             .bg(theme.title_bar)
             .text_color(theme.muted_foreground)
             .child(match &conn {
-                Some(c) => h_flex().gap_1p5().child(crate::chrome::dialect_icon(c.dialect).xsmall()).child(c.dialect.label()).into_any_element(),
+                Some(c) => h_flex().gap_1p5().child(crate::chrome::dialect_logo(c.dialect, px(12.))).child(c.dialect.label()).into_any_element(),
                 None => div().child("No connection").into_any_element(),
             })
             .child(
@@ -829,6 +856,7 @@ impl Render for Workspace {
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .on_action(cx.listener(Self::new_tab))
+            .on_action(cx.listener(Self::switch_connection))
             .on_action(cx.listener(Self::close_tab))
             .on_action(cx.listener(Self::next_tab))
             .on_action(cx.listener(Self::toggle_theme))

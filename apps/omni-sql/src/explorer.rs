@@ -42,6 +42,8 @@ enum Node {
     Relation(String, String, String, RelationKind),
     Function(String, String, String),
     Column,
+    /// "COLUMNS (n)" above a table's columns.
+    Heading,
     Placeholder(String),
     /// "Show more" under a category: the category's id.
     More(SharedString),
@@ -61,6 +63,7 @@ fn parse(id: &str) -> Node {
         ["f", c, s, f] => Node::Function(c.to_string(), s.to_string(), f.to_string()),
         ["x", c] => Node::Placeholder(c.to_string()),
         ["m", c, s, k] => Node::More(format!("g{SEP}{c}{SEP}{s}{SEP}{k}").into()),
+        ["h", ..] => Node::Heading,
         _ => Node::Column,
     }
 }
@@ -119,6 +122,24 @@ fn open_sql(view: WeakEntity<Explorer>, conn: String) -> crate::table_dialogs::O
 /// Connections a SQL dump can read from.
 fn dumpable(d: Dialect) -> bool {
     !matches!(d, Dialect::MongoDb | Dialect::S3 | Dialect::DuckDb)
+}
+
+/// The short spelling of the long SQL type names, for the explorer.
+fn short_type(t: &str) -> String {
+    let lower = t.to_ascii_lowercase();
+    let replaced = [
+        ("character varying", "varchar"),
+        ("timestamp with time zone", "timestamptz"),
+        ("timestamp without time zone", "timestamp"),
+        ("time with time zone", "timetz"),
+        ("time without time zone", "time"),
+        ("double precision", "double"),
+        ("character", "char"),
+    ]
+    .iter()
+    .find(|(long, _)| lower.starts_with(long))
+    .map(|(long, short)| format!("{short}{}", &t[long.len()..]));
+    replaced.unwrap_or_else(|| t.to_string())
 }
 
 fn id(parts: &[&str]) -> SharedString {
@@ -238,18 +259,17 @@ impl Explorer {
                             let k = if r.kind == RelationKind::View { "v" } else { format.unwrap_or("t") };
                             let rid = id(&["r", &c.id, &s.name, &r.name, k]);
                             let open = self.expanded.contains(&rid);
+                            // As in the old explorer: a "COLUMNS (n)" heading, then each
+                            // column with its key badge and its type on the right. The
+                            // label carries name, type and key, split when drawn.
                             let cols: Vec<TreeItem> = if open {
-                                r.columns
-                                    .iter()
-                                    .map(|col| {
-                                        let mut label = format!("{}  {}", col.name, col.data_type);
-                                        if col.is_primary_key {
-                                            label.push_str("  PK");
-                                        } else if col.foreign_key_to.is_some() {
-                                            label.push_str("  FK");
-                                        }
+                                let heading = TreeItem::new(id(&["h", &c.id, &s.name, &r.name]), format!("COLUMNS ({})", r.columns.len())).disabled(true);
+                                std::iter::once(heading)
+                                    .chain(r.columns.iter().map(|col| {
+                                        let key = if col.is_primary_key { "PK" } else if col.foreign_key_to.is_some() { "FK" } else { "" };
+                                        let label = format!("{}{SEP}{}{SEP}{key}", col.name, col.data_type);
                                         TreeItem::new(id(&["k", &c.id, &s.name, &r.name, &col.name]), label)
-                                    })
+                                    }))
                                     .collect()
                             } else {
                                 vec![]
@@ -765,18 +785,19 @@ impl Render for Explorer {
                     tree(&self.tree, move |ix, entry, _selected, _, cx| {
                         let item = entry.item();
                         let node = parse(&item.id);
-                        let icon: Icon = match &node {
-                            Node::Schema(..) => Icon::new(Lucide::Database),
-                            Node::Category(.., 'v') => Icon::new(IconName::Eye),
-                            Node::Category(.., 'f') => Icon::new(Lucide::SquareFunction),
-                            Node::Category(..) => Icon::new(Lucide::Grid3x3),
-                            Node::Relation(.., RelationKind::View) => Icon::new(IconName::Eye),
+                        let theme = cx.theme();
+                        let icon: Option<Icon> = match &node {
+                            Node::Schema(..) => Some(Icon::new(Lucide::Database)),
+                            Node::Category(.., 'v') => Some(Icon::new(IconName::Eye)),
+                            Node::Category(.., 'f') => Some(Icon::new(Lucide::SquareFunction)),
+                            Node::Category(..) => Some(Icon::new(Lucide::Grid3x3)),
+                            Node::Relation(.., RelationKind::View) => Some(Icon::new(IconName::Eye)),
                             // An S3 table's id ends with its format's code.
-                            Node::Relation(..) => Icon::new(item.id.rsplit(SEP).next().and_then(format_icon).unwrap_or(Lucide::Table)),
-                            Node::Function(..) => Icon::new(Lucide::SquareFunction),
-                            Node::Column => Icon::new(IconName::Minus),
-                            Node::Placeholder(_) => Icon::new(IconName::RefreshCw),
-                            Node::More(_) => Icon::new(IconName::Ellipsis),
+                            Node::Relation(..) => Some(Icon::new(item.id.rsplit(SEP).next().and_then(format_icon).unwrap_or(Lucide::Table))),
+                            Node::Function(..) => Some(Icon::new(Lucide::SquareFunction)),
+                            Node::Column | Node::Heading => None,
+                            Node::Placeholder(_) => Some(Icon::new(IconName::RefreshCw)),
+                            Node::More(_) => Some(Icon::new(IconName::Ellipsis)),
                         };
                         let format = matches!(node, Node::Relation(..))
                             .then(|| item.id.rsplit(SEP).next().and_then(|code| S3_FORMATS.iter().find(|(_, c)| *c == code)).map(|(name, _)| *name))
@@ -784,20 +805,56 @@ impl Render for Explorer {
                         let node_id = item.id.clone();
                         let view = view.clone();
                         let bold = matches!(node, Node::Schema(..));
-                        let more = matches!(node, Node::More(_));
-                        let muted = cx.theme().muted_foreground;
-                        ListItem::new(ix)
-                            .pl(px(8. + entry.depth() as f32 * 14.))
-                            .child(
+                        let content: AnyElement = match &node {
+                            Node::Heading => div()
+                                .text_xs()
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(theme.muted_foreground)
+                                .child(item.label.clone())
+                                .into_any_element(),
+                            Node::Column => {
+                                let mut parts = item.label.split(SEP);
+                                let (name, data_type, key) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+                                let badge = (!key.is_empty()).then(|| {
+                                    let color = if key == "PK" { rgb(0xe5534b) } else { rgb(0x4b8bd6) };
+                                    div()
+                                        .flex_shrink_0()
+                                        .px_1()
+                                        .rounded_sm()
+                                        .text_xs()
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(color)
+                                        .bg(Hsla::from(color).opacity(0.15))
+                                        .child(key.to_string())
+                                });
+                                // The name keeps its room; a long type is cut first.
                                 h_flex()
+                                    .w_full()
+                                    .min_w_0()
+                                    .overflow_hidden()
                                     .gap_1p5()
                                     .text_sm()
-                                    .when(bold, |el| el.font_weight(FontWeight::SEMIBOLD))
-                                    .when(more, |el| el.text_color(muted))
-                                    .child(icon.small().text_color(muted))
-                                    .child(item.label.clone())
-                                    .when_some(format, |el, f| el.child(div().text_xs().text_color(muted).child(f))),
-                            )
+                                    .children(badge)
+                                    .when(key.is_empty(), |el| el.child(div().w(px(22.)).flex_shrink_0()))
+                                    .child(div().flex_shrink_0().max_w(px(150.)).truncate().child(name.to_string()))
+                                    .child(div().flex_1().min_w_0())
+                                    .child(div().flex_shrink_1().min_w_0().truncate().text_xs().text_color(theme.muted_foreground).child(short_type(data_type)))
+                                    .into_any_element()
+                            }
+                            _ => h_flex()
+                                .gap_1p5()
+                                .text_sm()
+                                .when(bold, |el| el.font_weight(FontWeight::SEMIBOLD))
+                                .when(matches!(node, Node::More(_)), |el| el.text_color(theme.muted_foreground))
+                                .children(icon.map(|i| i.small().text_color(theme.muted_foreground)))
+                                .child(item.label.clone())
+                                .when_some(format, |el, f| el.child(div().text_xs().text_color(theme.muted_foreground).child(f)))
+                                .into_any_element(),
+                        };
+                        ListItem::new(ix)
+                            .pl(px(8. + entry.depth() as f32 * 14.))
+                            .pr_2()
+                            .child(content)
                             .on_click(move |event: &ClickEvent, window, cx| {
                                 let double = event.click_count() >= 2;
                                 view.update(cx, |this, cx| this.activate(&node_id, double, window, cx)).ok();
