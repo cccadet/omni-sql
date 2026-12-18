@@ -6,6 +6,8 @@ use std::sync::Arc;
 
 use futures::StreamExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::popover::Popover;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState, RopeExt as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
@@ -100,7 +102,7 @@ pub struct QueryTab {
     /// Document nodes opened or closed against their default.
     doc_toggled: std::collections::HashSet<String>,
     /// The flattened rows of the shown documents, and which documents they are.
-    doc_lines: Option<(usize, Rc<Vec<crate::documents::Line>>)>,
+    doc_lines: Option<(usize, Vec<usize>, Rc<Vec<crate::documents::Line>>)>,
     /// Last values typed for `:name` variables.
     var_values: std::collections::HashMap<String, String>,
     /// Diagnostics shown in the editor, with their conversions.
@@ -121,6 +123,10 @@ pub struct QueryTab {
     applying: bool,
     /// Filter of the grid's rows.
     filter: Entity<InputState>,
+    /// Search box of the Columns list.
+    column_search: Entity<InputState>,
+    /// Column widths the user set, kept for the next result with the same columns.
+    saved_widths: Option<crate::results::SavedWidths>,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
 }
@@ -182,6 +188,13 @@ impl QueryTab {
                 });
             }
         });
+        // The Columns list is drawn with the tab: repaint it as the search changes.
+        let column_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search columns…"));
+        let search_sub = cx.subscribe(&column_search, |_: &mut Self, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        });
         let mut this = Self {
             id,
             title,
@@ -215,8 +228,10 @@ impl QueryTab {
             _table_observe: None,
             applying: false,
             filter,
+            column_search: column_search.clone(),
+            saved_widths: None,
             focus: cx.focus_handle(),
-            _subs: vec![sub, filter_sub],
+            _subs: vec![sub, filter_sub, search_sub],
         };
         // Also repaints the minimap and the cursor position on scroll and edits.
         let observe = cx.observe(&this.editor, |this: &mut Self, _, cx| {
@@ -786,8 +801,13 @@ impl QueryTab {
                     });
                 }
                 _ => {
-                    let table = cx.new(|cx| TableState::new(ResultTable::new(rs.clone()), window, cx).cell_selectable(true));
-                    let sub = cx.subscribe_in(&table, window, |this, _, event: &TableEvent, window, cx| {
+                    let grid = ResultTable::new(rs.clone()).with_widths(self.saved_widths.clone());
+                    let table = cx.new(|cx| TableState::new(grid, window, cx).cell_selectable(true));
+                    let sub = cx.subscribe_in(&table, window, |this, table, event: &TableEvent, window, cx| {
+                        if let TableEvent::ColumnWidthsChanged(widths) = event {
+                            let saved = table.update(cx, |t, _| t.delegate_mut().record_widths(widths));
+                            this.saved_widths = Some(saved);
+                        }
                         if let TableEvent::DoubleClickedCell(row, col) = event
                             && matches!(this.editable, Some(Ok(_)))
                             && let Some((_, table)) = &this.table
@@ -1028,6 +1048,31 @@ impl QueryTab {
         }
     }
 
+    /// Scrolls to a column (source index), showing it if hidden, and
+    /// highlights it for a moment, as the old Columns list did.
+    fn find_column(&mut self, col: usize, cx: &mut Context<Self>) {
+        let Some((_, table)) = &self.table else { return };
+        let table = table.clone();
+        table.update(cx, |t, cx| {
+            let Some(shown) = t.delegate_mut().reveal_column(col) else { return };
+            t.delegate_mut().set_focused(Some(col));
+            t.refresh(cx);
+            t.scroll_to_col(shown, cx);
+            cx.notify();
+        });
+        cx.spawn(async move |_, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(2500)).await;
+            table
+                .update(cx, |t, cx| {
+                    if t.delegate().focused() == Some(col) {
+                        t.delegate_mut().set_focused(None);
+                        cx.notify();
+                    }
+                });
+        })
+        .detach();
+    }
+
     /// Runs the shown statement again to show the table after an edit.
     fn rerun_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(conn), Some((rs, _))) = (self.connection(), &self.table) else { return };
@@ -1063,7 +1108,7 @@ impl QueryTab {
                 Ok(n)
             })();
             cx.update(|window, cx| match res {
-                Ok(n) => window.push_notification(format!("Exported {n} rows to {}", path.display()), cx),
+                Ok(n) => crate::notify::file_written(format!("Exported {n} rows to {}", path.display()), path.clone(), window, cx),
                 Err(e) => window.push_notification(format!("Export failed: {e:#}"), cx),
             })
             .ok();
@@ -1469,15 +1514,16 @@ impl QueryTab {
         v_flex().size_full().child(header).child(div().flex_1().min_h_0().child(body)).into_any_element()
     }
 
-    /// The flattened rows of `docs`, rebuilt when the documents or the open
-    /// nodes change.
-    fn doc_lines(&mut self, docs: &Arc<Vec<omni_core::DocValue>>) -> Rc<Vec<crate::documents::Line>> {
+    /// The flattened rows of the documents at `rows` (the grid's current
+    /// page, filtered and sorted), rebuilt when the documents, the rows or
+    /// the open nodes change.
+    fn doc_lines(&mut self, docs: &Arc<Vec<omni_core::DocValue>>, rows: Vec<usize>) -> Rc<Vec<crate::documents::Line>> {
         let key = Arc::as_ptr(docs) as usize;
         match &self.doc_lines {
-            Some((k, lines)) if *k == key => lines.clone(),
+            Some((k, r, lines)) if *k == key && *r == rows => lines.clone(),
             _ => {
-                let lines = Rc::new(crate::documents::flatten(docs, &self.doc_toggled));
-                self.doc_lines = Some((key, lines.clone()));
+                let lines = Rc::new(crate::documents::flatten(docs, &rows, &self.doc_toggled));
+                self.doc_lines = Some((key, rows, lines.clone()));
                 lines
             }
         }
@@ -1489,6 +1535,62 @@ impl QueryTab {
         }
         self.doc_lines = None;
         cx.notify();
+    }
+
+    /// The Columns button: a list with a search box, where the checkbox shows
+    /// or hides a column and the name scrolls to it and highlights it.
+    fn render_columns_list(&self, columns: Vec<(usize, String, bool)>, hidden: usize, link: Hsla, border: Hsla, cx: &Context<Self>) -> AnyElement {
+        let view = cx.entity().downgrade();
+        let search = self.column_search.clone();
+        let query = search.read(cx).value().trim().to_lowercase();
+        let rows: Vec<(usize, String, bool)> = columns.into_iter().filter(|c| query.is_empty() || c.1.to_lowercase().contains(&query)).collect();
+        Popover::new("columns")
+            .anchor(Anchor::TopRight)
+            .trigger(
+                Button::new("columns")
+                    .ghost()
+                    .xsmall()
+                    .icon(Icon::new(Lucide::Columns3))
+                    .label(if hidden > 0 { format!("Columns ({hidden} hidden)") } else { "Columns".to_string() }),
+            )
+            .content(move |_, _, _| {
+                let list = rows.iter().cloned().map(|(i, name, visible)| {
+                    let (toggle, find) = (view.clone(), view.clone());
+                    h_flex()
+                        .h(px(26.))
+                        .gap_2()
+                        .px_1()
+                        .child(
+                            Checkbox::new(("column-visible", i))
+                                .checked(visible)
+                                .tooltip(if visible { "Hide column" } else { "Show column" })
+                                .on_click(move |_, _, cx| {
+                                    toggle.update(cx, |this, cx| this.toggle_column(i, cx)).ok();
+                                }),
+                        )
+                        .child(
+                            div()
+                                .id(("column-find", i))
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .cursor_pointer()
+                                .hover(move |s| s.text_color(link))
+                                .child(name)
+                                .on_click(move |_, _, cx| {
+                                    find.update(cx, |this, cx| this.find_column(i, cx)).ok();
+                                }),
+                        )
+                });
+                v_flex()
+                    .w(px(260.))
+                    .gap_1()
+                    .text_xs()
+                    .child(Input::new(&search).xsmall().cleanable(true))
+                    .child(div().h(px(1.)).bg(border))
+                    .child(v_flex().id("column-list").max_h(px(320.)).overflow_y_scroll().children(list))
+            })
+            .into_any_element()
     }
 
     /// Table / Documents, for results that carry MongoDB documents.
@@ -1515,7 +1617,9 @@ impl QueryTab {
 
     fn render_data(&mut self, rs: Option<&ResultSet>, cx: &mut Context<Self>) -> AnyElement {
         let documents = rs.and_then(|r| r.documents()).filter(|_| self.doc_view);
-        let doc_lines = documents.as_ref().map(|d| (d.len(), self.doc_lines(d)));
+        // The documents follow the grid's filter, sort and page.
+        let doc_rows = self.table.as_ref().map(|(_, t)| t.read(cx).delegate().page_rows());
+        let doc_lines = documents.as_ref().zip(doc_rows).map(|(d, rows)| self.doc_lines(d, rows));
         let has_documents = rs.is_some_and(|r| r.documents().is_some());
         let switch = has_documents.then(|| self.render_view_switch(cx));
         let theme = cx.theme();
@@ -1536,24 +1640,11 @@ impl QueryTab {
                 let shortcuts = "Arrow keys, Home/End and Page Up/Down move between cells. Double-click an editable cell to change it (Enter keeps the value, Escape drops it); changes wait until Apply. The pencil edits the whole row. Escape clears the selection.";
                 let grid = table.read(cx).delegate();
                 let pending = grid.pending().len();
+                let sort_label = grid.sort_label();
                 let (page, pages, shown, total) = (grid.page(), grid.page_count(), grid.shown_rows(), rs.row_count());
                 let column_list: Vec<(usize, String, bool)> = grid.columns().iter().enumerate().map(|(i, c)| (i, c.name.clone(), !grid.is_hidden(i))).collect();
                 let hidden = column_list.iter().filter(|c| !c.2).count();
-                let view = cx.entity().downgrade();
-                let columns = Button::new("columns")
-                    .ghost()
-                    .xsmall()
-                    .icon(Icon::new(Lucide::Columns3))
-                    .label(if hidden > 0 { format!("Columns ({hidden} hidden)") } else { "Columns".to_string() })
-                    .dropdown_menu(move |mut menu, _, _| {
-                        for (i, name, visible) in column_list.iter().cloned() {
-                            let view = view.clone();
-                            menu = menu.item(PopupMenuItem::new(name).checked(visible).on_click(move |_, _, cx| {
-                                view.update(cx, |this, cx| this.toggle_column(i, cx)).ok();
-                            }));
-                        }
-                        menu
-                    });
+                let columns = self.render_columns_list(column_list, hidden, theme.link, theme.border, cx);
                 let pending_bar = (pending > 0 || self.applying).then(|| {
                     h_flex()
                         .gap_1()
@@ -1585,7 +1676,7 @@ impl QueryTab {
                     .text_color(theme.muted_foreground)
                     .border_t_1()
                     .border_color(theme.border)
-                    .child(div().flex_1().child(format!("{shown} of {total} rows")))
+                    .child(div().flex_1().child(format!("{shown} of {total} {}", if doc_lines.is_some() { "documents" } else { "rows" })))
                     .child(
                         Button::new("page-prev")
                             .ghost()
@@ -1639,13 +1730,17 @@ impl QueryTab {
                             })
                             .child(div().flex_1().min_w_0().children(editable))
                             .children(pending_bar)
+                            // The documents use the grid's sort, set from its headers.
+                            .when_some(sort_label.filter(|_| doc_lines.is_some()), |el, label| {
+                                el.child(div().flex_shrink_0().child(format!("Sorted by {label}")))
+                            })
+                            .child(
+                                div().w(px(200.)).child(
+                                    Input::new(&self.filter).xsmall().prefix(Icon::new(Lucide::Funnel).xsmall().text_color(theme.muted_foreground)).cleanable(true),
+                                ),
+                            )
                             .when(doc_lines.is_none(), |el| {
-                                el.child(
-                                    div().w(px(200.)).child(
-                                        Input::new(&self.filter).xsmall().prefix(Icon::new(Lucide::Funnel).xsmall().text_color(theme.muted_foreground)).cleanable(true),
-                                    ),
-                                )
-                                .child(columns)
+                                el.child(columns)
                                 .child(
                                     h_flex()
                                         .id("shortcuts")
@@ -1658,7 +1753,7 @@ impl QueryTab {
                             }),
                     )
                     .child(match doc_lines {
-                        Some((count, lines)) => {
+                        Some(lines) => {
                             let view = cx.entity().downgrade();
                             let on_toggle: crate::documents::OnToggle = Rc::new(move |path, cx| {
                                 view.update(cx, |this, cx| this.toggle_doc(path, cx)).ok();
@@ -1667,17 +1762,7 @@ impl QueryTab {
                                 .flex_1()
                                 .min_h_0()
                                 .child(div().flex_1().min_h_0().child(crate::documents::view(lines, on_toggle, cx)))
-                                .child(
-                                    h_flex()
-                                        .h(px(30.))
-                                        .flex_shrink_0()
-                                        .px_3()
-                                        .text_xs()
-                                        .text_color(theme.muted_foreground)
-                                        .border_t_1()
-                                        .border_color(theme.border)
-                                        .child(format!("{count} documents")),
-                                )
+                                .child(footer)
                                 .into_any_element()
                         }
                         None => v_flex()

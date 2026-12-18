@@ -29,12 +29,15 @@ pub struct Line {
     pub body: Body,
 }
 
-/// The visible rows: documents start open, nested nodes closed; a path in
-/// `toggled` flips that.
-pub fn flatten(docs: &[DocValue], toggled: &HashSet<String>) -> Vec<Line> {
+/// The visible rows of the documents at `rows` (indices into `docs`, in the
+/// order shown, as the grid's filter, sort and page leave them): documents
+/// start open, nested nodes closed; a path in `toggled` flips that.
+pub fn flatten(docs: &[DocValue], rows: &[usize], toggled: &HashSet<String>) -> Vec<Line> {
     let mut out = vec![];
-    for (i, d) in docs.iter().enumerate() {
-        push(&mut out, i.to_string(), 0, format!("Document {}", i + 1), d, toggled);
+    for &i in rows {
+        if let Some(d) = docs.get(i) {
+            push(&mut out, i.to_string(), 0, format!("Document {}", i + 1), d, toggled);
+        }
     }
     out
 }
@@ -158,15 +161,23 @@ mod tests {
             ("empty".into(), DocValue::Object(vec![])),
         ])];
         let keys = |lines: &[Line]| lines.iter().map(|l| l.key.clone()).collect::<Vec<_>>();
-        let closed = flatten(&docs, &HashSet::new());
+        let closed = flatten(&docs, &[0], &HashSet::new());
         assert_eq!(keys(&closed), vec!["Document 1", "\"_id\"", "items", "empty"]);
         assert_eq!(closed[2].body, Body::Node { label: "Array [1]".into(), open: false });
 
-        let opened = flatten(&docs, &HashSet::from(["0/items".to_string(), "0/empty".to_string()]));
+        let opened = flatten(&docs, &[0], &HashSet::from(["0/items".to_string(), "0/empty".to_string()]));
         assert_eq!(keys(&opened), vec!["Document 1", "\"_id\"", "items", "\"0\"", "empty", ""]);
         assert_eq!(opened[5].body, Body::Scalar { text: "{}".into(), kind: "" });
 
-        let folded = flatten(&docs, &HashSet::from(["0".to_string()]));
+        let folded = flatten(&docs, &[0], &HashSet::from(["0".to_string()]));
         assert_eq!(keys(&folded), vec!["Document 1"]);
+    }
+
+    #[test]
+    fn shows_only_the_given_documents_in_their_order() {
+        let docs: Vec<DocValue> = (0..3).map(|i| DocValue::Object(vec![("n".into(), s(&i.to_string(), "Int32"))])).collect();
+        let lines = flatten(&docs, &[2, 0, 7], &HashSet::new());
+        let heads: Vec<_> = lines.iter().filter(|l| l.depth == 0).map(|l| (l.key.clone(), l.path.clone())).collect();
+        assert_eq!(heads, vec![("Document 3".to_string(), "2".to_string()), ("Document 1".to_string(), "0".to_string())], "numbered and keyed by the result row; rows past the documents are skipped");
     }
 }
