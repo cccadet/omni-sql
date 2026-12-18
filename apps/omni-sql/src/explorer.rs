@@ -4,27 +4,34 @@
 //! are added when a table is expanded, so large catalogs stay cheap.
 //! Connections themselves are picked and managed from the title bar.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::list::ListItem;
-use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::tree::{tree, TreeEvent, TreeItem, TreeState};
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _, WindowExt as _};
 use gpui_kit::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use omni_core::{DefinitionKind, Dialect, RelationKind};
 use omni_engine::Engine;
 
 const SEP: char = '\u{1}';
+/// Objects shown per list before "Show more": a schema can hold thousands.
+const PAGE: usize = 100;
+/// S3 table formats as the engine names them (`<format> · <uri>`), with the
+/// code a relation's id carries.
+const S3_FORMATS: [(&str, &str); 5] = [("Delta", "d"), ("Parquet", "p"), ("CSV", "c"), ("DuckLake", "l"), ("Iceberg", "i")];
 
 pub enum ExplorerEvent {
     /// Open a new tab with this SQL on this connection.
     NewQuery { conn: String, title: String, sql: String },
     NewConnection,
+    /// Open the connection dialog (to map a DuckLake catalog).
+    EditConnection(String),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -36,6 +43,8 @@ enum Node {
     Function(String, String, String),
     Column,
     Placeholder(String),
+    /// "Show more" under a category: the category's id.
+    More(SharedString),
 }
 
 fn parse(id: &str) -> Node {
@@ -51,8 +60,53 @@ fn parse(id: &str) -> Node {
         ),
         ["f", c, s, f] => Node::Function(c.to_string(), s.to_string(), f.to_string()),
         ["x", c] => Node::Placeholder(c.to_string()),
+        ["m", c, s, k] => Node::More(format!("g{SEP}{c}{SEP}{s}{SEP}{k}").into()),
         _ => Node::Column,
     }
+}
+
+/// The S3 format of a relation whose description is `<format> · <uri>`.
+fn s3_format(description: Option<&str>) -> Option<&'static str> {
+    let name = description?.split(" · ").next()?;
+    S3_FORMATS.iter().find(|(f, _)| *f == name).map(|(f, _)| *f)
+}
+
+fn format_icon(code: &str) -> Option<Lucide> {
+    Some(match code {
+        "d" => Lucide::Triangle,
+        "p" => Lucide::Columns3,
+        "c" => Lucide::FileSpreadsheet,
+        "l" => Lucide::Bird,
+        "i" => Lucide::Snowflake,
+        _ => return None,
+    })
+}
+
+/// DuckLake candidate prefixes by bucket, with the prefix they share when it
+/// goes deeper than the bucket (as the old explorer's dialog).
+fn group_ducklake(prefixes: &[String]) -> Vec<(String, String, Vec<String>)> {
+    let mut by_bucket: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    for p in prefixes {
+        let Some(rest) = p.strip_prefix("s3://") else { continue };
+        let bucket = format!("s3://{}", rest.split('/').next().unwrap_or(rest));
+        by_bucket.entry(bucket).or_default().push(p.clone());
+    }
+    by_bucket
+        .into_iter()
+        .map(|(bucket, mut items)| {
+            items.sort();
+            items.dedup();
+            let mut common: Vec<&str> = items[0].split('/').collect();
+            for item in &items[1..] {
+                let parts: Vec<&str> = item.split('/').collect();
+                let n = common.iter().zip(&parts).take_while(|(a, b)| a == b).count();
+                common.truncate(n);
+            }
+            // "s3:", "", bucket: anything longer is below the bucket.
+            let prefix = if common.len() > 3 { common.join("/") } else { bucket.clone() };
+            (bucket, prefix, items)
+        })
+        .collect()
 }
 
 /// Opens generated SQL in a new tab on `conn`.
@@ -82,6 +136,10 @@ pub struct Explorer {
     loading: HashSet<String>,
     datasets: Vec<omni_engine::omni_analysis::DatasetRef>,
     analysis_open: bool,
+    /// Objects shown per category list (its id), past the first page.
+    limits: HashMap<SharedString, usize>,
+    /// The S3 format the tables are filtered to.
+    format_filter: Option<&'static str>,
     _subs: Vec<Subscription>,
 }
 
@@ -125,6 +183,8 @@ impl Explorer {
             loading: HashSet::new(),
             datasets: vec![],
             analysis_open: false,
+            limits: HashMap::new(),
+            format_filter: None,
             _subs: subs,
         };
         this.load_datasets(cx);
@@ -136,6 +196,7 @@ impl Explorer {
     pub fn set_active(&mut self, conn: Option<String>, cx: &mut Context<Self>) {
         if self.active != conn {
             self.active = conn;
+            self.format_filter = None;
             self.rebuild(cx);
         }
     }
@@ -165,12 +226,16 @@ impl Explorer {
                 let matches = |name: &str, cols: &[omni_core::ColumnMeta]| {
                     filter.is_empty() || name.to_lowercase().contains(&filter) || cols.iter().any(|col| col.name.to_lowercase().contains(&filter))
                 };
+                let format_filter = self.format_filter.filter(|_| c.dialect == Dialect::S3);
                 let relations = |kind: RelationKind| -> Vec<TreeItem> {
                     s.relations
                         .iter()
                         .filter(|r| r.kind == kind && matches(&r.name, &r.columns))
+                        .filter(|r| format_filter.is_none_or(|f| s3_format(r.description.as_deref()) == Some(f)))
                         .map(|r| {
-                            let k = if r.kind == RelationKind::View { "v" } else { "t" };
+                            // S3 tables carry their format's code, for the icon.
+                            let format = s3_format(r.description.as_deref()).and_then(|f| S3_FORMATS.iter().find(|(n, _)| *n == f)).map(|(_, code)| *code);
+                            let k = if r.kind == RelationKind::View { "v" } else { format.unwrap_or("t") };
                             let rid = id(&["r", &c.id, &s.name, &r.name, k]);
                             let open = self.expanded.contains(&rid);
                             let cols: Vec<TreeItem> = if open {
@@ -201,14 +266,21 @@ impl Explorer {
                     .filter(|f| filter.is_empty() || f.name.to_lowercase().contains(&filter))
                     .map(|f| TreeItem::new(id(&["f", &c.id, &s.name, &f.name]), f.name.clone()))
                     .collect();
-                if !filter.is_empty() && tables.is_empty() && views.is_empty() && functions.is_empty() {
+                if (!filter.is_empty() || format_filter.is_some()) && tables.is_empty() && views.is_empty() && functions.is_empty() {
                     continue;
                 }
                 let mut groups = Vec::new();
-                for (k, label, children) in [("t", "Tables", tables), ("v", "Views", views), ("f", "Functions", functions)] {
+                for (k, label, mut children) in [("t", "Tables", tables), ("v", "Views", views), ("f", "Functions", functions)] {
                     let gid = id(&["g", &c.id, &s.name, k]);
                     let open = !filter.is_empty() || self.expanded.contains(&gid);
-                    groups.push(TreeItem::new(gid, format!("{label} ({})", children.len())).folder(true).children(children).expanded(open));
+                    let total = children.len();
+                    let limit = self.limits.get(&gid).copied().unwrap_or(PAGE);
+                    if total > limit {
+                        children.truncate(limit);
+                        let rest = total - limit;
+                        children.push(TreeItem::new(id(&["m", &c.id, &s.name, k]), format!("Show {} more of {rest}", rest.min(PAGE))));
+                    }
+                    groups.push(TreeItem::new(gid, format!("{label} ({total})")).folder(true).children(children).expanded(open));
                 }
                 // A connection with one schema starts open; others are remembered.
                 let open = !filter.is_empty() || self.expanded.contains(&sid) || (single && !self.collapsed.contains(&sid));
@@ -240,6 +312,145 @@ impl Explorer {
             .ok();
         })
         .detach();
+    }
+
+    /// The sync button: asks first, except for DuckDB and S3, whose catalogs
+    /// are local or a bucket listing (as the old app).
+    fn confirm_refresh(&mut self, conn: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.engine.connection(&conn).is_some_and(|c| matches!(c.dialect, Dialect::DuckDb | Dialect::S3)) {
+            self.refresh(conn, window, cx);
+            return;
+        }
+        let this = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let (this, conn) = (this.clone(), conn.clone());
+            alert
+                .title("Refresh metadata")
+                .description("Do you want to force refresh this connection's metadata?")
+                .footer(
+                    h_flex()
+                        .gap_2()
+                        .justify_end()
+                        .child(Button::new("refresh-cancel").outline().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
+                        .child(Button::new("refresh-ok").primary().label("Refresh").on_click(move |_, window, cx| {
+                            window.close_dialog(cx);
+                            this.update(cx, |this, cx| this.refresh(conn.clone(), window, cx)).ok();
+                        })),
+                )
+        });
+    }
+
+    /// The prefixes with DuckLake data and no catalog, by bucket.
+    fn show_ducklake(&mut self, conn: String, window: &mut Window, cx: &mut Context<Self>) {
+        let groups = group_ducklake(&self.engine.catalog_notes(&conn).ducklake_candidates);
+        let this = cx.entity().downgrade();
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let muted = cx.theme().muted_foreground;
+            let (this, conn) = (this.clone(), conn.clone());
+            dialog
+                .title("Possible DuckLake prefixes")
+                .width(px(720.))
+                .child(
+                    v_flex()
+                        .id("ducklake-groups")
+                        .gap_3()
+                        .max_h(px(420.))
+                        .overflow_y_scroll()
+                        .child(div().text_sm().text_color(muted).child("Map a catalog to the lake root to identify its tables. Prefixes covered by a catalog leave this list."))
+                        .children(groups.iter().map(|(bucket, common, prefixes)| {
+                            v_flex()
+                                .gap_1()
+                                .child(div().font_weight(FontWeight::SEMIBOLD).child(format!("{bucket} ({})", prefixes.len())))
+                                .when(common != bucket && prefixes.len() > 1, |el| el.child(div().text_sm().text_color(muted).child(format!("Common prefix: {common}"))))
+                                .children(prefixes.iter().map(|p| div().pl_3().text_xs().font_family("monospace").child(p.clone())))
+                        })),
+                )
+                .footer(
+                    h_flex()
+                        .gap_2()
+                        .justify_end()
+                        .child(Button::new("ducklake-close").outline().label("Close").on_click(|_, window, cx| window.close_dialog(cx)))
+                        .child(Button::new("ducklake-configure").primary().label("Configure catalog").on_click(move |_, window, cx| {
+                            window.close_dialog(cx);
+                            this.update(cx, |_, cx| cx.emit(ExplorerEvent::EditConnection(conn.clone()))).ok();
+                        })),
+                )
+        });
+    }
+
+    /// Warnings over the search for S3: a listing cut short, DuckLake data
+    /// with no catalog (where the old explorer showed them).
+    fn render_s3_notes(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let conn = self.active.clone()?;
+        if self.engine.connection(&conn)?.dialect != Dialect::S3 {
+            return None;
+        }
+        let notes = self.engine.catalog_notes(&conn);
+        if !notes.truncated && notes.ducklake_candidates.is_empty() {
+            return None;
+        }
+        let theme = cx.theme();
+        let row = || h_flex().gap_2().items_start().px_2().py_1().rounded(theme.radius).bg(theme.warning.opacity(0.12)).text_xs();
+        let warn = || Icon::new(Lucide::TriangleAlert).xsmall().text_color(theme.warning);
+        Some(
+            v_flex()
+                .gap_1()
+                .px_2()
+                .pb_2()
+                .when(notes.truncated, |el| {
+                    el.child(row().child(warn()).child(div().flex_1().child("The S3 listing hit its size limit, so some tables may be missing.")))
+                })
+                .when(!notes.ducklake_candidates.is_empty(), |el| {
+                    let count = notes.ducklake_candidates.len();
+                    el.child(
+                        row()
+                            .items_center()
+                            .child(warn())
+                            .child(div().flex_1().min_w_0().child(format!("{count} possible DuckLake prefixes without a catalog")))
+                            .child(Button::new("ducklake-view").ghost().xsmall().label("View").on_click(cx.listener(move |this, _, window, cx| {
+                                this.show_ducklake(conn.clone(), window, cx);
+                            }))),
+                    )
+                })
+                .into_any_element(),
+        )
+    }
+
+    /// The S3 format filter beside the search.
+    fn render_format_filter(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let conn = self.active.as_ref()?;
+        if self.engine.connection(conn)?.dialect != Dialect::S3 {
+            return None;
+        }
+        let current = self.format_filter;
+        let view = cx.entity().downgrade();
+        let tip = format!("Format: {}", current.unwrap_or("All formats"));
+        Some(
+            Button::new("format-filter")
+                .ghost()
+                .small()
+                .icon(Icon::new(Lucide::Funnel))
+                .when(current.is_some(), |b| b.selected(true))
+                .tooltip(tip)
+                .dropdown_menu(move |menu, _, _| {
+                    let set = |format: Option<&'static str>| {
+                        let view = view.clone();
+                        move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                            view.update(cx, |this, cx| {
+                                this.format_filter = format;
+                                this.rebuild(cx);
+                            })
+                            .ok();
+                        }
+                    };
+                    let mut menu = menu.item(PopupMenuItem::new("All formats").checked(current.is_none()).on_click(set(None)));
+                    for (name, _) in S3_FORMATS {
+                        menu = menu.item(PopupMenuItem::new(name).checked(current == Some(name)).on_click(set(Some(name))));
+                    }
+                    menu
+                })
+                .into_any_element(),
+        )
     }
 
     /// Reloads the tables of the DuckDB and S3 connections already loaded,
@@ -393,6 +604,10 @@ impl Explorer {
     fn activate(&mut self, node_id: &str, double: bool, window: &mut Window, cx: &mut Context<Self>) {
         match parse(node_id) {
             Node::Placeholder(c) => self.refresh(c, window, cx),
+            Node::More(gid) => {
+                *self.limits.entry(gid).or_insert(PAGE) += PAGE;
+                self.rebuild(cx);
+            }
             Node::Relation(c, s, r, _) if double => {
                 let dialect = self.engine.connection(&c).map_or(Dialect::Postgres, |x| x.dialect);
                 cx.emit(ExplorerEvent::NewQuery { conn: c, title: r.clone(), sql: Self::select_sql(dialect, &s, &r) });
@@ -441,7 +656,7 @@ impl Explorer {
                         .icon(IconName::RefreshCw)
                         .loading(loading)
                         .tooltip("Sync metadata")
-                        .on_click(cx.listener(move |this, _, window, cx| this.refresh(conn.clone(), window, cx))),
+                        .on_click(cx.listener(move |this, _, window, cx| this.confirm_refresh(conn.clone(), window, cx))),
                 )
             })
     }
@@ -556,14 +771,21 @@ impl Render for Explorer {
                             Node::Category(.., 'f') => Icon::new(Lucide::SquareFunction),
                             Node::Category(..) => Icon::new(Lucide::Grid3x3),
                             Node::Relation(.., RelationKind::View) => Icon::new(IconName::Eye),
-                            Node::Relation(..) => Icon::new(Lucide::Table),
+                            // An S3 table's id ends with its format's code.
+                            Node::Relation(..) => Icon::new(item.id.rsplit(SEP).next().and_then(format_icon).unwrap_or(Lucide::Table)),
                             Node::Function(..) => Icon::new(Lucide::SquareFunction),
                             Node::Column => Icon::new(IconName::Minus),
                             Node::Placeholder(_) => Icon::new(IconName::RefreshCw),
+                            Node::More(_) => Icon::new(IconName::Ellipsis),
                         };
+                        let format = matches!(node, Node::Relation(..))
+                            .then(|| item.id.rsplit(SEP).next().and_then(|code| S3_FORMATS.iter().find(|(_, c)| *c == code)).map(|(name, _)| *name))
+                            .flatten();
                         let node_id = item.id.clone();
                         let view = view.clone();
                         let bold = matches!(node, Node::Schema(..));
+                        let more = matches!(node, Node::More(_));
+                        let muted = cx.theme().muted_foreground;
                         ListItem::new(ix)
                             .pl(px(8. + entry.depth() as f32 * 14.))
                             .child(
@@ -571,8 +793,10 @@ impl Render for Explorer {
                                     .gap_1p5()
                                     .text_sm()
                                     .when(bold, |el| el.font_weight(FontWeight::SEMIBOLD))
-                                    .child(icon.small().text_color(cx.theme().muted_foreground))
-                                    .child(item.label.clone()),
+                                    .when(more, |el| el.text_color(muted))
+                                    .child(icon.small().text_color(muted))
+                                    .child(item.label.clone())
+                                    .when_some(format, |el, f| el.child(div().text_xs().text_color(muted).child(f))),
                             )
                             .on_click(move |event: &ClickEvent, window, cx| {
                                 let double = event.click_count() >= 2;
@@ -672,13 +896,49 @@ impl Render for Explorer {
                 )
                 .into_any_element()
         };
+        let notes = self.render_s3_notes(cx);
+        let format_filter = self.render_format_filter(cx);
         v_flex()
             .size_full()
             .child(header)
+            .children(notes)
             .when(self.active.is_some(), |el| {
-                el.child(div().px_2().pb_2().child(Input::new(&self.filter).small().cleanable(true).prefix(Icon::new(Lucide::Search).small()).suffix(div().text_xs().text_color(cx.theme().muted_foreground).child("Ctrl+P"))))
+                el.child(
+                    h_flex()
+                        .gap_1()
+                        .px_2()
+                        .pb_2()
+                        .child(div().flex_1().min_w_0().child(Input::new(&self.filter).small().cleanable(true).prefix(Icon::new(Lucide::Search).small()).suffix(div().text_xs().text_color(cx.theme().muted_foreground).child("Ctrl+P"))))
+                        .children(format_filter),
+                )
             })
             .child(body)
             .child(analysis)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{group_ducklake, s3_format};
+
+    #[test]
+    fn ducklake_prefixes_group_by_bucket_with_their_common_prefix() {
+        let prefixes: Vec<String> = ["s3://b/lake/main/orders", "s3://a/x", "s3://b/lake/main/items", "s3://b/lake/main/orders"]
+            .map(String::from)
+            .to_vec();
+        let groups = group_ducklake(&prefixes);
+        assert_eq!(groups.len(), 2);
+        assert_eq!((groups[0].0.as_str(), groups[0].1.as_str()), ("s3://a", "s3://a/x"));
+        assert_eq!(groups[0].2, ["s3://a/x"]);
+        assert_eq!(groups[1].1, "s3://b/lake/main");
+        assert_eq!(groups[1].2, ["s3://b/lake/main/items", "s3://b/lake/main/orders"]);
+    }
+
+    #[test]
+    fn s3_tables_are_known_by_the_format_in_their_description() {
+        assert_eq!(s3_format(Some("Delta · s3://b/t")), Some("Delta"));
+        assert_eq!(s3_format(Some("DuckLake · s3://b/l")), Some("DuckLake"));
+        assert_eq!(s3_format(Some("a comment")), None);
+        assert_eq!(s3_format(None), None);
     }
 }

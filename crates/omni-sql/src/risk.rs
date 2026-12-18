@@ -168,6 +168,26 @@ pub fn analyze_risk(sql: &str, dialect: Dialect) -> RiskAnalysis {
     RiskAnalysis { findings }
 }
 
+/// True when `sql` has a statement that changes the catalog (creates,
+/// alters, drops or renames objects), so cached metadata goes stale.
+pub fn changes_schema(sql: &str, dialect: Dialect) -> bool {
+    if dialect == Dialect::MongoDb {
+        let v: serde_json::Value = serde_json::from_str(sql).unwrap_or_default();
+        let op = v.get("operation").and_then(|o| o.as_str()).unwrap_or("").to_ascii_lowercase();
+        return op.starts_with("create") || op.starts_with("drop") || op.starts_with("rename");
+    }
+    let d = SqlDialect::get(dialect);
+    split(sql, d).iter().any(|st| {
+        let tokens = code(&sql[st.range.clone()], d);
+        let lead = word(tokens.first()).map(str::to_ascii_uppercase);
+        match lead.as_deref() {
+            Some("CREATE" | "ALTER" | "DROP" | "RENAME" | "COMMENT" | "ATTACH" | "DETACH") => true,
+            Some("EXEC" | "EXECUTE") => tokens.get(1).is_some_and(|t| t.text.to_ascii_lowercase().ends_with("sp_rename")),
+            _ => false,
+        }
+    })
+}
+
 const READ_LEADS: &[&str] = &["SELECT", "WITH", "VALUES", "TABLE", "SHOW", "DESCRIBE", "DESC", "EXPLAIN"];
 const NON_READ: &[&str] = &[
     "INSERT", "UPDATE", "DELETE", "MERGE", "UPSERT", "REPLACE", "TRUNCATE", "DROP", "CREATE", "ALTER", "RENAME", "GRANT",
@@ -240,6 +260,20 @@ pub fn check_read_only(sql: &str, dialect: Dialect) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn schema_changes_are_statements_that_create_alter_drop_or_rename() {
+        let pg = Dialect::Postgres;
+        assert!(changes_schema("SELECT 1; CREATE TABLE t (id int)", pg));
+        assert!(changes_schema("alter table t add column x int", pg));
+        assert!(changes_schema("DROP VIEW v", pg));
+        assert!(changes_schema("EXEC sp_rename 'a', 'b'", Dialect::SqlServer));
+        assert!(!changes_schema("SELECT 'create table x'", pg));
+        assert!(!changes_schema("INSERT INTO t VALUES (1); UPDATE t SET x = 1", pg));
+        assert!(!changes_schema("-- drop table t\nSELECT 1", pg));
+        assert!(changes_schema(r#"{"collection":"c","operation":"drop"}"#, Dialect::MongoDb));
+        assert!(!changes_schema(r#"{"collection":"c","operation":"find"}"#, Dialect::MongoDb));
+    }
+
     #[test]
     fn names_the_target_object_only() {
         let a = analyze_risk("update orders set total = 0", omni_core::Dialect::Postgres);

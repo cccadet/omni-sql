@@ -49,6 +49,8 @@ pub enum QueryTabEvent {
     ColumnComment,
     /// Open a saved `.sql` file in a new tab.
     OpenFile { title: String, sql: String, path: String },
+    /// A finished run changed the catalog of this connection (DDL).
+    SchemaChanged(String),
 }
 
 /// Where a result goes in local analysis.
@@ -751,14 +753,22 @@ impl QueryTab {
         cx.notify();
         let started = std::time::Instant::now();
         let mut announced = false;
+        // DDL makes the explorer's catalog stale: reload it once the run ends.
+        let mut ddl = omni_sql::changes_schema(&sql, self.dialect());
         cx.spawn_in(window, async move |this, cx| {
             while rx.next().await.is_some() {
                 // Coalesce bursts of progress into one repaint.
                 while rx.try_recv().is_ok() {}
                 let updated = this.update_in(cx, |this, window, cx| {
                     this.refresh_results(window, cx);
-                    // A long run that finished while the window was in the background.
                     let results = this.results();
+                    if ddl && !results.is_empty() && !this.running() {
+                        ddl = false;
+                        if results.iter().any(|r| matches!(r.state(), ResultState::Done | ResultState::Truncated)) {
+                            cx.emit(QueryTabEvent::SchemaChanged(conn.clone()));
+                        }
+                    }
+                    // A long run that finished while the window was in the background.
                     if !announced && !results.is_empty() && !this.running() && started.elapsed() >= crate::notify::LONG_QUERY {
                         announced = true;
                         let failed = results.iter().any(|r| matches!(r.state(), ResultState::Failed(_)));

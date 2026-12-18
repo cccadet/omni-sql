@@ -35,6 +35,7 @@ struct ConnEntry {
     password: Mutex<Option<Option<String>>>,
     catalog: RwLock<Arc<Catalog>>,
     synced_at: RwLock<Option<i64>>,
+    notes: RwLock<CatalogNotes>,
     meta: Session,
     sessions: Mutex<HashMap<String, Session>>,
 }
@@ -169,6 +170,7 @@ impl Engine {
             password: Mutex::new(None),
             catalog: RwLock::new(Arc::new(catalog)),
             synced_at: RwLock::new(synced),
+            notes: Default::default(),
             meta: Default::default(),
             sessions: Default::default(),
         });
@@ -267,6 +269,12 @@ impl Engine {
 
     pub fn synced_at(&self, id: &str) -> Option<i64> {
         self.entry(id).ok().and_then(|e| *e.synced_at.read())
+    }
+
+    /// What the last metadata refresh of this session found but the catalog
+    /// cannot show (an S3 listing cut short, unmapped DuckLake data).
+    pub fn catalog_notes(&self, id: &str) -> CatalogNotes {
+        self.entry(id).map(|e| e.notes.read().clone()).unwrap_or_default()
     }
 
     fn params(&self, e: &ConnEntry) -> Result<ConnectParams> {
@@ -378,16 +386,18 @@ impl Engine {
             let schemas_filter = params.config.schemas.clone();
             let mut guard = this.ensure(params.clone(), &e.meta).await?;
             let conn = guard.as_mut().unwrap();
-            let meta = match conn.introspect(&schemas_filter).await {
-                Ok(m) => m,
+            let (meta, notes) = match conn.introspect(&schemas_filter).await {
+                Ok(m) => (m, conn.catalog_notes()),
                 Err(err) => {
                     // A dropped connection: reconnect once.
                     *guard = None;
                     drop(guard);
                     let mut guard = this.ensure(params, &e.meta).await.context(format!("{err:#}"))?;
-                    guard.as_mut().unwrap().introspect(&schemas_filter).await?
+                    let conn = guard.as_mut().unwrap();
+                    (conn.introspect(&schemas_filter).await?, conn.catalog_notes())
                 }
             };
+            *e.notes.write() = notes;
             let count = meta.iter().map(|s| s.relations.len()).sum();
             this.store.save_metadata(&id, &meta, schemas_filter.is_empty())?;
             let (all, synced) = this.store.metadata(&id)?;

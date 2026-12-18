@@ -226,6 +226,7 @@ impl Workspace {
                 cx.notify();
             }
             QueryTabEvent::DatasetsChanged => this.explorer.update(cx, |e, cx| e.refresh_analysis(window, cx)),
+            QueryTabEvent::SchemaChanged(conn) => this.explorer.update(cx, |e, cx| e.refresh(conn.clone(), window, cx)),
             QueryTabEvent::OpenHistory => this.open_history(window, cx),
             QueryTabEvent::ColumnComment => cx.notify(),
             QueryTabEvent::OpenFile { title, sql, path } => {
@@ -491,6 +492,7 @@ impl Workspace {
                 self.focus_active(window, cx);
             }
             ExplorerEvent::NewConnection => self.open_connection_dialog(None, Mode::New, window, cx),
+            ExplorerEvent::EditConnection(id) => self.open_connection_dialog(Some(id.clone()), Mode::Edit, window, cx),
         }
         cx.notify();
     }

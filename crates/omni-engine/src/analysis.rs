@@ -231,7 +231,7 @@ impl Driver for AnalysisDriver {
             Dialect::S3 => {
                 let conns = self.conns.clone();
                 let resolve = move |id: &str| conns.read().get(id).cloned().and_then(|e| crate::connect_params(&e).ok());
-                Ok(Box::new(S3Connection { data: self.data.clone(), settings: S3Settings::from(params, resolve)?, tables: Vec::new() }))
+                Ok(Box::new(S3Connection { data: self.data.clone(), settings: S3Settings::from(params, resolve)?, tables: Vec::new(), notes: CatalogNotes::default() }))
             }
             d => bail!("{} is not an analysis connection", d.label()),
         }
@@ -443,7 +443,7 @@ pub(crate) fn s3_table_info(
     name: &str,
 ) -> Result<omni_analysis::S3TableInfo> {
     let settings = S3Settings::from(params, resolve)?;
-    let tables = S3Connection::discover(&settings)?;
+    let (tables, _) = S3Connection::discover(&settings)?;
     let t = tables
         .iter()
         .find(|t| t.schema == schema && t.name == name)
@@ -475,14 +475,20 @@ struct S3Connection {
     data: Arc<DataEngine>,
     settings: S3Settings,
     tables: Vec<S3Table>,
+    notes: CatalogNotes,
 }
 
 impl S3Connection {
-    fn discover(settings: &S3Settings) -> Result<Vec<S3Table>> {
+    /// The buckets' tables, and whether a listing was cut short and which
+    /// prefixes look like DuckLake data with no catalog configured.
+    fn discover(settings: &S3Settings) -> Result<(Vec<S3Table>, CatalogNotes)> {
         let mut tables = Vec::new();
+        let mut notes = CatalogNotes::default();
         for bucket in &settings.buckets {
             let schema = bucket.trim_start_matches("s3://").to_string();
             let listing = omni_analysis::list_s3_objects(settings.list_request(bucket, "", None)).map_err(|e| anyhow!(e))?;
+            notes.truncated |= listing.truncated;
+            notes.ducklake_candidates.extend(ducklake_candidates(&listing.objects, &settings.ducklake));
             let mut lake_files = HashSet::new();
             for (index, (prefix, catalog)) in settings.ducklake.iter().enumerate() {
                 if !(prefix == bucket || prefix.starts_with(&format!("{bucket}/"))) {
@@ -514,7 +520,9 @@ impl S3Connection {
             }));
         }
         disambiguate(&mut tables);
-        Ok(tables)
+        notes.ducklake_candidates.sort();
+        notes.ducklake_candidates.dedup();
+        Ok((tables, notes))
     }
 
     fn request(&self, op: &str, sql: &str) -> Result<S3CatalogQueryRequest> {
@@ -559,7 +567,7 @@ impl Connection for S3Connection {
     async fn execute(&mut self, sql: &str, out: &ResultSet, cancel: &CancellationToken) -> Result<()> {
         if self.tables.is_empty() {
             let settings = self.settings.clone();
-            self.tables = tokio::task::spawn_blocking(move || Self::discover(&settings)).await??;
+            (self.tables, self.notes) = tokio::task::spawn_blocking(move || Self::discover(&settings)).await??;
         }
         let request = self.request("pending", sql)?;
         let fetches = Arc::new(Mutex::new(Vec::new()));
@@ -593,7 +601,7 @@ impl Connection for S3Connection {
             Ok((tables, local))
         })
         .await??;
-        self.tables = tables;
+        (self.tables, self.notes) = tables;
         let mut schemas: BTreeMap<String, Vec<RelationMeta>> = BTreeMap::new();
         for t in &self.tables {
             schemas.entry(t.schema.clone()).or_default().push(RelationMeta {
@@ -622,6 +630,10 @@ impl Connection for S3Connection {
     async fn explain(&mut self, _sql: &str) -> Result<Plan> {
         bail!("explain is not available for S3 connections")
     }
+
+    fn catalog_notes(&self) -> CatalogNotes {
+        self.notes.clone()
+    }
 }
 
 fn format_name(f: S3Format) -> &'static str {
@@ -632,6 +644,23 @@ fn format_name(f: S3Format) -> &'static str {
         S3Format::Iceberg => "Iceberg",
         S3Format::Ducklake => "DuckLake",
     }
+}
+
+/// Directories holding DuckLake data files (`ducklake-*.parquet`) that no
+/// configured catalog prefix covers: tables the explorer cannot name yet.
+fn ducklake_candidates(objects: &[String], mappings: &[(String, DuckLakeCatalog)]) -> Vec<String> {
+    let mut found: Vec<String> = objects
+        .iter()
+        .filter_map(|uri| {
+            let (dir, name) = uri.rsplit_once('/')?;
+            let lower = name.to_ascii_lowercase();
+            (lower.starts_with("ducklake-") && lower.ends_with(".parquet")).then(|| dir.to_string())
+        })
+        .filter(|dir| !mappings.iter().any(|(prefix, _)| dir == prefix || dir.starts_with(&format!("{prefix}/"))))
+        .collect();
+    found.sort();
+    found.dedup();
+    found
 }
 
 fn file_name(uri: &str) -> String {
