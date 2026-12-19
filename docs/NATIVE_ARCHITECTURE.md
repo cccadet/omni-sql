@@ -168,9 +168,12 @@ services/jvm-sidecar        só JDBC, por stdio
 - Desvios: os tipos da origem para as chaves de tabelas vinculadas vêm do
   metadado `db_type` dos campos Arrow (antes, da resposta do backend). As
   prévias em JSON (`query`, `query_page`, `query_s3`…) continuam no crate,
-  usadas por testes e pelo explain; a grade usa os caminhos Arrow. A edição
-  dos mapeamentos DuckLake no diálogo fica para o layout (conexões antigas
-  mantêm os seus). O JSON e o Parquet do DuckDB vêm de extensões baixadas
+  usadas por testes e pelo explain; a grade usa os caminhos Arrow. Os
+  mapeamentos DuckLake se editam no diálogo da conexão S3 ("DuckLake
+  catalogs": prefixo, catálogo PostgreSQL por conexão salva, SQLite ou DuckDB
+  local ou em `s3://`); "Configure catalog" no aviso do explorer abre o
+  diálogo com um catálogo já preenchido com a raiz sugerida do lake (dois
+  níveis acima de `<schema>/<tabela>`). O JSON e o Parquet do DuckDB vêm de extensões baixadas
   no primeiro uso, como no app antigo.
 
 ## JDBC (JVM)

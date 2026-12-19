@@ -30,8 +30,9 @@ pub enum ExplorerEvent {
     /// Open a new tab with this SQL on this connection.
     NewQuery { conn: String, title: String, sql: String },
     NewConnection,
-    /// Open the connection dialog (to map a DuckLake catalog).
-    EditConnection(String),
+    /// Open the connection dialog with a DuckLake catalog to fill in for each
+    /// suggested lake root.
+    ConfigureDuckLake { conn: String, roots: Vec<String> },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -85,8 +86,16 @@ fn format_icon(code: &str) -> Option<Lucide> {
     })
 }
 
-/// DuckLake candidate prefixes by bucket, with the prefix they share when it
-/// goes deeper than the bucket (as the old explorer's dialog).
+/// The lake root of a directory of DuckLake data files: DuckLake writes them
+/// to `<data path>/<schema>/<table>/`, so two levels up, never above the bucket.
+fn lake_root(dir: &str) -> Vec<&str> {
+    let parts: Vec<&str> = dir.trim_end_matches('/').split('/').collect();
+    // "s3:", "", bucket: anything longer is below the bucket.
+    parts[..parts.len().saturating_sub(2).max(3).min(parts.len())].to_vec()
+}
+
+/// DuckLake candidate prefixes by bucket, with the lake root they share: the
+/// prefix a catalog should map (the old explorer showed the common prefix).
 fn group_ducklake(prefixes: &[String]) -> Vec<(String, String, Vec<String>)> {
     let mut by_bucket: std::collections::BTreeMap<String, Vec<String>> = Default::default();
     for p in prefixes {
@@ -99,15 +108,14 @@ fn group_ducklake(prefixes: &[String]) -> Vec<(String, String, Vec<String>)> {
         .map(|(bucket, mut items)| {
             items.sort();
             items.dedup();
-            let mut common: Vec<&str> = items[0].split('/').collect();
+            let mut common = lake_root(&items[0]);
             for item in &items[1..] {
-                let parts: Vec<&str> = item.split('/').collect();
+                let parts = lake_root(item);
                 let n = common.iter().zip(&parts).take_while(|(a, b)| a == b).count();
                 common.truncate(n);
             }
-            // "s3:", "", bucket: anything longer is below the bucket.
-            let prefix = if common.len() > 3 { common.join("/") } else { bucket.clone() };
-            (bucket, prefix, items)
+            let root = if common.len() > 3 { common.join("/") } else { bucket.clone() };
+            (bucket, root, items)
         })
         .collect()
 }
@@ -363,10 +371,11 @@ impl Explorer {
     /// The prefixes with DuckLake data and no catalog, by bucket.
     fn show_ducklake(&mut self, conn: String, window: &mut Window, cx: &mut Context<Self>) {
         let groups = group_ducklake(&self.engine.catalog_notes(&conn).ducklake_candidates);
+        let roots: Vec<String> = groups.iter().map(|(_, root, _)| root.clone()).collect();
         let this = cx.entity().downgrade();
         window.open_dialog(cx, move |dialog, _, cx| {
             let muted = cx.theme().muted_foreground;
-            let (this, conn) = (this.clone(), conn.clone());
+            let (this, conn, roots) = (this.clone(), conn.clone(), roots.clone());
             dialog
                 .title("Possible DuckLake prefixes")
                 .width(px(720.))
@@ -381,7 +390,7 @@ impl Explorer {
                             v_flex()
                                 .gap_1()
                                 .child(div().font_weight(FontWeight::SEMIBOLD).child(format!("{bucket} ({})", prefixes.len())))
-                                .when(common != bucket && prefixes.len() > 1, |el| el.child(div().text_sm().text_color(muted).child(format!("Common prefix: {common}"))))
+                                .child(div().text_sm().text_color(muted).child(format!("Lake root: {common}")))
                                 .children(prefixes.iter().map(|p| div().pl_3().text_xs().font_family("monospace").child(p.clone())))
                         })),
                 )
@@ -392,7 +401,7 @@ impl Explorer {
                         .child(Button::new("ducklake-close").outline().label("Close").on_click(|_, window, cx| window.close_dialog(cx)))
                         .child(Button::new("ducklake-configure").primary().label("Configure catalog").on_click(move |_, window, cx| {
                             window.close_dialog(cx);
-                            this.update(cx, |_, cx| cx.emit(ExplorerEvent::EditConnection(conn.clone()))).ok();
+                            this.update(cx, |_, cx| cx.emit(ExplorerEvent::ConfigureDuckLake { conn: conn.clone(), roots: roots.clone() })).ok();
                         })),
                 )
         });
@@ -979,16 +988,19 @@ mod tests {
     use super::{group_ducklake, s3_format};
 
     #[test]
-    fn ducklake_prefixes_group_by_bucket_with_their_common_prefix() {
-        let prefixes: Vec<String> = ["s3://b/lake/main/orders", "s3://a/x", "s3://b/lake/main/items", "s3://b/lake/main/orders"]
+    fn ducklake_prefixes_group_by_bucket_with_their_lake_root() {
+        let prefixes: Vec<String> = ["s3://b/lake/main/orders", "s3://a/x", "s3://b/lake/main/items", "s3://b/lake/main/orders", "s3://b/lake/sales/x"]
             .map(String::from)
             .to_vec();
         let groups = group_ducklake(&prefixes);
         assert_eq!(groups.len(), 2);
-        assert_eq!((groups[0].0.as_str(), groups[0].1.as_str()), ("s3://a", "s3://a/x"));
+        // `<root>/<schema>/<table>`: a directory right under the bucket has the bucket as root.
+        assert_eq!((groups[0].0.as_str(), groups[0].1.as_str()), ("s3://a", "s3://a"));
         assert_eq!(groups[0].2, ["s3://a/x"]);
-        assert_eq!(groups[1].1, "s3://b/lake/main");
-        assert_eq!(groups[1].2, ["s3://b/lake/main/items", "s3://b/lake/main/orders"]);
+        assert_eq!(groups[1].1, "s3://b/lake");
+        assert_eq!(groups[1].2, ["s3://b/lake/main/items", "s3://b/lake/main/orders", "s3://b/lake/sales/x"]);
+        let fixture = group_ducklake(&["s3://omni-test/ducklake/data/main/orders".to_string()]);
+        assert_eq!(fixture[0].1, "s3://omni-test/ducklake/data");
     }
 
     #[test]
