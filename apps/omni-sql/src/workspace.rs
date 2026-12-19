@@ -481,7 +481,14 @@ impl Workspace {
                 self.focus_active(window, cx);
             }
             ExplorerEvent::NewConnection => self.open_connection_dialog(None, Mode::New, window, cx),
-            ExplorerEvent::EditConnection(id) => self.open_connection_dialog(Some(id.clone()), Mode::Edit, window, cx),
+            ExplorerEvent::ConfigureDuckLake { conn, roots } => {
+                let existing = self.engine.connection(conn);
+                let workspace = cx.entity().downgrade();
+                let form = ConnectionDialog::open(self.engine.clone(), existing, Mode::Edit, window, cx, move |saved, window, cx| {
+                    workspace.update(cx, |this, cx| this.connection_saved(saved, window, cx)).ok();
+                });
+                form.update(cx, |f, cx| f.suggest_ducklake(roots, window, cx));
+            }
         }
         cx.notify();
     }
@@ -490,26 +497,26 @@ impl Workspace {
         let existing = id.and_then(|id| self.engine.connection(&id));
         let workspace = cx.entity().downgrade();
         ConnectionDialog::open(self.engine.clone(), existing, mode, window, cx, move |saved, window, cx| {
-            workspace
-                .update(cx, |this, cx| {
-                    // A new connection becomes the active tab's when it has none.
-                    if let Some(tab) = this.tabs.get(this.active)
-                        && tab.read(cx).connection().is_none() {
-                            tab.update(cx, |t, cx| t.set_connection(Some(saved.clone()), window, cx));
-                        }
-                    // Edited settings: ask again whether it answers.
-                    if this.followed.as_deref() == Some(saved.as_str()) {
-                        this.check_health(saved.clone(), cx);
-                    }
-                    this.sync_explorer(cx);
-                    this.explorer.update(cx, |e, cx| {
-                        e.rebuild(cx);
-                        e.refresh(saved.clone(), window, cx);
-                    });
-                    cx.notify();
-                })
-                .ok();
+            workspace.update(cx, |this, cx| this.connection_saved(saved, window, cx)).ok();
         });
+    }
+
+    fn connection_saved(&mut self, saved: String, window: &mut Window, cx: &mut Context<Self>) {
+        // A new connection becomes the active tab's when it has none.
+        if let Some(tab) = self.tabs.get(self.active)
+            && tab.read(cx).connection().is_none() {
+                tab.update(cx, |t, cx| t.set_connection(Some(saved.clone()), window, cx));
+            }
+        // Edited settings: ask again whether it answers.
+        if self.followed.as_deref() == Some(saved.as_str()) {
+            self.check_health(saved.clone(), cx);
+        }
+        self.sync_explorer(cx);
+        self.explorer.update(cx, |e, cx| {
+            e.rebuild(cx);
+            e.refresh(saved.clone(), window, cx);
+        });
+        cx.notify();
     }
 
     /// `☰`: what is not about one tab or one connection.

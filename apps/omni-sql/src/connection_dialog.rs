@@ -6,6 +6,7 @@ use std::rc::Rc;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Sizable as _, WindowExt as _};
 use gpui_kit::*;
@@ -63,11 +64,101 @@ pub struct ConnectionDialog {
     known_schemas: Vec<String>,
     schema_search: Entity<InputState>,
     schemas_loading: bool,
+    /// S3: DuckLake catalogs, each mapping a bucket or lake root to the
+    /// catalog that names its tables (`ducklakeMappings`).
+    ducklake: Vec<LakeRow>,
+    next_lake: usize,
     /// A copy of `existing` saved as a new connection.
     duplicate: bool,
     /// What the form held when opened, to ask before discarding changes.
     initial: String,
     _subs: Vec<Subscription>,
+}
+
+/// DuckLake catalog kinds as `ducklakeMappings` names them, with their labels.
+const LAKE_KINDS: [(&str, &str); 3] = [("postgres", "PostgreSQL"), ("sqlite", "SQLite"), ("duckdb", "DuckDB")];
+
+/// One DuckLake catalog of the form.
+struct LakeRow {
+    /// Stable while rows are added and removed, for element ids.
+    uid: usize,
+    prefix: Entity<InputState>,
+    kind: &'static str,
+    /// PostgreSQL: the saved connection that holds the catalog.
+    connection_id: Option<String>,
+    metadata_schema: Entity<InputState>,
+    /// SQLite and DuckDB: the catalog file.
+    path: Entity<InputState>,
+}
+
+/// A DuckLake catalog's values, as typed.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct LakeDraft {
+    prefix: String,
+    kind: &'static str,
+    connection_id: Option<String>,
+    metadata_schema: String,
+    path: String,
+}
+
+impl LakeRow {
+    fn draft(&self, cx: &App) -> LakeDraft {
+        LakeDraft {
+            prefix: self.prefix.read(cx).value().to_string(),
+            kind: self.kind,
+            connection_id: self.connection_id.clone(),
+            metadata_schema: self.metadata_schema.read(cx).value().to_string(),
+            path: self.path.read(cx).value().to_string(),
+        }
+    }
+}
+
+fn lake_path_hint(kind: &str) -> &'static str {
+    if kind == "sqlite" { "C:\\data\\catalog.sqlite" } else { "C:\\data\\catalog.ducklake  or  s3://bucket/catalog.ducklake" }
+}
+
+/// `ducklakeMappings` as the engine (and the old app) read it, or why a
+/// catalog cannot be saved (named by its position). `None`: no catalogs.
+fn lake_mappings_json(drafts: &[LakeDraft], buckets: &[String], postgres: &[String]) -> Result<Option<String>, String> {
+    if drafts.is_empty() {
+        return Ok(None);
+    }
+    let example = buckets.first().map_or("s3://bucket", String::as_str);
+    let mut seen = Vec::new();
+    let mut out = Vec::new();
+    for (i, d) in drafts.iter().enumerate() {
+        let n = i + 1;
+        let prefix = d.prefix.trim().trim_end_matches('/').to_string();
+        let in_bucket = buckets.iter().any(|b| prefix == *b || prefix.starts_with(&format!("{b}/")));
+        if !prefix.starts_with("s3://") || prefix.contains(['@', '\n', '\r']) || !in_bucket {
+            return Err(format!("DuckLake catalog {n}: the prefix must be one of the buckets above or a path inside it, such as {example}/lake."));
+        }
+        if seen.contains(&prefix) {
+            return Err(format!("DuckLake catalog {n}: another catalog already maps {prefix}."));
+        }
+        seen.push(prefix.clone());
+        let mut m = serde_json::Map::new();
+        m.insert("prefix".into(), prefix.into());
+        m.insert("kind".into(), d.kind.into());
+        if d.kind == "postgres" {
+            let Some(id) = d.connection_id.as_ref().filter(|id| postgres.contains(id)) else {
+                return Err(format!("DuckLake catalog {n}: choose the PostgreSQL connection that holds the catalog."));
+            };
+            m.insert("connectionId".into(), id.clone().into());
+            let schema = d.metadata_schema.trim();
+            if !schema.is_empty() {
+                m.insert("metadataSchema".into(), schema.into());
+            }
+        } else {
+            let path = d.path.trim();
+            if path.is_empty() {
+                return Err(format!("DuckLake catalog {n}: enter the catalog file."));
+            }
+            m.insert("path".into(), path.into());
+        }
+        out.push(serde_json::Value::Object(m));
+    }
+    Ok(Some(serde_json::Value::Array(out).to_string()))
 }
 
 /// How the dialog opens.
@@ -87,9 +178,10 @@ impl ConnectionDialog {
         window: &mut Window,
         cx: &mut App,
         on_saved: impl Fn(String, &mut Window, &mut App) + 'static,
-    ) {
+    ) -> Entity<Self> {
         let existing = if mode == Mode::New { None } else { existing };
         let form = cx.new(|cx| Self::new(engine, existing, mode == Mode::Duplicate, window, cx));
+        let opened = form.clone();
         let on_saved: OnSaved = Rc::new(on_saved);
         let title = match mode {
             Mode::New => "New connection",
@@ -132,6 +224,7 @@ impl ConnectionDialog {
                         })),
                 )
         });
+        opened
     }
 
     fn new(engine: Engine, existing: Option<ConnectionConfig>, duplicate: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -149,6 +242,21 @@ impl ConnectionDialog {
             _ => String::new(),
         };
         let buckets: Vec<String> = serde_json::from_str(&text("buckets")).unwrap_or_default();
+        let field = |m: &serde_json::Value, key: &str| m.get(key).and_then(|v| v.as_str()).unwrap_or_default().to_string();
+        let lakes: Vec<LakeDraft> = serde_json::from_str::<Vec<serde_json::Value>>(&text("ducklakeMappings"))
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|m| {
+                let kind = LAKE_KINDS.iter().find(|(k, _)| *k == field(m, "kind"))?.0;
+                Some(LakeDraft {
+                    prefix: field(m, "prefix"),
+                    kind,
+                    connection_id: Some(field(m, "connectionId")).filter(|id| !id.is_empty()),
+                    metadata_schema: field(m, "metadataSchema"),
+                    path: field(m, "path"),
+                })
+            })
+            .collect();
         let endpoint = input("", &if buckets.is_empty() { c.endpoint.clone() } else { buckets.join(" ") }, window, cx);
         let (h, p, d) = if networked(c.dialect) { split_endpoint(&c.endpoint) } else { Default::default() };
         let host = input("e.g. 127.0.0.1", &h, window, cx);
@@ -204,10 +312,15 @@ impl ConnectionDialog {
             known_schemas: Vec::new(),
             schema_search,
             schemas_loading: false,
+            ducklake: Vec::new(),
+            next_lake: 0,
             duplicate,
             initial: String::new(),
             _subs: subs,
         };
+        for lake in lakes {
+            this.add_lake(lake, window, cx);
+        }
         this.update_placeholder(window, cx);
         this.initial = this.fingerprint(cx);
         this
@@ -217,10 +330,73 @@ impl ConnectionDialog {
     fn fingerprint(&self, cx: &App) -> String {
         let inputs = [&self.label, &self.endpoint, &self.host, &self.port, &self.database, &self.user, &self.password, &self.region, &self.s3_endpoint, &self.jar_path, &self.driver_class];
         let values: Vec<String> = inputs.iter().map(|i| i.read(cx).value().to_string()).collect();
+        let lakes: Vec<LakeDraft> = self.ducklake.iter().map(|r| r.draft(cx)).collect();
         format!(
-            "{:?}|{values:?}|{:?}|{}|{}|{}|{}|{:?}",
+            "{:?}|{values:?}|{:?}|{}|{}|{}|{}|{:?}|{lakes:?}",
             self.dialect, self.environment, self.encrypt, self.trust_cert, self.mcp_access, self.mcp_approval, self.schemas
         )
+    }
+
+    /// Adds a DuckLake catalog row holding `draft`.
+    fn add_lake(&mut self, draft: LakeDraft, window: &mut Window, cx: &mut Context<Self>) {
+        let input = |placeholder: &str, value: &str, window: &mut Window, cx: &mut Context<Self>| {
+            let (placeholder, value) = (placeholder.to_string(), value.to_string());
+            cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(value))
+        };
+        let kind = if draft.kind.is_empty() { "postgres" } else { draft.kind };
+        let row = LakeRow {
+            uid: self.next_lake,
+            prefix: input("s3://bucket/lake", &draft.prefix, window, cx),
+            kind,
+            connection_id: draft.connection_id,
+            metadata_schema: input("public", &draft.metadata_schema, window, cx),
+            path: input(lake_path_hint(kind), &draft.path, window, cx),
+        };
+        self.next_lake += 1;
+        for i in [&row.prefix, &row.metadata_schema, &row.path] {
+            self._subs.push(cx.observe(i, |_, _, cx| cx.notify()));
+        }
+        self.ducklake.push(row);
+    }
+
+    /// The kind a new catalog starts with: PostgreSQL when one is saved.
+    fn default_lake_kind(&self) -> &'static str {
+        if self.postgres_connections().is_empty() { "duckdb" } else { "postgres" }
+    }
+
+    fn postgres_connections(&self) -> Vec<(String, String)> {
+        self.engine.connections().into_iter().filter(|c| c.dialect == Dialect::Postgres).map(|c| (c.id, c.label)).collect()
+    }
+
+    /// From the explorer's "Configure catalog": a catalog to fill in for each
+    /// suggested lake root not mapped yet.
+    pub fn suggest_ducklake(&mut self, roots: &[String], window: &mut Window, cx: &mut Context<Self>) {
+        let mapped: Vec<String> = self.ducklake.iter().map(|r| r.prefix.read(cx).value().trim().trim_end_matches('/').to_string()).collect();
+        let kind = self.default_lake_kind();
+        let mut added = 0;
+        for root in roots.iter().filter(|r| !mapped.contains(r)) {
+            self.add_lake(LakeDraft { prefix: root.clone(), kind, ..Default::default() }, window, cx);
+            added += 1;
+        }
+        if added > 0 {
+            self.status = Some((true, "Choose the catalog of the suggested lake root under DuckLake catalogs, then save.".into()));
+        }
+        cx.notify();
+    }
+
+    fn choose_lake_file(&mut self, uid: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Choose".into()) });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else { return };
+            let Some(path) = paths.into_iter().next() else { return };
+            this.update_in(cx, |this, window, cx| {
+                if let Some(row) = this.ducklake.iter().find(|r| r.uid == uid) {
+                    row.path.update(cx, |s, cx| s.set_value(path.display().to_string(), window, cx));
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn changed(&self, cx: &App) -> bool {
@@ -414,6 +590,12 @@ impl ConnectionDialog {
                 if let Some(b) = buckets.iter().find(|b| !b.starts_with("s3://") || b.len() <= 5) {
                     return Err(format!("{b} is not a bucket URI such as s3://bucket."));
                 }
+                let drafts: Vec<LakeDraft> = self.ducklake.iter().map(|r| r.draft(cx)).collect();
+                let postgres: Vec<String> = self.postgres_connections().into_iter().map(|(id, _)| id).collect();
+                match lake_mappings_json(&drafts, &buckets, &postgres)? {
+                    Some(json) => c.options.insert("ducklakeMappings".into(), OptionValue::Text(json)),
+                    None => c.options.remove("ducklakeMappings"),
+                };
                 c.endpoint = buckets.first().cloned().unwrap_or_default();
                 c.options.insert("buckets".into(), OptionValue::Text(serde_json::to_string(&buckets).unwrap_or_default()));
                 for (key, input) in [("region", &self.region), ("endpoint", &self.s3_endpoint)] {
@@ -581,7 +763,14 @@ fn join_endpoint(host: &str, port: &str, db: &str) -> String {
 
 impl ConnectionDialog {
     /// A row of buttons, one selected, as the old app's segmented controls.
-    fn segmented(&self, id: &'static str, current: &str, choices: &[(&'static str, &'static str)], set: fn(&mut Self, &'static str), cx: &mut Context<Self>) -> impl IntoElement {
+    fn segmented(
+        &self,
+        id: &'static str,
+        current: &str,
+        choices: &[(&'static str, &'static str)],
+        set: impl Fn(&mut Self, &'static str, &mut Window, &mut Context<Self>) + Clone + 'static,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let theme = cx.theme().clone();
         h_flex()
             .flex_wrap()
@@ -593,6 +782,7 @@ impl ConnectionDialog {
             .children(choices.iter().enumerate().map(|(i, (value, label))| {
                 let selected = *value == current;
                 let value = *value;
+                let set = set.clone();
                 div()
                     .id((id, i))
                     .px_2()
@@ -603,11 +793,126 @@ impl ConnectionDialog {
                     .when(selected, |el| el.bg(theme.secondary_active).font_weight(FontWeight::SEMIBOLD))
                     .when(!selected, |el| el.text_color(theme.muted_foreground).hover(|s| s.bg(theme.list_hover)))
                     .child(*label)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        set(this, value);
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        set(this, value, window, cx);
                         cx.notify();
                     }))
             }))
+    }
+
+    /// S3: the DuckLake catalogs, one card each, as the old app's list.
+    fn render_ducklake(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let muted = |text: String| div().text_xs().text_color(theme.muted_foreground).child(text);
+        let postgres = self.postgres_connections();
+        let view = cx.entity().downgrade();
+        let rows: Vec<AnyElement> = self
+            .ducklake
+            .iter()
+            .enumerate()
+            .map(|(i, row)| {
+                let uid = row.uid;
+                let header = h_flex()
+                    .gap_2()
+                    .child(div().flex_1().text_xs().font_weight(FontWeight::BOLD).text_color(theme.muted_foreground).child(format!("CATALOG {}", i + 1)))
+                    .child(Button::new("lake-remove").ghost().xsmall().label("Remove").on_click(cx.listener(move |this, _, _, cx| {
+                        this.ducklake.retain(|r| r.uid != uid);
+                        cx.notify();
+                    })));
+                let kind = self.segmented(
+                    "lake-kind",
+                    row.kind,
+                    &LAKE_KINDS,
+                    move |this, kind, window, cx| {
+                        if let Some(r) = this.ducklake.iter_mut().find(|r| r.uid == uid) {
+                            r.kind = kind;
+                            r.path.update(cx, |s, cx| s.set_placeholder(lake_path_hint(kind), window, cx));
+                        }
+                    },
+                    cx,
+                );
+                let target = h_flex()
+                    .gap_3()
+                    .items_end()
+                    .child(div().flex_1().child(Self::field("Bucket or lake root", &row.prefix)))
+                    .child(v_flex().gap_1().child(div().text_sm().child("Catalog")).child(kind));
+                let source = if row.kind == "postgres" {
+                    let chosen = row.connection_id.as_ref().and_then(|id| postgres.iter().find(|(c, _)| c == id));
+                    let label = chosen.map_or_else(
+                        || if postgres.is_empty() { "No PostgreSQL connection saved".to_string() } else { "Choose a connection…".to_string() },
+                        |(_, l)| l.clone(),
+                    );
+                    let (list, current, view) = (postgres.clone(), row.connection_id.clone(), view.clone());
+                    let pick = Button::new("lake-conn").outline().label(label).disabled(postgres.is_empty()).dropdown_menu(move |mut menu, _, _| {
+                        for (id, name) in &list {
+                            let (view, id) = (view.clone(), id.clone());
+                            let checked = current.as_deref() == Some(id.as_str());
+                            menu = menu.item(PopupMenuItem::new(name.clone()).checked(checked).on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                                view.update(cx, |this, cx| {
+                                    if let Some(r) = this.ducklake.iter_mut().find(|r| r.uid == uid) {
+                                        r.connection_id = Some(id.clone());
+                                    }
+                                    cx.notify();
+                                })
+                                .ok();
+                            }));
+                        }
+                        menu
+                    });
+                    v_flex()
+                        .gap_1()
+                        .child(
+                            h_flex()
+                                .gap_3()
+                                .items_end()
+                                .child(v_flex().flex_1().gap_1().child(div().text_sm().child("PostgreSQL connection with the catalog")).child(h_flex().child(pick)))
+                                .child(div().w(px(200.)).child(Self::field("Metadata schema (optional)", &row.metadata_schema))),
+                        )
+                        .when(postgres.is_empty(), |el| el.child(muted("Save the PostgreSQL connection that holds the catalog first, then choose it here.".into())))
+                        .into_any_element()
+                } else {
+                    let help = if row.kind == "sqlite" { "A SQLite catalog file on this computer." } else { "A .ducklake file on this computer, or in S3 (s3://…, read with this connection's credentials)." };
+                    v_flex()
+                        .gap_1()
+                        .child(div().text_sm().child("Catalog file"))
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .child(div().flex_1().child(Input::new(&row.path)))
+                                .child(Button::new("lake-browse").outline().label("Browse…").on_click(cx.listener(move |this, _, window, cx| this.choose_lake_file(uid, window, cx)))),
+                        )
+                        .child(muted(help.into()))
+                        .into_any_element()
+                };
+                v_flex()
+                    .id(("lake-row", uid))
+                    .gap_2()
+                    .p_2()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(theme.border)
+                    .child(header)
+                    .child(target)
+                    .child(source)
+                    .into_any_element()
+            })
+            .collect();
+        v_flex()
+            .gap_2()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("DuckLake catalogs"))
+                    .child(div().flex_1().text_xs().text_color(theme.muted_foreground).child("optional"))
+                    .child(Button::new("lake-add").outline().small().label("Add catalog").on_click(cx.listener(|this, _, window, cx| {
+                        let bucket = this.endpoint.read(cx).value().split([' ', ',', '\n']).find(|b| !b.is_empty()).unwrap_or("s3://").trim_end_matches('/').to_string();
+                        let kind = this.default_lake_kind();
+                        this.add_lake(LakeDraft { prefix: bucket, kind, ..Default::default() }, window, cx);
+                        cx.notify();
+                    }))),
+            )
+            .child(muted("Map a bucket or a lake root (the DuckLake data path) to the catalog that names its tables. The most specific prefix wins.".into()))
+            .children(rows)
     }
 
     /// Environment as a segmented row: none, each defined environment with
@@ -729,7 +1034,7 @@ impl Render for ConnectionDialog {
                 v_flex()
                     .gap_1()
                     .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("MCP access"))
-                    .child(h_flex().child(self.segmented("mcp-access", self.mcp_access, &[("off", "Off"), ("read", "Read-only"), ("write", "Read and write")], |this, v| this.mcp_access = v, cx)))
+                    .child(h_flex().child(self.segmented("mcp-access", self.mcp_access, &[("off", "Off"), ("read", "Read-only"), ("write", "Read and write")], |this, v, _, _| this.mcp_access = v, cx)))
                     .child(muted(access_help)),
             )
             .when(self.mcp_access != "off", |el| {
@@ -741,7 +1046,7 @@ impl Render for ConnectionDialog {
                             "mcp-approval",
                             self.mcp_approval,
                             &[("ask", "Always ask"), ("autoRead", "Auto-approve SELECT"), ("auto", "Full permission")],
-                            |this, v| this.mcp_approval = v,
+                            |this, v, _, _| this.mcp_approval = v,
                             cx,
                         )))
                         .child(muted(approval_help)),
@@ -800,6 +1105,7 @@ impl Render for ConnectionDialog {
                         .child(div().flex_1().child(v_flex().gap_1().child(div().text_sm().child(password)).child(Input::new(&self.password).mask_toggle()))),
                 )
             })
+            .when(dialect == Dialect::S3, |el| el.child(self.render_ducklake(cx)))
             .when(dialect == Dialect::SqlServer, |el| {
                 el.child(
                     h_flex()
@@ -822,7 +1128,34 @@ impl Render for ConnectionDialog {
 
 #[cfg(test)]
 mod tests {
-    use super::schema_rows;
+    use super::{lake_mappings_json, schema_rows, LakeDraft};
+
+    #[test]
+    fn ducklake_catalogs_save_in_the_format_the_engine_reads() {
+        let buckets = ["s3://omni-test".to_string()];
+        let postgres = ["pg-1".to_string()];
+        assert_eq!(lake_mappings_json(&[], &buckets, &postgres), Ok(None));
+        let file = LakeDraft { prefix: "s3://omni-test/ducklake/data/".into(), kind: "duckdb", path: " s3://omni-test/ducklake/omni.ducklake ".into(), ..Default::default() };
+        let pg = LakeDraft { prefix: "s3://omni-test".into(), kind: "postgres", connection_id: Some("pg-1".into()), metadata_schema: " ".into(), ..Default::default() };
+        let json = lake_mappings_json(&[file.clone(), pg.clone()], &buckets, &postgres).unwrap().unwrap();
+        let saved: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            saved,
+            serde_json::json!([
+                {"prefix": "s3://omni-test/ducklake/data", "kind": "duckdb", "path": "s3://omni-test/ducklake/omni.ducklake"},
+                {"prefix": "s3://omni-test", "kind": "postgres", "connectionId": "pg-1"}
+            ])
+        );
+        // Outside the buckets, a PostgreSQL catalog without its connection (or
+        // one that is gone), a file catalog without a path, the same prefix twice.
+        let outside = LakeDraft { prefix: "s3://other/lake".into(), ..file.clone() };
+        assert!(lake_mappings_json(&[outside], &buckets, &postgres).unwrap_err().starts_with("DuckLake catalog 1:"));
+        let gone = LakeDraft { connection_id: Some("deleted".into()), ..pg.clone() };
+        assert!(lake_mappings_json(&[file.clone(), gone], &buckets, &postgres).unwrap_err().starts_with("DuckLake catalog 2:"));
+        let empty = LakeDraft { path: " ".into(), ..file.clone() };
+        assert!(lake_mappings_json(&[empty], &buckets, &postgres).is_err());
+        assert!(lake_mappings_json(&[file.clone(), file], &buckets, &postgres).unwrap_err().contains("already maps"));
+    }
 
     #[test]
     fn lists_selected_schemas_first_then_the_loaded_ones_filtered() {
