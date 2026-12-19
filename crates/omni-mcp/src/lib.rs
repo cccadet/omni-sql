@@ -770,18 +770,22 @@ impl OmniSqlMcp {
     }
 }
 
+fn server_config(version: &'static str, skills: bool) -> ServerConfig {
+    let capabilities = ServerCapabilities::builder().enable_tools();
+    let capabilities = if skills { capabilities.enable_resources().enable_skills_with_directory_read().build() } else { capabilities.build() };
+    ServerConfig::new(capabilities)
+        .with_server_info(
+            Implementation::new("omni-sql", version)
+                .with_title("omni-sql")
+                .with_description("Local omni-sql desktop SQL IDE: schema, plans and approved SQL execution."),
+        )
+        .with_instructions(INSTRUCTIONS)
+}
+
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for OmniSqlMcp {
     fn get_info(&self) -> ServerConfig {
-        let capabilities = ServerCapabilities::builder().enable_tools();
-        let capabilities = if self.skills.is_some() { capabilities.enable_resources().enable_skills_with_directory_read().build() } else { capabilities.build() };
-        ServerConfig::new(capabilities)
-            .with_server_info(
-                Implementation::new("omni-sql", self.version)
-                    .with_title("omni-sql")
-                    .with_description("Local omni-sql desktop SQL IDE: schema, plans and approved SQL execution."),
-            )
-            .with_instructions(INSTRUCTIONS)
+        server_config(self.version, self.skills.is_some())
     }
 
     async fn list_skills(&self, _r: Option<PaginatedRequestParams>, _c: RequestContext<RoleServer>) -> Result<ListSkillsResult, ErrorData> {
@@ -812,6 +816,47 @@ impl ServerHandler for OmniSqlMcp {
             .and_then(|s| s.read_resource(&r.uri))
             .map(Into::into)
             .ok_or_else(|| ErrorData::resource_not_found(r.uri, None))
+    }
+}
+
+// ───────── introspection only
+
+pub const STANDALONE_MESSAGE: &str = "omni-sql desktop is not running";
+
+/// For registries such as Glama, which build the server and run
+/// `initialize` and `tools/list` without the app: the same tools, schemas,
+/// annotations and instructions as [`OmniSqlMcp`], but no engine, window,
+/// endpoint or database. Every call fails with `unavailable`.
+#[derive(Clone)]
+pub struct StandaloneMcp {
+    version: &'static str,
+    tools: Arc<ToolRouter<OmniSqlMcp>>,
+}
+
+impl StandaloneMcp {
+    pub fn new(version: &'static str) -> Self {
+        Self { version, tools: Arc::new(OmniSqlMcp::tool_router()) }
+    }
+}
+
+impl ServerHandler for StandaloneMcp {
+    fn get_info(&self) -> ServerConfig {
+        server_config(self.version, false)
+    }
+
+    async fn list_tools(&self, _r: Option<PaginatedRequestParams>, _c: RequestContext<RoleServer>) -> Result<ListToolsResult, ErrorData> {
+        Ok(ListToolsResult::with_all_items(self.tools.list_all()))
+    }
+
+    fn get_tool(&self, name: &str) -> Option<Tool> {
+        self.tools.get(name).cloned()
+    }
+
+    async fn call_tool(&self, r: CallToolRequestParams, _c: RequestContext<RoleServer>) -> Result<CallToolResponse, ErrorData> {
+        if !self.tools.has_route(&r.name) {
+            return Err(ErrorData::invalid_params("tool not found", None));
+        }
+        ToolError::unavailable(STANDALONE_MESSAGE).into_call_tool_result()
     }
 }
 

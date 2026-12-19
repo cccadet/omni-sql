@@ -394,7 +394,12 @@ Para o fim:
 
 19. Idiomas (o antigo tinha inglês, português e chinês simplificado).
 20. Binário MCP só de introspecção, sem a interface, e Dockerfile para o
-    Glama (o antigo tinha `--standalone`).
+    Glama (o antigo tinha `--standalone`). **Feito (2026-12-19):** binário
+    `omni-sql-mcp --standalone` em `crates/omni-mcp` (sem GPUI), com as mesmas
+    ferramentas e instruções do servidor do app (o mesmo `tool_router`) e toda
+    chamada respondendo `unavailable`; `crates/omni-mcp/Dockerfile` (Debian,
+    DuckDB pré-compilado). Ver `docs/MCP.md`, "Standalone mode". Falta apontar
+    o Glama para o novo caminho do Dockerfile.
 21. Quando a versão sair: aviso no app explicando que o cliente MCP precisa
     ser reconfigurado para `omni-sql mcp`.
 22. ODBC no CI do Linux (driver ODBC do SQLite e `OMNI_SQL_ODBC_CONNECTION`).
