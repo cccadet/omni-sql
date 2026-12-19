@@ -36,19 +36,67 @@ The executable is `target/release/omni-sql` (`omni-sql.exe` on Windows). For
 JDBC, put `omni-sql-sidecar.jar` beside it (or set `OMNI_SQL_JDBC_JAR`); a JRE
 in `runtime/jre` beside it is used before any installed Java.
 
+## Windows package
+
+```powershell
+cargo dist
+./scripts/package-windows.ps1 -Version 0.30.0
+```
+
+The script builds the JDBC jar, downloads the Temurin 21 JRE pinned in
+`distribution/windows/jre.json` (checked against its SHA-256; the eMudhra and
+Comodo AAA roots are removed from its trust store) and writes to
+`target/package/out`:
+
+- `omni-sql_<version>_x64-setup.exe`: the NSIS installer
+  (`distribution/windows/omni-sql.nsi`, needs NSIS 3). Per user, in
+  `%LOCALAPPDATA%\omni-sql`, with the previous app's uninstall entry and
+  shortcut, so it replaces that app in place: the old `resources` folder goes
+  away, user data stays (also `%LOCALAPPDATA%\dev.omnisql`, which the first
+  start imports). Flags: `/S` silent, `/P` passive, `/UPDATE` keep
+  shortcuts, `/R` start the app when done, `/D=<folder>`.
+- `omni-sql_<version>_x64-portable.zip`: the same files and a `.portable`
+  marker; a portable copy offers updates by opening the release page.
+
+`scripts/test-windows-installer.ps1` installs, checks and uninstalls it on a
+throwaway machine (the release workflow runs it), optionally over an
+installed previous version as its updater would.
+
+## Updates
+
+The app checks `releases/latest/download/latest.json` 10 seconds after
+starting and every 6 hours (`apps/omni-sql/src/update.rs`); with "Receive
+beta versions" in Settings it also reads
+`releases/download/beta-channel/latest.json`. A newer version shows a button
+in the status bar; it downloads the installer, checks its minisign signature
+against the key built into the app and runs it with `/P /UPDATE /R`. The
+manifest format, the key and the installer flags are the previous (Tauri)
+app's, so v0.28 installs update to the native app. Only Windows has updates;
+macOS installs of v0.28 stay on it.
+
 ## Releases
 
-The previous app's installers, updater and release workflows were built on
-Tauri and were removed with it. Packaging the native app (Windows installer,
-macOS bundle and signing, Linux package, bundled JRE and JDBC jar, updates and
-winget) is not defined yet; until it is, there is no release workflow. The
-rules below still apply to the release that will use it:
+`.github/workflows/release.yml`, apart from CI, on a tag:
 
-1. User-facing notes go in `docs/releases/vX.Y.Z.md` (see the
+- `vX.Y.Z`: waits for ci.yml to succeed on `main` for the tagged commit,
+  builds and tests the installer (also as an update over v0.28.0), signs it
+  with the `TAURI_SIGNING_PRIVATE_KEY` secret, checks the signature with the
+  app's key, publishes the release with `latest.json` and `SHA256SUMS`, and
+  submits the WinGet update (`WINGET_TOKEN`).
+- `vX.Y.Z-beta.N`: from any branch, without the CI gate; a prerelease, and
+  its `latest.json` goes to the `beta-channel` release.
+- A pull request that changes the packaging builds and tests it without
+  signing or publishing.
+
+Rules:
+
+1. `Cargo.toml`'s workspace version must equal the tag (`0.30.0-beta.1` for a
+   beta): the app compares its own version with the update's.
+2. User-facing notes go in `docs/releases/vX.Y.Z.md` (see the
    [template](releases/TEMPLATE.md)), ending with a Full Changelog compare link,
    inside the PR so the merge commit is the tagged commit. The pre-push hook
-   refuses a `v*` tag without them.
-2. Features bump the minor version and reset the patch; fixes-only releases
+   refuses a `v*` tag without them; the release body is read from them.
+3. Features bump the minor version and reset the patch; fixes-only releases
    bump the patch. Never overwrite a pushed release tag.
 
 The winget manifests of past releases stay in `distribution/winget`.

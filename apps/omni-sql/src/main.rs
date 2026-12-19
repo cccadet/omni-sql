@@ -33,6 +33,7 @@ mod risk_dialog;
 mod row_editor;
 mod settings;
 mod table_dialogs;
+mod update;
 mod workspace;
 
 use gpui_kit::*;

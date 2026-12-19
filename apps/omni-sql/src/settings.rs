@@ -27,6 +27,8 @@ const LINKED_TABLES: &str = "linkedTables";
 const DESKTOP_NOTIFICATIONS: &str = "desktopNotifications";
 const WORD_SUGGESTIONS: &str = "wordSuggestions";
 const FORMAT_SHORTCUT: &str = "formatShortcut";
+/// `beta` or `stable`, as the previous app kept it.
+const UPDATE_CHANNEL: &str = "updateChannel";
 /// The format shortcut when none was chosen (the old app's default).
 pub const DEFAULT_FORMAT_SHORTCUT: &str = "Ctrl+Alt+L";
 
@@ -41,6 +43,8 @@ pub struct Settings {
     pub word_suggestions: bool,
     /// Shortcut of Format SQL as shown, e.g. `Ctrl+Alt+L`.
     pub format_shortcut: String,
+    /// Offer beta versions too (they ship for Windows only).
+    pub beta_updates: bool,
 }
 
 impl Global for Settings {}
@@ -70,6 +74,7 @@ impl Settings {
                 .or_else(|| Some(legacy::<serde_json::Value>(engine, "formatterSettings")?.get("keybinding")?.as_str()?.to_string()))
                 .filter(|k| shortcut_keystrokes(k).is_some())
                 .unwrap_or_else(|| DEFAULT_FORMAT_SHORTCUT.to_string()),
+            beta_updates: s.setting::<String>(UPDATE_CHANNEL).or_else(|| legacy(engine, "updateChannel")).is_some_and(|c| c == "beta"),
         }
     }
 
@@ -82,6 +87,7 @@ impl Settings {
         s.set_setting(DESKTOP_NOTIFICATIONS, &self.desktop_notifications)?;
         s.set_setting(WORD_SUGGESTIONS, &self.word_suggestions)?;
         s.set_setting(FORMAT_SHORTCUT, &self.format_shortcut)?;
+        s.set_setting(UPDATE_CHANNEL, &if self.beta_updates { "beta" } else { "stable" })?;
         Ok(())
     }
 
@@ -192,7 +198,12 @@ impl SettingsDialog {
                 this.draft.desktop_notifications = *v;
                 cx.notify();
             })))
-            .child(hint("While omni-sql is in the background, show a system notification and flash the taskbar when an MCP client asks for approval or a query that ran for 10 seconds or more finishes."));
+            .child(hint("While omni-sql is in the background, show a system notification and flash the taskbar when an MCP client asks for approval or a query that ran for 10 seconds or more finishes."))
+            .child(Checkbox::new("beta-updates").label("Receive beta versions").checked(self.draft.beta_updates).on_click(cx.listener(|this, v: &bool, _, cx| {
+                this.draft.beta_updates = *v;
+                cx.notify();
+            })))
+            .child(hint("Also offer prereleases (vX.Y.Z-beta.N), which ship before a stable version. A newer stable version is still offered."));
         v_flex()
             .gap_3()
             .child(

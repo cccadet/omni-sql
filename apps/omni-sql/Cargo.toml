@@ -29,6 +29,12 @@ parking_lot.workspace = true
 tracing.workspace = true
 # System notifications while the window is in the background; approved 2026-12-16.
 notify-rust = "4.19"
+# Updates (update.rs), approved 2026-12-19: the manifest and installer over
+# HTTPS with Windows' TLS (native-tls, already used by the drivers) and the
+# system proxy; minisign checks the installer with the previous app's key.
+reqwest = { version = "0.12", default-features = false, features = ["default-tls", "system-proxy"] }
+minisign-verify = "0.3"
+base64 = "0.22"
 uuid.workspace = true
 arrow.workspace = true
 chrono.workspace = true

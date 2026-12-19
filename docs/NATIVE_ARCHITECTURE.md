@@ -336,9 +336,9 @@ manifestos antigos em `distribution/winget`.
 
 Desvios e pendências:
 
-- **Empacotamento e release do app nativo não estão no plano.** Instalador,
-  updater, winget e a JRE + jar embutidos eram feitos pelo Tauri e foram
-  removidos com ele; falta uma etapa para isso. Até lá não há release.
+- **Feito (2026-12-19), só Windows:** empacotamento e release do app nativo
+  (instalador, updater, WinGet, JRE + jar embutidos), que eram do Tauri; ver o
+  item 23 e `docs/BUILDING.md`.
 - **Feito (2026-12-19):** `pnpm-lock.yaml` regenerado sem os pacotes
   removidos; `pnpm install --frozen-lockfile --filter @omni-sql/docs` e o
   build do site (35 páginas) passam.
@@ -389,7 +389,7 @@ Funções:
 15. Diálogo de criar tabela (`CREATE TABLE` por dialeto). **Feito (2026-12-16):** menu do schema "Create table…"; colunas com tipo e default sugeridos por dialeto, PK, NULL; mostra o SQL e abre numa aba.
 16. Diálogo de estrutura da tabela (colunas e índices, gera o SQL). **Feito (2026-12-16):** menu da tabela "Structure…": abas Columns (com descrição, FK e uma linha de exemplo), Indexes e DDL; "Edit…" gera ALTER TABLE ou os comandos de índice por dialeto e abre numa aba.
 17. Configurações: formatação (caixa, indentação), densidade, notificações,
-    versões beta, tabelas vinculadas, comentários de coluna. **Feito (2026-12-16), em parte:** "…" → "Settings…": caixa de palavras-chave, funções, tipos e identificadores e indentação (2, 4 ou tab, aplicados sobre a saída do polyglot com o lexer; o estilo "tabular" do sql-formatter não existe), densidade da grade, comentário da coluna sob o cursor na barra de status, tabelas vinculadas (esconde "Link for S3 joins…" quando desligado). Lê os valores do app anterior. Notificações do sistema (`notify-rust`, aprovada em 2026-12-16): com a janela em segundo plano, avisa e pisca a barra de tarefas quando uma consulta de 10 s ou mais termina ou um cliente MCP pede aprovação. Pendente: versões beta (depende do atualizador, item 23).
+    versões beta, tabelas vinculadas, comentários de coluna. **Feito (2026-12-16), em parte:** "…" → "Settings…": caixa de palavras-chave, funções, tipos e identificadores e indentação (2, 4 ou tab, aplicados sobre a saída do polyglot com o lexer; o estilo "tabular" do sql-formatter não existe), densidade da grade, comentário da coluna sob o cursor na barra de status, tabelas vinculadas (esconde "Link for S3 joins…" quando desligado). Lê os valores do app anterior. Notificações do sistema (`notify-rust`, aprovada em 2026-12-16): com a janela em segundo plano, avisa e pisca a barra de tarefas quando uma consulta de 10 s ou mais termina ou um cliente MCP pede aprovação. Versões beta **feitas (2026-12-19)** com o item 23: "Receive beta versions" (lê o `updateChannel` do app anterior) faz o app ler também `beta-channel/latest.json`; a oferta mais nova vence.
 18. Ambientes com cor por ambiente. **Feito (2026-12-16):** development, staging e production (ids fixos) e ambientes próprios, 9 cores; diálogo "Manage environments…" no seletor da conexão (renomear, cor, ordem, remover com contagem de conexões); ponto colorido no explorer, selo e fundo na barra de status. Lê a lista do app anterior; valor antigo em texto livre casa pelo nome.
 
 Para o fim:
@@ -403,7 +403,10 @@ Para o fim:
     DuckDB pré-compilado). Ver `docs/MCP.md`, "Standalone mode". Falta apontar
     o Glama para o novo caminho do Dockerfile.
 21. Quando a versão sair: aviso no app explicando que o cliente MCP precisa
-    ser reconfigurado para `omni-sql mcp`.
+    ser reconfigurado para `omni-sql mcp`. **Feito (2026-12-19):** na primeira
+    abertura depois de importar os dados do app anterior, um diálogo mostra a
+    entrada `mcpServers` com o caminho deste executável e abre o painel do
+    servidor MCP; aparece uma vez (`notice.mcpReconfigure`).
 22. ODBC no CI do Linux (driver ODBC do SQLite e `OMNI_SQL_ODBC_CONNECTION`).
     **Feito (2026-12-19):** com o `msodbcsql18` da Microsoft em vez do driver
     do SQLite (decidido pelo usuário): o mesmo teste do Windows, contra o SQL
@@ -415,7 +418,22 @@ Para o fim:
     Windows.
 23. Empacotamento, release e atualização automática (`update.check`), com o
     aviso de nova versão na barra de status como no app antigo (decidido pelo
-    usuário em 2026-12-16: fica para o fim).
+    usuário em 2026-12-16: fica para o fim). **Feito (2026-12-19), só Windows
+    (decidido pelo usuário):** instalador NSIS por usuário
+    (`distribution/windows/omni-sql.nsi`) que substitui o app Tauri no mesmo
+    lugar (mesma pasta, chave de desinstalação e atalho; remove `resources`),
+    zip portátil, JRE Temurin 21 embutido (`jre.json`, com SHA-256),
+    `scripts/package-windows.ps1`. Atualizador em `update.rs`: mesmo
+    `latest.json`, mesma chave minisign e mesmos flags (`/P /UPDATE /R`) do
+    app anterior, então a v0.28 atualiza sozinha para o app nativo; botão na
+    barra de status com progresso e erro; cópia portátil abre a página da
+    release. Bibliotecas aprovadas: `reqwest` (native-tls, como os drivers) e
+    `minisign-verify`; o CLI do Tauri só no workflow, para assinar.
+    `.github/workflows/release.yml`, separado do CI: gate de CI no `main`
+    (estável), teste do instalador por cima da v0.28.0, assinatura conferida
+    com a chave do app, release, canal beta e WinGet. Não rodou no GitHub
+    ainda; o primeiro release estável depende de `rust-version` estar no
+    `main`.
 24. SonarQube (ou outro gate de qualidade/cobertura para Rust).
     **Feito (2026-12-19):** `cargo-llvm-cov` no job Linux do CI (decidido
     pelo usuário), mínimo de 65% de linhas nos crates de núcleo (68% medido),

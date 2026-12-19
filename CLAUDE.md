@@ -111,9 +111,11 @@ Read [docs/TESTING.md](docs/TESTING.md) before push validation or changing CI.
   `cargo llvm-cov` line-coverage floor), the OS keyring on Windows and macOS
   and the Kotlin tests. CI on `main` adds real database integration; evidence in
   `artifacts/integration` is uploaded even on failure.
-- Packaging and release of the native app are not defined yet (the Tauri release
-  workflows were removed); see `docs/BUILDING.md`. Until then, do not tag releases.
-- Before tagging (once releases exist), commit `docs/releases/vX.Y.Z.md`
+- Releases are Windows only, by `.github/workflows/release.yml` (separate from
+  CI) on a `vX.Y.Z` or `vX.Y.Z-beta.N` tag: NSIS installer, portable zip,
+  signed `latest.json` for the in-app updater (`apps/omni-sql/src/update.rs`),
+  WinGet. The workspace version must equal the tag; see `docs/BUILDING.md`.
+- Before tagging, commit `docs/releases/vX.Y.Z.md`
   (user-facing notes ending with a Full Changelog compare link); the pre-push
   hook refuses a `v*` tag without it.
 
