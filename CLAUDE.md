@@ -107,8 +107,9 @@ To run the app without touching the user's data, set `OMNI_SQL_DB`,
 Read [docs/TESTING.md](docs/TESTING.md) before push validation or changing CI.
 
 - The pre-push hook runs clippy (`-D warnings`) and the workspace tests on
-  branches; PR CI runs them on Windows, the core crates on Linux and the Kotlin
-  tests. CI on `main` adds real database integration; evidence in
+  branches; PR CI runs them on Windows, the core crates on Linux (with a
+  `cargo llvm-cov` line-coverage floor), the OS keyring on Windows and macOS
+  and the Kotlin tests. CI on `main` adds real database integration; evidence in
   `artifacts/integration` is uploaded even on failure.
 - Packaging and release of the native app are not defined yet (the Tauri release
   workflows were removed); see `docs/BUILDING.md`. Until then, do not tag releases.

@@ -37,6 +37,9 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Tests
+        # os_keyring writes to the runner's Credential Manager (fresh slot, removed after).
+        env:
+          OMNI_SQL_OS_KEYRING: "1"
         run: cargo test --workspace
 
   # The core crates on Linux (the MCP local endpoint uses a Unix socket here).
@@ -58,11 +61,60 @@ jobs:
             target
           key: cargo-linux-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
           restore-keys: cargo-linux-
-      - name: Tests
+      - name: Install cargo-llvm-cov
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov
+      - name: Tests with coverage
         # No Secret Service on the runner: secrets go to a throwaway file.
         env:
           OMNI_SQL_DEV_KEYRING_FILE: ${{ runner.temp }}/keyring.json
-        run: cargo test -p omni-core -p omni-sql -p omni-store -p omni-drivers -p omni-analysis -p omni-engine -p omni-mcp
+        run: |
+          rustup component add llvm-tools-preview
+          cargo llvm-cov --locked --no-report -p omni-core -p omni-sql -p omni-store -p omni-drivers -p omni-analysis -p omni-engine -p omni-mcp
+      - name: Coverage gate
+        # Line coverage of the core crates (unit and in-process tests; the live
+        # database tests do not run here). Raise the floor as coverage grows.
+        run: |
+          cargo llvm-cov report --lcov --output-path lcov.info
+          cargo llvm-cov report --summary-only --fail-under-lines 65
+      - name: Preserve coverage report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-${{ github.sha }}
+          path: lcov.info
+          if-no-files-found: warn
+
+  # The real macOS Keychain, including a password written as the previous app did.
+  macos-keyring:
+    name: OS keyring (macOS)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup Rust
+        run: rustup show active-toolchain
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-macos-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: cargo-macos-
+      - name: Unlocked keychain
+        # A throwaway default keychain, so no dialog can ask for the login one.
+        run: |
+          security create-keychain -p ci omni-ci.keychain
+          security list-keychains -d user -s omni-ci.keychain
+          security default-keychain -s omni-ci.keychain
+          security unlock-keychain -p ci omni-ci.keychain
+          security set-keychain-settings omni-ci.keychain
+      - name: Keyring tests
+        env:
+          OMNI_SQL_OS_KEYRING: "1"
+        run: cargo test --locked -p omni-store --test os_keyring
 
   jvm:
     name: JDBC bridge (Kotlin)
@@ -89,7 +141,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install native dependencies
-        run: sudo apt-get update && sudo apt-get install --no-install-recommends -y unixodbc-dev
+        # msodbcsql18: the ODBC live test runs against the SQL Server fixture,
+        # as it does on Windows with the bundled "SQL Server" driver.
+        run: |
+          sudo apt-get update
+          if ! apt-cache show msodbcsql18 > /dev/null 2>&1; then
+            curl -fsSL https://packages.microsoft.com/config/ubuntu/22.04/packages-microsoft-prod.deb -o "$RUNNER_TEMP/packages-microsoft-prod.deb"
+            sudo dpkg -i "$RUNNER_TEMP/packages-microsoft-prod.deb"
+            sudo apt-get update
+          fi
+          sudo ACCEPT_EULA=Y apt-get install --no-install-recommends -y unixodbc-dev msodbcsql18
       - name: Setup Rust
         run: rustup show active-toolchain
       - name: Setup Java
@@ -99,6 +160,8 @@ jobs:
           java-version: "21"
           cache: gradle
       - name: Run database integration
+        env:
+          OMNI_SQL_ODBC_CONNECTION: "DRIVER={ODBC Driver 18 for SQL Server};SERVER=127.0.0.1,1433;DATABASE=master;TrustServerCertificate=yes"
         run: bash scripts/integration-native.sh
       - name: Preserve integration evidence
         if: always()

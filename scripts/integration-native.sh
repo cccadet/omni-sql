@@ -42,7 +42,8 @@ done
 (cd services/jvm-sidecar && ./gradlew --no-daemon jar)
 
 # ODBC needs a driver: on Linux the live test runs only when
-# OMNI_SQL_ODBC_CONNECTION is set, and says so when it is skipped.
+# OMNI_SQL_ODBC_CONNECTION is set (CI installs msodbcsql18 and points it at
+# the SQL Server fixture), and says so when it is skipped.
 # On Windows, --workspace matches `cargo test --workspace` and reuses its build
 # cache; the GPUI app is not built on Linux, so CI there names the crates.
 case "${OSTYPE:-}" in

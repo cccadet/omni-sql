@@ -339,13 +339,15 @@ Desvios e pendências:
 - **Empacotamento e release do app nativo não estão no plano.** Instalador,
   updater, winget e a JRE + jar embutidos eram feitos pelo Tauri e foram
   removidos com ele; falta uma etapa para isso. Até lá não há release.
-- `pnpm-lock.yaml` ainda lista os pacotes removidos. Precisa de `pnpm install`
-  numa máquina com Node (esta não tem); até lá o `pages.yml` com
-  `--frozen-lockfile` falha. O site de docs não foi construído aqui.
-- O SonarCloud e o gate de cobertura (TypeScript) saíram; não há gate de
-  cobertura para Rust.
-- No CI, o ODBC live só roda no Linux com `OMNI_SQL_ODBC_CONNECTION`; senão o
-  teste informa que pulou. Os workflows novos ainda não rodaram no GitHub.
+- **Feito (2026-12-19):** `pnpm-lock.yaml` regenerado sem os pacotes
+  removidos; `pnpm install --frozen-lockfile --filter @omni-sql/docs` e o
+  build do site (35 páginas) passam.
+- **Feito (2026-12-19):** gate de cobertura para Rust com `cargo-llvm-cov`
+  (item 24); o SonarCloud não voltou.
+- **Feito (2026-12-19):** o CI de integração instala o `msodbcsql18` e define
+  `OMNI_SQL_ODBC_CONNECTION` (item 22). Fora dele, no Linux, o teste ODBC
+  continua pulando com aviso sem a variável. Os workflows novos ainda não
+  rodaram no GitHub.
 - O README e as páginas de usuário (instalação, atalhos, editor) ainda
   descrevem o app publicado (Tauri); serão revistas depois do layout.
 ## Lacunas de paridade com o app antigo (conferência de 2026-12-16)
@@ -403,13 +405,30 @@ Para o fim:
 21. Quando a versão sair: aviso no app explicando que o cliente MCP precisa
     ser reconfigurado para `omni-sql mcp`.
 22. ODBC no CI do Linux (driver ODBC do SQLite e `OMNI_SQL_ODBC_CONNECTION`).
+    **Feito (2026-12-19):** com o `msodbcsql18` da Microsoft em vez do driver
+    do SQLite (decidido pelo usuário): o mesmo teste do Windows, contra o SQL
+    Server da fixture, no job de integração do `main`. Rodar no Linux revelou
+    um bug: fora do Windows o `odbc-api` usava as funções "estreitas", e o
+    driver convertia o SQL pela locale "C" do processo (`três` chegava como
+    `trÃªs`). Com a feature `wide` (UTF-16, como no Windows) o teste passa
+    no Linux (msodbcsql18 num contêiner Debian 12) e continua passando no
+    Windows.
 23. Empacotamento, release e atualização automática (`update.check`), com o
     aviso de nova versão na barra de status como no app antigo (decidido pelo
     usuário em 2026-12-16: fica para o fim).
 24. SonarQube (ou outro gate de qualidade/cobertura para Rust).
+    **Feito (2026-12-19):** `cargo-llvm-cov` no job Linux do CI (decidido
+    pelo usuário), mínimo de 65% de linhas nos crates de núcleo (68% medido),
+    relatório lcov como artifact. Ver `docs/TESTING.md`, "Coverage".
 25. Testes que não rodaram: MariaDB live; autenticação integrada do Windows
     no SQL Server; keyring no macOS; lacunas de acessibilidade do spike 5
     (nome acessível da janela e do editor, `GridPattern` da grade).
+    **Feito em parte (2026-12-19):** MariaDB ao vivo (`live.rs` e
+    `live_edit.rs`, fixture na porta 3307, passou contra o MariaDB 11.4);
+    keyring real em `omni-store/tests/os_keyring.rs` (opt-in
+    `OMNI_SQL_OS_KEYRING=1`), no CI do Windows e num job macOS que também lê
+    uma senha gravada como o app antigo gravava. Faltam a autenticação
+    integrada do Windows e a acessibilidade.
 ## Ordem das etapas pendentes
 
 Decidida pelo usuário em 2026-12-16: o layout fica por último; o teste de
