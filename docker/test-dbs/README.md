@@ -56,8 +56,8 @@ skipped.
 
 ## S3
 
-MinIO fixtures write CSV, Parquet, Delta and Iceberg to bucket `omni-test` and
-CSV to `omni-extra` (`docker compose logs minio-fixtures` shows
+MinIO fixtures write CSV, Parquet, Delta, Iceberg and DuckLake to bucket
+`omni-test` and CSV to `omni-extra` (`docker compose logs minio-fixtures` shows
 "S3 fixtures ready"). If pulling MinIO fails with 401, add
 `-f docker-compose.yml -f docker-compose.s3-moto.yml` to use the S3-compatible
 Moto server with the same buckets and credentials.
@@ -67,6 +67,11 @@ In the app, create an **S3** connection with buckets `s3://omni-test` and
 credentials above. Tables found: `orders.csv`, `orders.parquet`,
 `orders_delta` and `orders_iceberg` (two tables named `orders` get their format
 as a suffix) in `omni-test`, and `customers.csv` in `omni-extra`.
+
+DuckLake: catalog `s3://omni-test/ducklake/omni.ducklake` (a DuckDB catalog
+file, written with DuckDB 2.0.1 like the app) with data under
+`s3://omni-test/ducklake/data/`; it holds table `main.orders`. Choose the
+DuckDB catalog with that path for the DuckLake source.
 
 ## Connections in the app
 

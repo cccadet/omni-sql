@@ -7,6 +7,13 @@ set -euo pipefail
 artifact_dir="${OMNI_SQL_INTEGRATION_ARTIFACT_DIR:-$PWD/artifacts/integration}"
 mkdir -p "$artifact_dir"
 compose=(docker compose -p "omni-sql-native-$$" -f docker/test-dbs/docker-compose.yml)
+# When the MinIO image cannot be pulled (quay.io answers 401 on some hosts),
+# the Moto override serves the same buckets and credentials.
+s3_server=minio
+if ! "${compose[@]}" pull --quiet minio > /dev/null 2>&1; then
+  compose+=(-f docker/test-dbs/docker-compose.s3-moto.yml)
+  s3_server=moto
+fi
 
 cleanup() {
   "${compose[@]}" logs --no-color > "$artifact_dir/database.log" 2>&1 || true
@@ -20,6 +27,7 @@ trap cleanup EXIT
   rustc --version; cargo --version
   java -version 2>&1
   docker --version; docker compose version
+  echo "s3 server: $s3_server"
 } > "$artifact_dir/run.txt"
 
 "${compose[@]}" up -d --build --wait postgres mysql mariadb mssql oracle h2 mongo minio
