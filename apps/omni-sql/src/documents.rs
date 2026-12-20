@@ -3,6 +3,7 @@
 //! type beside each value. The tree is flattened into rows of one height so
 //! a long result scrolls as a virtual list.
 
+use crate::i18n::tr;
 use std::collections::HashSet;
 use std::rc::Rc;
 
@@ -36,7 +37,7 @@ pub fn flatten(docs: &[DocValue], rows: &[usize], toggled: &HashSet<String>) -> 
     let mut out = vec![];
     for &i in rows {
         if let Some(d) = docs.get(i) {
-            push(&mut out, i.to_string(), 0, format!("Document {}", i + 1), d, toggled);
+            push(&mut out, i.to_string(), 0, tr!("Document {number}", number = i + 1), d, toggled);
         }
     }
     out

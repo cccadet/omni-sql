@@ -4,6 +4,7 @@
 //! are added when a table is expanded, so large catalogs stay cheap.
 //! Connections themselves are picked and managed from the title bar.
 
+use crate::i18n::{t, tr};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -177,7 +178,7 @@ impl EventEmitter<ExplorerEvent> for Explorer {}
 impl Explorer {
     pub fn new(engine: Engine, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let tree = cx.new(|cx| TreeState::new(cx));
-        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Search tables, columns…"));
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder(t("Search tables, columns…")));
         let subs = vec![
             cx.subscribe(&tree, |this, _, event: &TreeEvent, cx| {
                 match event {
@@ -245,9 +246,9 @@ impl Explorer {
         if let Some(c) = self.active.as_ref().and_then(|id| self.engine.connection(id)) {
             let catalog = self.engine.catalog(&c.id);
             if self.loading.contains(&c.id) {
-                items.push(TreeItem::new(id(&["x", &c.id]), "Loading metadata…").disabled(true));
+                items.push(TreeItem::new(id(&["x", &c.id]), t("Loading metadata…")).disabled(true));
             } else if catalog.schemas.is_empty() {
-                items.push(TreeItem::new(id(&["x", &c.id]), "Load metadata (click here)"));
+                items.push(TreeItem::new(id(&["x", &c.id]), t("Load metadata (click here)")));
             }
             let single = catalog.schemas.len() == 1;
             for s in &catalog.schemas {
@@ -298,7 +299,7 @@ impl Explorer {
                     continue;
                 }
                 let mut groups = Vec::new();
-                for (k, label, mut children) in [("t", "Tables", tables), ("v", "Views", views), ("f", "Functions", functions)] {
+                for (k, label, mut children) in [("t", t("Tables"), tables), ("v", t("Views"), views), ("f", t("Functions"), functions)] {
                     let gid = id(&["g", &c.id, &s.name, k]);
                     let open = !filter.is_empty() || self.expanded.contains(&gid);
                     let total = children.len();
@@ -306,7 +307,7 @@ impl Explorer {
                     if total > limit {
                         children.truncate(limit);
                         let rest = total - limit;
-                        children.push(TreeItem::new(id(&["m", &c.id, &s.name, k]), format!("Show {} more of {rest}", rest.min(PAGE))));
+                        children.push(TreeItem::new(id(&["m", &c.id, &s.name, k]), tr!("Show {count} more of {rest}", count = rest.min(PAGE), rest = rest)));
                     }
                     groups.push(TreeItem::new(gid, format!("{label} ({total})")).folder(true).children(children).expanded(open));
                 }
@@ -332,7 +333,7 @@ impl Explorer {
                 this.loading.remove(&conn);
                 this.rebuild(cx);
                 match result {
-                    Ok(Ok(n)) => window.push_notification(format!("{label}: {n} tables and views loaded"), cx),
+                    Ok(Ok(n)) => window.push_notification(tr!("{connection}: {count} tables and views loaded", connection = label, count = n), cx),
                     Ok(Err(e)) => window.push_notification(format!("{label}: {e:#}"), cx),
                     Err(_) => {}
                 }
@@ -353,14 +354,14 @@ impl Explorer {
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (this, conn) = (this.clone(), conn.clone());
             alert
-                .title("Refresh metadata")
-                .description("Do you want to force refresh this connection's metadata?")
+                .title(t("Refresh metadata"))
+                .description(t("Do you want to force refresh this connection's metadata?"))
                 .footer(
                     h_flex()
                         .gap_2()
                         .justify_end()
-                        .child(Button::new("refresh-cancel").outline().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
-                        .child(Button::new("refresh-ok").primary().label("Refresh").on_click(move |_, window, cx| {
+                        .child(Button::new("refresh-cancel").outline().label(t("Cancel")).on_click(|_, window, cx| window.close_dialog(cx)))
+                        .child(Button::new("refresh-ok").primary().label(t("Refresh")).on_click(move |_, window, cx| {
                             window.close_dialog(cx);
                             this.update(cx, |this, cx| this.refresh(conn.clone(), window, cx)).ok();
                         })),
@@ -377,7 +378,7 @@ impl Explorer {
             let muted = cx.theme().muted_foreground;
             let (this, conn, roots) = (this.clone(), conn.clone(), roots.clone());
             dialog
-                .title("Possible DuckLake prefixes")
+                .title(t("Possible DuckLake prefixes"))
                 .width(px(720.))
                 .child(
                     v_flex()
@@ -385,12 +386,12 @@ impl Explorer {
                         .gap_3()
                         .max_h(px(420.))
                         .overflow_y_scroll()
-                        .child(div().text_sm().text_color(muted).child("Map a catalog to the lake root to identify its tables. Prefixes covered by a catalog leave this list."))
+                        .child(div().text_sm().text_color(muted).child(t("Map a catalog to the lake root to identify its tables. Prefixes covered by a catalog leave this list.")))
                         .children(groups.iter().map(|(bucket, common, prefixes)| {
                             v_flex()
                                 .gap_1()
                                 .child(div().font_weight(FontWeight::SEMIBOLD).child(format!("{bucket} ({})", prefixes.len())))
-                                .child(div().text_sm().text_color(muted).child(format!("Lake root: {common}")))
+                                .child(div().text_sm().text_color(muted).child(tr!("Lake root: {root}", root = common)))
                                 .children(prefixes.iter().map(|p| div().pl_3().text_xs().font_family("monospace").child(p.clone())))
                         })),
                 )
@@ -398,8 +399,8 @@ impl Explorer {
                     h_flex()
                         .gap_2()
                         .justify_end()
-                        .child(Button::new("ducklake-close").outline().label("Close").on_click(|_, window, cx| window.close_dialog(cx)))
-                        .child(Button::new("ducklake-configure").primary().label("Configure catalog").on_click(move |_, window, cx| {
+                        .child(Button::new("ducklake-close").outline().label(t("Close")).on_click(|_, window, cx| window.close_dialog(cx)))
+                        .child(Button::new("ducklake-configure").primary().label(t("Configure catalog")).on_click(move |_, window, cx| {
                             window.close_dialog(cx);
                             this.update(cx, |_, cx| cx.emit(ExplorerEvent::ConfigureDuckLake { conn: conn.clone(), roots: roots.clone() })).ok();
                         })),
@@ -427,7 +428,7 @@ impl Explorer {
                 .px_2()
                 .pb_2()
                 .when(notes.truncated, |el| {
-                    el.child(row().child(warn()).child(div().flex_1().child("The S3 listing hit its size limit, so some tables may be missing.")))
+                    el.child(row().child(warn()).child(div().flex_1().child(t("The S3 listing hit its size limit, so some tables may be missing."))))
                 })
                 .when(!notes.ducklake_candidates.is_empty(), |el| {
                     let count = notes.ducklake_candidates.len();
@@ -435,8 +436,8 @@ impl Explorer {
                         row()
                             .items_center()
                             .child(warn())
-                            .child(div().flex_1().min_w_0().child(format!("{count} possible DuckLake prefixes without a catalog")))
-                            .child(Button::new("ducklake-view").ghost().xsmall().label("View").on_click(cx.listener(move |this, _, window, cx| {
+                            .child(div().flex_1().min_w_0().child(tr!("{count} possible DuckLake prefixes without a catalog", count = count)))
+                            .child(Button::new("ducklake-view").ghost().xsmall().label(t("View")).on_click(cx.listener(move |this, _, window, cx| {
                                 this.show_ducklake(conn.clone(), window, cx);
                             }))),
                     )
@@ -453,7 +454,7 @@ impl Explorer {
         }
         let current = self.format_filter;
         let view = cx.entity().downgrade();
-        let tip = format!("Format: {}", current.unwrap_or("All formats"));
+        let tip = tr!("Format: {format}", format = current.unwrap_or(t("All formats")));
         Some(
             Button::new("format-filter")
                 .ghost()
@@ -472,7 +473,7 @@ impl Explorer {
                             .ok();
                         }
                     };
-                    let mut menu = menu.item(PopupMenuItem::new("All formats").checked(current.is_none()).on_click(set(None)));
+                    let mut menu = menu.item(PopupMenuItem::new(t("All formats")).checked(current.is_none()).on_click(set(None)));
                     for (name, _) in S3_FORMATS {
                         menu = menu.item(PopupMenuItem::new(name).checked(current == Some(name)).on_click(set(Some(name))));
                     }
@@ -495,7 +496,7 @@ impl Explorer {
 
     /// Copies a CSV, Parquet or JSON file into the local datasets.
     pub fn import_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let paths = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some("Import".into()) });
+        let paths = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some(t("Import").into()) });
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = paths.await else { return };
             this.update_in(cx, |this, window, cx| this.import_paths(paths, window, cx)).ok();
@@ -523,7 +524,7 @@ impl Explorer {
                     let result = rx.await;
                     this.update_in(cx, |this, window, cx| {
                         match result {
-                            Ok(Ok(d)) => window.push_notification(format!("{} imported: {} rows as {}", path.display(), d.row_count, d.relation_name), cx),
+                            Ok(Ok(d)) => window.push_notification(tr!("{file} imported: {count} rows as {name}", file = path.display(), count = d.row_count, name = d.relation_name), cx),
                             Ok(Err(e)) => window.push_notification(format!("{}: {e:#}", path.display()), cx),
                             Err(_) => {}
                         }
@@ -547,14 +548,14 @@ impl Explorer {
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (this, relation, engine) = (this.clone(), relation.clone(), engine.clone());
             alert
-                .title(format!("Delete dataset “{relation}”?"))
-                .description("Its rows are removed from local.duckdb. The source it came from is not touched.")
+                .title(tr!("Delete dataset “{name}”?", name = relation))
+                .description(t("Its rows are removed from local.duckdb. The source it came from is not touched."))
                 .footer(
                     h_flex()
                         .gap_2()
                         .justify_end()
-                        .child(Button::new("drop-cancel").outline().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
-                        .child(Button::new("drop-ok").danger().label("Delete").on_click(move |_, window, cx| {
+                        .child(Button::new("drop-cancel").outline().label(t("Cancel")).on_click(|_, window, cx| window.close_dialog(cx)))
+                        .child(Button::new("drop-ok").danger().label(t("Delete")).on_click(move |_, window, cx| {
                             window.close_dialog(cx);
                             let rx = engine.drop_dataset(&relation);
                             let this = this.clone();
@@ -609,14 +610,14 @@ impl Explorer {
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (this, conn) = (this.clone(), conn.clone());
             alert
-                .title(format!("Delete connection “{label}”?"))
-                .description("Its saved password and cached metadata are removed too. Your databases are not touched.")
+                .title(tr!("Delete connection “{name}”?", name = label))
+                .description(t("Its saved password and cached metadata are removed too. Your databases are not touched."))
                 .footer(
                     h_flex()
                         .gap_2()
                         .justify_end()
-                        .child(Button::new("del-cancel").outline().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
-                        .child(Button::new("del-ok").danger().label("Delete").on_click(move |_, window, cx| {
+                        .child(Button::new("del-cancel").outline().label(t("Cancel")).on_click(|_, window, cx| window.close_dialog(cx)))
+                        .child(Button::new("del-ok").danger().label(t("Delete")).on_click(move |_, window, cx| {
                             window.close_dialog(cx);
                             this.update(cx, |this, cx| {
                                 if let Err(e) = this.engine.delete_connection(&conn) {
@@ -648,7 +649,7 @@ impl Explorer {
     /// Opens a local dataset in a new tab of the DuckDB connection.
     fn open_dataset(&mut self, relation: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(duck) = self.engine.connections().into_iter().find(|c| c.dialect == Dialect::DuckDb) else {
-            window.push_notification("Create a DuckDB connection to query local datasets.", cx);
+            window.push_notification(t("Create a DuckDB connection to query local datasets."), cx);
             return;
         };
         let sql = Self::select_sql(Dialect::DuckDb, "main", &relation);
@@ -658,8 +659,8 @@ impl Explorer {
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let synced = self.active.as_ref().map(|c| match self.engine.synced_at(c) {
-            Some(ms) => (format!("synced {}", crate::chrome::age(ms)), omni_engine::omni_store::now_ms() - ms > 24 * 3_600_000),
-            None => ("not synced".to_string(), true),
+            Some(ms) => (tr!("synced {age}", age = crate::chrome::age(ms)), omni_engine::omni_store::now_ms() - ms > 24 * 3_600_000),
+            None => (t("not synced").to_string(), true),
         });
         let loading = self.active.as_ref().is_some_and(|c| self.loading.contains(c));
         h_flex()
@@ -668,7 +669,7 @@ impl Explorer {
             .px_3()
             .gap_2()
             .child(Icon::new(IconName::ChevronDown).xsmall().text_color(theme.muted_foreground))
-            .child(div().flex_1().text_xs().font_weight(FontWeight::BOLD).text_color(theme.muted_foreground).child("OBJECTS"))
+            .child(div().flex_1().text_xs().font_weight(FontWeight::BOLD).text_color(theme.muted_foreground).child(t("Objects").to_uppercase()))
             .children(synced.map(|(text, stale)| {
                 h_flex()
                     .gap_1()
@@ -684,7 +685,7 @@ impl Explorer {
                         .xsmall()
                         .icon(IconName::RefreshCw)
                         .loading(loading)
-                        .tooltip("Sync metadata")
+                        .tooltip(t("Sync metadata"))
                         .on_click(cx.listener(move |this, _, window, cx| this.confirm_refresh(conn.clone(), window, cx))),
                 )
             })
@@ -710,14 +711,14 @@ impl Explorer {
                         cx.notify();
                     }))
                     .child(Icon::new(if open { Lucide::ChevronDown } else { Lucide::ChevronRight }).xsmall().text_color(theme.muted_foreground))
-                    .child(div().flex_1().text_xs().font_weight(FontWeight::BOLD).text_color(theme.muted_foreground).child("LOCAL ANALYSIS"))
+                    .child(div().flex_1().text_xs().font_weight(FontWeight::BOLD).text_color(theme.muted_foreground).child(t("Local analysis").to_uppercase()))
                     .when(!self.datasets.is_empty(), |el| el.child(div().text_xs().text_color(theme.muted_foreground).child(self.datasets.len().to_string())))
                     .child(
                         Button::new("import-file")
                             .ghost()
                             .xsmall()
                             .icon(IconName::Plus)
-                            .tooltip("Import a CSV, Parquet or JSON file")
+                            .tooltip(t("Import a CSV, Parquet or JSON file"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 cx.stop_propagation();
                                 this.import_file(window, cx);
@@ -728,7 +729,7 @@ impl Explorer {
                 let view = cx.entity().downgrade();
                 el.child(
                     div().id("datasets").flex_1().min_h_0().overflow_y_scroll().pb_2().child(if self.datasets.is_empty() {
-                        div().px_3().py_1().text_xs().text_color(theme.muted_foreground).child("No datasets. Import a file, or send a result with Analyze locally.").into_any_element()
+                        div().px_3().py_1().text_xs().text_color(theme.muted_foreground).child(t("No datasets. Import a file, or send a result with Analyze locally.")).into_any_element()
                     } else {
                         v_flex()
                             .children(self.datasets.iter().enumerate().map(|(i, d)| {
@@ -744,13 +745,13 @@ impl Explorer {
                                     .hover(|s| s.bg(theme.list_hover))
                                     .child(Icon::new(Lucide::Table).small().text_color(theme.muted_foreground))
                                     .child(div().flex_1().min_w_0().truncate().child(d.name.clone()))
-                                    .child(div().text_xs().text_color(theme.muted_foreground).child(format!("{} rows", d.row_count)))
+                                    .child(div().text_xs().text_color(theme.muted_foreground).child(tr!("{count} rows", count = d.row_count)))
                                     .on_click(move |_, window, cx| {
                                         open_view.update(cx, |this, cx| this.open_dataset(open_rel.clone(), window, cx)).ok();
                                     })
                                     .context_menu(move |menu, _, _| {
                                         let (view, relation) = (drop_view.clone(), drop_rel.clone());
-                                        menu.item(PopupMenuItem::new("Delete dataset…").danger().on_click(move |_, window, cx| {
+                                        menu.item(PopupMenuItem::new(t("Delete dataset…")).danger().on_click(move |_, window, cx| {
                                             view.update(cx, |this, cx| this.drop_dataset(relation.clone(), window, cx)).ok();
                                         }))
                                     })
@@ -776,13 +777,13 @@ impl Render for Explorer {
                 .gap_2()
                 .text_sm()
                 .text_color(cx.theme().muted_foreground)
-                .child("This tab has no connection. Pick one in the connection menu at the top.")
+                .child(t("This tab has no connection. Pick one in the connection menu at the top."))
                 .child(
                     Button::new("new-conn")
                         .outline()
                         .small()
                         .icon(IconName::Plus)
-                        .label("New connection")
+                        .label(t("New connection"))
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(ExplorerEvent::NewConnection))),
                 )
                 .into_any_element()
@@ -882,19 +883,19 @@ impl Render for Explorer {
                                 // A dataset: a table of the DuckDB connection, or under `local` in an S3 one.
                                 let dataset = (dialect == Dialect::DuckDb || (dialect == Dialect::S3 && s == "local")).then(|| r.clone());
                                 let v3 = view.clone();
-                                menu.item(PopupMenuItem::new("Select top 100").on_click(move |_, _, cx| {
+                                menu.item(PopupMenuItem::new(t("Select top 100")).on_click(move |_, _, cx| {
                                     v1.update(cx, |_, cx| cx.emit(ExplorerEvent::NewQuery { conn: c1.clone(), title: r1.clone(), sql: sql.clone() })).ok();
                                 }))
                                 .when_some(dataset, |menu, relation| {
-                                    menu.item(PopupMenuItem::new("Delete dataset…").danger().on_click(move |_, window, cx| {
+                                    menu.item(PopupMenuItem::new(t("Delete dataset…")).danger().on_click(move |_, window, cx| {
                                         v3.update(cx, |this, cx| this.drop_dataset(relation.clone(), window, cx)).ok();
                                     }))
                                 })
-                                .item(PopupMenuItem::new("Show DDL").on_click(move |_, window, cx| {
+                                .item(PopupMenuItem::new(t("Show DDL")).on_click(move |_, window, cx| {
                                     let kind = if kind == RelationKind::View { DefinitionKind::View } else { DefinitionKind::Table };
                                     v2.update(cx, |this, cx| this.show_definition(c2.clone(), kind, s2.clone(), r2.clone(), window, cx)).ok();
                                 }))
-                                .item(PopupMenuItem::new("Copy name").on_click(move |_, _, cx| {
+                                .item(PopupMenuItem::new(t("Copy name")).on_click(move |_, _, cx| {
                                     cx.write_to_clipboard(ClipboardItem::new_string(qualified.clone()));
                                 }))
                                 .when(dialect == Dialect::S3 && s != "local", |menu| {
@@ -909,20 +910,20 @@ impl Render for Explorer {
                                         .and_then(|t| t.description.clone())
                                         .and_then(|d| d.split(" · ").next().map(str::to_string))
                                         .unwrap_or_default();
-                                    menu.item(PopupMenuItem::new("Table info…").on_click(move |_, window, cx| {
+                                    menu.item(PopupMenuItem::new(t("Table info…")).on_click(move |_, window, cx| {
                                         crate::info_dialogs::S3Info::open(engine.clone(), c.clone(), s.clone(), r.clone(), format.clone(), window, cx);
                                     }))
                                 })
                                 .when(dumpable(dialect) && kind == RelationKind::Table, |menu| {
                                     let (engine, c, s, r) = (engine.clone(), c.clone(), s.clone(), r.clone());
                                     let open = open_sql(view.clone(), c.clone());
-                                    menu.item(PopupMenuItem::new("Structure…").on_click(move |_, window, cx| {
+                                    menu.item(PopupMenuItem::new(t("Structure…")).on_click(move |_, window, cx| {
                                         crate::table_dialogs::TableDialog::structure(engine.clone(), c.clone(), s.clone(), r.clone(), open.clone(), window, cx);
                                     }))
                                 })
                                 .when(dumpable(dialect) && kind == RelationKind::Table, |menu| {
                                     let engine = engine.clone();
-                                    menu.item(PopupMenuItem::new("Dump…").on_click(move |_, window, cx| {
+                                    menu.item(PopupMenuItem::new(t("Dump…")).on_click(move |_, window, cx| {
                                         crate::dump_dialog::DumpDialog::open(engine.clone(), c.clone(), s.clone(), Some(r.clone()), window, cx);
                                     }))
                                 })
@@ -937,11 +938,11 @@ impl Render for Explorer {
                                     .find(|x| x.name == s)
                                     .and_then(|x| x.functions.iter().find(|x| x.name == f))
                                     .is_some_and(|x| x.kind == omni_core::FunctionKind::Procedure);
-                                menu.item(PopupMenuItem::new("Show DDL").on_click(move |_, window, cx| {
+                                menu.item(PopupMenuItem::new(t("Show DDL")).on_click(move |_, window, cx| {
                                     let kind = if procedure { DefinitionKind::Procedure } else { DefinitionKind::Function };
                                     view.update(cx, |this, cx| this.show_definition(c.clone(), kind, s.clone(), f.clone(), window, cx)).ok();
                                 }))
-                                .item(PopupMenuItem::new("Copy name").on_click(move |_, _, cx| {
+                                .item(PopupMenuItem::new(t("Copy name")).on_click(move |_, _, cx| {
                                     cx.write_to_clipboard(ClipboardItem::new_string(qualified.clone()));
                                 }))
                             }
@@ -949,10 +950,10 @@ impl Render for Explorer {
                                 let dialect = engine.connection(&c).map_or(Dialect::Postgres, |x| x.dialect);
                                 let (e1, c1, s1) = (engine.clone(), c.clone(), s.clone());
                                 let open = open_sql(view.clone(), c.clone());
-                                menu.item(PopupMenuItem::new("Create table…").on_click(move |_, window, cx| {
+                                menu.item(PopupMenuItem::new(t("Create table…")).on_click(move |_, window, cx| {
                                     crate::table_dialogs::TableDialog::create(dialect, s.clone(), open.clone(), window, cx);
                                 }))
-                                .item(PopupMenuItem::new("Dump schema…").on_click(move |_, window, cx| {
+                                .item(PopupMenuItem::new(t("Dump schema…")).on_click(move |_, window, cx| {
                                     crate::dump_dialog::DumpDialog::open(e1.clone(), c1.clone(), s1.clone(), None, window, cx);
                                 }))
                             }
@@ -974,7 +975,7 @@ impl Render for Explorer {
                         .gap_1()
                         .px_2()
                         .pb_2()
-                        .child(div().flex_1().min_w_0().child(Input::new(&self.filter).small().cleanable(true).prefix(Icon::new(Lucide::Search).small()).suffix(div().text_xs().text_color(cx.theme().muted_foreground).child("Ctrl+P"))))
+                        .child(div().flex_1().min_w_0().child(Input::new(&self.filter).small().cleanable(true).prefix(Icon::new(Lucide::Search).small()).suffix(div().text_xs().text_color(cx.theme().muted_foreground).child(t("Ctrl+P")))))
                         .children(format_filter),
                 )
             })

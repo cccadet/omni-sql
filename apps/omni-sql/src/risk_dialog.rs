@@ -12,6 +12,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use omni_engine::Engine;
 use omni_sql::{RiskAnalysis, RiskKind, RiskLevel};
+use crate::i18n::{t, tr};
+
 
 const TRUSTED: &str = "trustedWarningConnections";
 
@@ -40,13 +42,13 @@ fn object_to_type(risk: &RiskAnalysis) -> Option<String> {
 
 fn describe(kind: RiskKind) -> &'static str {
     match kind {
-        RiskKind::Truncate => "TRUNCATE removes every row from a table",
-        RiskKind::Drop => "DROP removes a database object",
-        RiskKind::DeleteWithoutWhere => "DELETE has no WHERE clause",
-        RiskKind::UpdateWithoutWhere => "UPDATE has no WHERE clause",
-        RiskKind::AlterDrop => "ALTER TABLE removes part of the table definition",
-        RiskKind::MongoUpdate => "Native MongoDB update modifies documents",
-        RiskKind::MongoDelete => "Native MongoDB deletion removes documents",
+        RiskKind::Truncate => t("TRUNCATE removes every row from a table"),
+        RiskKind::Drop => t("DROP removes a database object"),
+        RiskKind::DeleteWithoutWhere => t("DELETE has no WHERE clause"),
+        RiskKind::UpdateWithoutWhere => t("UPDATE has no WHERE clause"),
+        RiskKind::AlterDrop => t("ALTER TABLE removes part of the table definition"),
+        RiskKind::MongoUpdate => t("Native MongoDB update modifies documents"),
+        RiskKind::MongoDelete => t("Native MongoDB deletion removes documents"),
     }
 }
 
@@ -70,7 +72,7 @@ impl RiskDialog {
         let environment = engine.connection(&connection).and_then(|c| c.environment().map(str::to_string));
         let object = object_to_type(&risk);
         let view = cx.new(|cx| {
-            let placeholder = object.as_ref().map(|o| format!("Type {o} to confirm")).unwrap_or_default();
+            let placeholder = object.as_ref().map(|o| tr!("Type {object} to confirm", object = o)).unwrap_or_default();
             let typed = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
             if object.is_some() {
                 typed.update(cx, |s, cx| s.focus(window, cx));
@@ -78,7 +80,7 @@ impl RiskDialog {
             let _sub = cx.observe(&typed, |_, _, cx| cx.notify());
             Self { engine, connection, environment, risk, object, typed, trust: false, on_confirm, _sub }
         });
-        window.open_dialog(cx, move |dialog, _, _| dialog.title("Review destructive SQL").w(px(560.)).child(view.clone()));
+        window.open_dialog(cx, move |dialog, _, _| dialog.title(t("Review destructive SQL")).w(px(560.)).child(view.clone()));
     }
 
     fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -88,7 +90,7 @@ impl RiskDialog {
                 list.push(self.connection.clone());
             }
             if let Err(e) = self.engine.store().set_setting(TRUSTED, &list) {
-                window.push_notification(format!("Could not save the choice: {e:#}"), cx);
+                window.push_notification(tr!("Could not save the choice: {error}", error = format!("{e:#}")), cx);
             }
         }
         window.close_dialog(cx);
@@ -124,20 +126,20 @@ impl Render for RiskDialog {
                 )
         });
         let message = if critical {
-            "This execution changes or removes database objects and requires additional confirmation."
+            t("This execution changes or removes database objects and requires additional confirmation.")
         } else {
-            "This execution can remove or overwrite data. Review every SQL statement before continuing."
+            t("This execution can remove or overwrite data. Review every SQL statement before continuing.")
         };
         v_flex()
             .gap_3()
-            .when_some(self.environment.clone(), |el, env| el.child(div().text_sm().child(format!("Connection environment: {env}"))))
+            .when_some(self.environment.clone(), |el, env| el.child(div().text_sm().child(tr!("Connection environment: {environment}", environment = env))))
             .child(div().text_sm().child(message))
             .children(findings)
             .when(self.object.is_some(), |el| el.child(Input::new(&self.typed)))
             .when(self.risk.level() == RiskLevel::Warning, |el| {
                 el.child(
                     Checkbox::new("risk-trust")
-                        .label("Do not warn again for warning-level SQL statements on this connection")
+                        .label(t("Do not warn again for warning-level SQL statements on this connection"))
                         .checked(self.trust)
                         .on_click(cx.listener(|this, v: &bool, _, cx| {
                             this.trust = *v;
@@ -149,11 +151,11 @@ impl Render for RiskDialog {
                 h_flex()
                     .gap_2()
                     .justify_end()
-                    .child(Button::new("risk-cancel").outline().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
+                    .child(Button::new("risk-cancel").outline().label(t("Cancel")).on_click(|_, window, cx| window.close_dialog(cx)))
                     .child(
                         Button::new("risk-run")
                             .danger()
-                            .label("I understand, execute")
+                            .label(t("I understand, execute"))
                             .disabled(!can_run)
                             .on_click(cx.listener(|this, _, window, cx| this.confirm(window, cx))),
                     ),

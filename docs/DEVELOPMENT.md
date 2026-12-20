@@ -34,7 +34,24 @@ To try the app without touching your own data, point it at a temporary folder:
 | `OMNI_SQL_METADATA_DB`, `OMNI_SQL_LEGACY_LOCAL_STORAGE`, `OMNI_SQL_LEGACY_ANALYSIS_DB` | the previous app's data imported on first run |
 | `OMNI_SQL_MCP_ENDPOINT`, `OMNI_SQL_MCP_SKILLS` | the MCP endpoint file and skills folder |
 
+Update checks are off in debug builds. `OMNI_SQL_UPDATE_CHECK=1` turns them on
+(`0` turns them off in a release build) and, in debug builds only,
+`OMNI_SQL_UPDATE_MANIFEST` replaces the manifest URL, for example with a local
+`latest.json`. The download is checked against the release key, so a test
+manifest can show the button and the failure, not install anything.
+
 Test databases are in [docker/test-dbs](../docker/test-dbs/README.md).
+
+## Interface languages
+
+The window is in English, Portuguese (Brazil) or Simplified Chinese
+(`apps/omni-sql/src/i18n.rs`). A text is written in English and looked up by
+that wording: `t("Run")`, `tr!("Show {count} more", count = n)` for values,
+and `n("…")` for a text kept in a `const` table (shown with `t_dyn`). Add
+each new text to `apps/omni-sql/locales/pt-BR.json` and `zh-CN.json`; the
+`every_text_is_translated` test lists what is missing or no longer used.
+Errors from the engine and drivers, and what MCP clients receive, stay in
+English.
 
 ## JDBC
 

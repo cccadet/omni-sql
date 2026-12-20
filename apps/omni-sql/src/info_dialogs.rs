@@ -1,6 +1,7 @@
 //! Small dialogs of the old app: S3 table information, background
 //! processes and the DuckDB memory limit.
 
+use crate::i18n::{t, tr};
 use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -51,7 +52,7 @@ impl S3Info {
                 .ok();
             })
             .detach();
-        window.open_dialog(cx, move |dialog, _, _| dialog.title(format!("Table info: {schema}.{name}")).w(px(640.)).child(view.clone()));
+        window.open_dialog(cx, move |dialog, _, _| dialog.title(tr!("Table info: {table}", table = format!("{schema}.{name}"))).w(px(640.)).child(view.clone()));
     }
 }
 
@@ -59,21 +60,21 @@ impl Render for S3Info {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
         let body = match &self.result {
-            None => div().text_sm().text_color(muted).child("Reading table metadata…").into_any_element(),
-            Some(Err(e)) => div().text_sm().text_color(cx.theme().danger).child(format!("Error: {e}")).into_any_element(),
+            None => div().text_sm().text_color(muted).child(t("Reading table metadata…")).into_any_element(),
+            Some(Err(e)) => div().text_sm().text_color(cx.theme().danger).child(tr!("Error: {error}", error = e)).into_any_element(),
             Some(Ok(info)) => {
                 let n = |v: u64| v.to_string();
                 let rows: Vec<(&str, Option<String>)> = vec![
-                    ("Format", Some(self.format.clone())),
-                    ("Location", Some(info.location.clone())),
-                    ("Partitions", Some(if info.partition_columns.is_empty() { "Not partitioned".into() } else { info.partition_columns.join(", ") })),
-                    ("Files", info.file_count.map(n)),
-                    ("Size", info.total_bytes.map(format_bytes)),
-                    ("Rows", info.row_count.map(n)),
-                    ("Version", info.version.clone()),
-                    ("Snapshots", info.snapshot_count.map(n)),
-                    ("Last modified", info.last_modified.clone()),
-                    ("Format version", info.format_version.clone()),
+                    (t("Table format"), Some(self.format.clone())),
+                    (t("Location"), Some(info.location.clone())),
+                    (t("Partitions"), Some(if info.partition_columns.is_empty() { t("Not partitioned").into() } else { info.partition_columns.join(", ") })),
+                    (t("Files"), info.file_count.map(n)),
+                    (t("Size"), info.total_bytes.map(format_bytes)),
+                    (t("Rows"), info.row_count.map(n)),
+                    (t("Version"), info.version.clone()),
+                    (t("Snapshots"), info.snapshot_count.map(n)),
+                    (t("Last modified"), info.last_modified.clone()),
+                    (t("Format version"), info.format_version.clone()),
                 ];
                 v_flex()
                     .gap_1()
@@ -81,14 +82,14 @@ impl Render for S3Info {
                         h_flex().gap_2().text_sm().child(div().w(px(160.)).flex_shrink_0().font_weight(FontWeight::SEMIBOLD).child(k)).child(div().flex_1().child(v))
                     }))
                     .when(!info.columns.is_empty(), |el| {
-                        el.child(div().mt_3().text_sm().font_weight(FontWeight::SEMIBOLD).child(format!("Columns ({})", info.columns.len()))).child(
+                        el.child(div().mt_3().text_sm().font_weight(FontWeight::SEMIBOLD).child(tr!("Columns ({count})", count = info.columns.len()))).child(
                             div().id("s3-cols").max_h(px(220.)).overflow_y_scroll().font_family("monospace").text_xs().children(
                                 info.columns.iter().map(|c| h_flex().gap_2().child(c.name.clone()).child(div().text_color(muted).child(c.data_type.clone()))),
                             ),
                         )
                     })
                     .when(!info.notes.is_empty(), |el| {
-                        el.child(div().mt_3().text_sm().font_weight(FontWeight::SEMIBOLD).child("Notes"))
+                        el.child(div().mt_3().text_sm().font_weight(FontWeight::SEMIBOLD).child(t("Notes")))
                             .children(info.notes.iter().map(|note| div().text_xs().child(format!("• {note}"))))
                     })
                     .into_any_element()
@@ -97,7 +98,7 @@ impl Render for S3Info {
         v_flex()
             .gap_3()
             .child(body)
-            .child(h_flex().justify_end().child(Button::new("s3-close").primary().label("Close").on_click(|_, window, cx| window.close_dialog(cx))))
+            .child(h_flex().justify_end().child(Button::new("s3-close").primary().label(t("Close")).on_click(|_, window, cx| window.close_dialog(cx))))
     }
 }
 
@@ -122,7 +123,7 @@ impl Processes {
             });
             Processes { engine, _poll: poll }
         });
-        window.open_dialog(cx, move |dialog, _, _| dialog.title("Background processes").w(px(520.)).child(view.clone()));
+        window.open_dialog(cx, move |dialog, _, _| dialog.title(t("Background processes")).w(px(520.)).child(view.clone()));
     }
 
     fn confirm_stop(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -130,14 +131,14 @@ impl Processes {
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (engine, this) = (engine.clone(), this.clone());
             alert
-                .title("Stop the JVM sidecar?")
-                .description("Open JDBC connections are closed; running JDBC queries fail. It starts again on the next JDBC use.")
+                .title(t("Stop the JVM sidecar?"))
+                .description(t("Open JDBC connections are closed; running JDBC queries fail. It starts again on the next JDBC use."))
                 .footer(
                     h_flex()
                         .gap_2()
                         .justify_end()
-                        .child(Button::new("stop-cancel").outline().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
-                        .child(Button::new("stop-ok").danger().label("Stop").on_click(move |_, window, cx| {
+                        .child(Button::new("stop-cancel").outline().label(t("Cancel")).on_click(|_, window, cx| window.close_dialog(cx)))
+                        .child(Button::new("stop-ok").danger().label(t("Stop")).on_click(move |_, window, cx| {
                             window.close_dialog(cx);
                             engine.stop_jvm();
                             this.update(cx, |_, cx| cx.notify()).ok();
@@ -153,22 +154,22 @@ impl Render for Processes {
         let muted = cx.theme().muted_foreground;
         v_flex()
             .gap_3()
-            .child(div().text_sm().child("omni-sql runs these processes in the background:"))
+            .child(div().text_sm().child(t("omni-sql runs these processes in the background:")))
             .child(
                 h_flex()
                     .gap_4()
                     .justify_between()
-                    .child(div().text_sm().child(format!("JVM sidecar (JDBC) — {}", pid.map_or("stopped".to_string(), |p| format!("running (PID {p})")))))
-                    .child(Button::new("stop-jvm").outline().small().label("Stop").disabled(pid.is_none()).on_click(cx.listener(|this, _, window, cx| this.confirm_stop(window, cx)))),
+                    .child(div().text_sm().child(tr!("JVM sidecar (JDBC) — {state}", state = pid.map_or(t("stopped").to_string(), |p| tr!("running (PID {pid})", pid = p)))))
+                    .child(Button::new("stop-jvm").outline().small().label(t("Stop")).disabled(pid.is_none()).on_click(cx.listener(|this, _, window, cx| this.confirm_stop(window, cx)))),
             )
-            .child(div().text_xs().text_color(muted).child(format!("The app itself: PID {}. Queries, MCP and local analysis run inside it.", std::process::id())))
-            .child(div().text_xs().text_color(muted).child("MCP clients start `omni-sql mcp` themselves; those bridges end with the client."))
+            .child(div().text_xs().text_color(muted).child(tr!("The app itself: PID {pid}. Queries, MCP and local analysis run inside it.", pid = std::process::id())))
+            .child(div().text_xs().text_color(muted).child(t("MCP clients start `omni-sql mcp` themselves; those bridges end with the client.")))
             .child(
                 h_flex()
                     .gap_2()
                     .justify_end()
-                    .child(Button::new("proc-refresh").outline().label("Refresh").on_click(cx.listener(|_, _, _, cx| cx.notify())))
-                    .child(Button::new("proc-close").primary().label("Close").on_click(|_, window, cx| window.close_dialog(cx))),
+                    .child(Button::new("proc-refresh").outline().label(t("Refresh")).on_click(cx.listener(|_, _, _, cx| cx.notify())))
+                    .child(Button::new("proc-close").primary().label(t("Close")).on_click(|_, window, cx| window.close_dialog(cx))),
             )
     }
 }
@@ -188,7 +189,7 @@ impl MemoryLimit {
     pub fn open(engine: Engine, on_saved: std::rc::Rc<dyn Fn(&mut App)>, window: &mut Window, cx: &mut App) {
         let current = engine.memory_limit_mb();
         let view = cx.new(|_| MemoryLimit { engine, current, choice: current, saving: false, error: None, on_saved });
-        window.open_dialog(cx, move |dialog, _, _| dialog.title("DuckDB memory limit").w(px(440.)).child(view.clone()));
+        window.open_dialog(cx, move |dialog, _, _| dialog.title(t("DuckDB memory limit")).w(px(440.)).child(view.clone()));
     }
 
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -223,7 +224,7 @@ impl Render for MemoryLimit {
         v_flex()
             .gap_3()
             .child(
-                h_flex().gap_2().child(div().text_sm().child("Memory limit")).child(
+                h_flex().gap_2().child(div().text_sm().child(t("Memory limit"))).child(
                     Button::new("mem-choice").outline().small().label(format_mb(choice)).icon(IconName::ChevronDown).disabled(self.saving).dropdown_menu(
                         move |mut menu, _, _| {
                             for mb in MEMORY_LIMIT_OPTIONS_MB {
@@ -242,18 +243,18 @@ impl Render for MemoryLimit {
                 ),
             )
             .child(div().text_xs().text_color(cx.theme().muted_foreground).child(
-                "Memory DuckDB may use for local analysis, S3 and MongoDB SQL. Above it, large operations spill to disk. Temporary results are cleared when the limit changes.",
+                t("Memory DuckDB may use for local analysis, S3 and MongoDB SQL. Above it, large operations spill to disk. Temporary results are cleared when the limit changes."),
             ))
             .when_some(self.error.clone(), |el, e| el.child(div().text_sm().text_color(cx.theme().danger).child(e)))
             .child(
                 h_flex()
                     .gap_2()
                     .justify_end()
-                    .child(Button::new("mem-cancel").outline().label("Cancel").disabled(self.saving).on_click(|_, window, cx| window.close_dialog(cx)))
+                    .child(Button::new("mem-cancel").outline().label(t("Cancel")).disabled(self.saving).on_click(|_, window, cx| window.close_dialog(cx)))
                     .child(
                         Button::new("mem-save")
                             .primary()
-                            .label("Save")
+                            .label(t("Save"))
                             .disabled(self.saving || self.choice == self.current)
                             .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
                     ),

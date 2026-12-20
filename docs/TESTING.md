@@ -10,7 +10,7 @@ choosing tests live in [CLAUDE.md](../CLAUDE.md).
 | Commit (optional hooks, `git config core.hooksPath .githooks`) | `git diff --cached --check` (whitespace in what is staged) |
 | Push of a branch (pre-push hook) | `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` |
 | Push of a `v*` tag (pre-push hook) | Only checks that `docs/releases/vX.Y.Z.md` exists in the tagged commit |
-| PR CI | Clippy and tests of the whole workspace on Windows, core crate tests on Linux, JDBC bridge tests and jar (Kotlin) |
+| PR CI | Clippy and tests of the whole workspace on Windows (with the real Credential Manager), core crate tests on Linux with the coverage gate, JDBC bridge tests and jar (Kotlin) |
 | CI on `main` | The PR checks plus real database integration |
 
 ## Unit and in-process tests
@@ -28,8 +28,8 @@ The live tests are opt-in with `OMNI_SQL_LIVE=1` and use the fixtures in
 
 | Test | What it covers |
 | --- | --- |
-| `omni-drivers/tests/live.rs` | Each driver: types, paging, cancellation, errors, introspection (PostgreSQL, MySQL, SQL Server, Oracle, MongoDB, ODBC, JDBC/H2) |
-| `omni-engine/tests/live_edit.rs` | Grid edits and MCP's read-only path on PostgreSQL, MySQL, SQL Server and Oracle |
+| `omni-drivers/tests/live.rs` | Each driver: types, paging, cancellation, errors, introspection (PostgreSQL, MySQL, MariaDB, SQL Server, Oracle, MongoDB, ODBC, JDBC/H2) |
+| `omni-engine/tests/live_edit.rs` | Grid edits and MCP's read-only path on PostgreSQL, MySQL, MariaDB, SQL Server and Oracle |
 | `omni-engine/tests/live_analysis.rs` | DuckDB imports, S3 (MinIO) formats and joins with linked sources |
 
 `bash scripts/integration-native.sh` starts the fixtures, builds the JDBC jar,
@@ -37,12 +37,36 @@ runs the live tests and writes evidence (commit and working-tree state, tool
 and image versions, database logs, the test log and a summary) to
 `artifacts/integration`; CI uploads it even on failure. A live test fails when
 its fixture is missing; the ODBC test on Linux runs only with
-`OMNI_SQL_ODBC_CONNECTION` and prints that it was skipped otherwise.
+`OMNI_SQL_ODBC_CONNECTION` and prints that it was skipped otherwise. CI on
+`main` installs Microsoft's `msodbcsql18` and sets it to the SQL Server
+fixture, so ODBC runs on Linux as on Windows (bundled "SQL Server" driver).
+
+## OS keyring
+
+`omni-store/tests/os_keyring.rs` writes, reads and deletes a fresh slot in the
+real keyring (Credential Manager, Keychain), not the development file. It is
+opt-in with `OMNI_SQL_OS_KEYRING=1` (and `OMNI_SQL_DEV_KEYRING_FILE` unset),
+because it writes to the user's keyring. On macOS it also reads a password
+written with `security add-generic-password`, as the previous app stored it.
+CI runs it on Windows. The macOS job was taken out on 2026-12-20: it hung on
+the hosted runner (see `docs/NATIVE_ARCHITECTURE.md`, item 25). Linux runners
+have no Secret Service, so it does not run there.
+
+## Coverage
+
+The Linux job runs the core crate tests through `cargo llvm-cov` and fails
+below 65% line coverage (68% on 2026-12-19); the lcov report is uploaded as
+an artifact. It counts unit and in-process tests only: the live database
+tests and the app (GPUI) are outside it. Raise the floor as coverage grows.
+Locally: `cargo install cargo-llvm-cov`, `rustup component add
+llvm-tools-preview`, then `cargo llvm-cov -p omni-core -p omni-sql -p
+omni-store -p omni-drivers -p omni-analysis -p omni-engine -p omni-mcp
+--summary-only`.
 
 ## Not covered automatically
 
 - The window itself (rendering, dialogs, keyboard, IME, screen readers): checked
   by hand, with screenshots, at each step; IME and NVDA tests are scheduled
   after the layout step (see [NATIVE_ARCHITECTURE.md](NATIVE_ARCHITECTURE.md)).
-- Coverage reporting and SonarCloud were TypeScript-based and were removed;
-  a Rust coverage gate is not defined yet.
+- Windows integrated authentication on SQL Server (needs a configured
+  Windows host).

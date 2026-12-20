@@ -107,12 +107,15 @@ To run the app without touching the user's data, set `OMNI_SQL_DB`,
 Read [docs/TESTING.md](docs/TESTING.md) before push validation or changing CI.
 
 - The pre-push hook runs clippy (`-D warnings`) and the workspace tests on
-  branches; PR CI runs them on Windows, the core crates on Linux and the Kotlin
-  tests. CI on `main` adds real database integration; evidence in
+  branches; PR CI runs them on Windows, the core crates on Linux (with a
+  `cargo llvm-cov` line-coverage floor), the OS keyring on Windows and the
+  Kotlin tests. CI on `main` adds real database integration; evidence in
   `artifacts/integration` is uploaded even on failure.
-- Packaging and release of the native app are not defined yet (the Tauri release
-  workflows were removed); see `docs/BUILDING.md`. Until then, do not tag releases.
-- Before tagging (once releases exist), commit `docs/releases/vX.Y.Z.md`
+- Releases are Windows only, by `.github/workflows/release.yml` (separate from
+  CI) on a `vX.Y.Z` or `vX.Y.Z-beta.N` tag: NSIS installer, portable zip,
+  signed `latest.json` for the in-app updater (`apps/omni-sql/src/update.rs`),
+  WinGet. The workspace version must equal the tag; see `docs/BUILDING.md`.
+- Before tagging, commit `docs/releases/vX.Y.Z.md`
   (user-facing notes ending with a Full Changelog compare link); the pre-push
   hook refuses a `v*` tag without it.
 
@@ -145,4 +148,6 @@ Read [docs/TESTING.md](docs/TESTING.md) before push validation or changing CI.
   `apps/omni-sql/src/mcp.rs`.
 - **JDBC:** Rust side `crates/omni-drivers/src/jdbc.rs`; JVM side
   `services/jvm-sidecar` (`Main.kt`, `JdbcConnectionManager.kt`).
+- **Languages:** UI texts go through `t("…")` / `tr!` (`apps/omni-sql/src/i18n.rs`);
+  add each new text to `apps/omni-sql/locales/pt-BR.json` and `zh-CN.json`.
 - **Reporting:** report only commands with observed output; preserve unrelated dirty/untracked work (don't stage or revert it).

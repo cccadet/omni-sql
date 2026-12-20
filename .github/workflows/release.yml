@@ -1,0 +1,295 @@
+name: Release
+
+# Windows release of the native app, apart from ci.yml:
+#   vX.Y.Z         stable: needs ci.yml green on main for the commit; publishes
+#                  the release (latest.json for the updater) and submits WinGet
+#   vX.Y.Z-beta.N  beta, from any branch: prerelease plus beta-channel/latest.json
+#                  (Settings → "Receive beta versions")
+#   pull_request   on packaging changes: builds, tests the installer, publishes nothing
+# The installer is signed for the updater with the previous app's minisign key
+# (TAURI_SIGNING_PRIVATE_KEY), so v0.28 installs update to the native app.
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - distribution/windows/**
+      - scripts/package-windows.ps1
+      - scripts/test-windows-installer.ps1
+      - apps/omni-sql/src/update.rs
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_BUILD_JOBS: "2"
+  # Installed before the update test, as a user of the previous app would be.
+  PREVIOUS_VERSION: "0.28.0"
+
+jobs:
+  version:
+    name: Validate version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      kind: ${{ steps.version.outputs.kind }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: version
+        name: Derive version
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          cargo_version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+          if [[ "$REF_TYPE" != tag ]]; then
+            echo "version=$cargo_version" >> "$GITHUB_OUTPUT"
+            echo "kind=dry-run" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then kind=stable
+          elif [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-beta\.[0-9]+$ ]]; then kind=beta
+          else echo "::error::release tags are vX.Y.Z or vX.Y.Z-beta.N (got $TAG)"; exit 1; fi
+          version="${TAG#v}"
+          # The app compares its own version (Cargo) with the update's.
+          if [[ "$cargo_version" != "$version" ]]; then
+            echo "::error::Cargo.toml has version $cargo_version; the tag $TAG needs $version"; exit 1
+          fi
+          if [[ "$kind" == stable && ! -s "docs/releases/v$version.md" ]]; then
+            echo "::error::docs/releases/v$version.md is missing or empty; the release body is read from it"; exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "kind=$kind" >> "$GITHUB_OUTPUT"
+
+  # A stable release only ships what CI (clippy, tests, database integration) approved.
+  ci-gate:
+    name: Require CI on main for the commit
+    needs: version
+    if: needs.version.outputs.kind == 'stable'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Wait for ci.yml on this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 340); do
+            result=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
+              -f head_sha="$GITHUB_SHA" -f branch=main -f event=push \
+              --jq '.workflow_runs[0] | if . == null then "missing" else [.status, (.conclusion // "pending"), .html_url] | join(" ") end')
+            case "$result" in
+              'completed success '*) echo "CI approved: $result"; exit 0 ;;
+              'completed '*) echo "::error::no successful CI on main for $GITHUB_SHA ($result)"; exit 1 ;;
+            esac
+            echo "waiting for CI of $GITHUB_SHA: $result"
+            sleep 20
+          done
+          echo "::error::CI did not finish in time"; exit 1
+
+  build:
+    name: Build and test the Windows installer
+    needs: [version, ci-gate]
+    # ci-gate is skipped for betas and dry runs.
+    if: ${{ !cancelled() && needs.version.result == 'success' && (needs.ci-gate.result == 'success' || needs.ci-gate.result == 'skipped') }}
+    runs-on: windows-latest
+    timeout-minutes: 150
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup Rust
+        run: rustup show active-toolchain
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-release-windows-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: cargo-release-windows-
+      - name: Install NSIS
+        shell: pwsh
+        run: |
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue) -and -not (Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) {
+            choco install nsis --no-progress -y
+          }
+
+      - name: Build (DuckDB inside the executable)
+        run: cargo dist --locked
+      - name: Package
+        shell: pwsh
+        run: ./scripts/package-windows.ps1 -Version $env:VERSION
+
+      - name: Sign for the updater
+        if: github.event_name != 'pull_request'
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          setup="target/package/out/omni-sql_${VERSION}_x64-setup.exe"
+          npx --yes @tauri-apps/cli@2 signer sign "$setup"
+          test -s "$setup.sig"
+      # The signature must verify with the key built into the app (update.rs),
+      # or installed copies would refuse the update.
+      - name: Verify the signature with the app's key
+        if: github.event_name != 'pull_request'
+        shell: bash
+        run: |
+          OMNI_SQL_UPDATE_SAMPLE="$PWD/target/package/out/omni-sql_${VERSION}_x64-setup.exe" \
+            cargo test --locked --release -p omni-sql-app --features bundled-duckdb -- update::
+
+      - name: Download the previous app's installer
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "v$PREVIOUS_VERSION" --repo "$GITHUB_REPOSITORY" \
+            --pattern "omni-sql_${PREVIOUS_VERSION}_x64-setup.exe" --dir "$RUNNER_TEMP/previous"
+      # As the previous app's updater does: /P /UPDATE over the installed v0.28.
+      - name: Test install, update over the previous app, uninstall
+        shell: pwsh
+        run: |
+          ./scripts/test-windows-installer.ps1 `
+            -Setup "target/package/out/omni-sql_${env:VERSION}_x64-setup.exe" -Version $env:VERSION `
+            -PreviousSetup "$env:RUNNER_TEMP/previous/omni-sql_${env:PREVIOUS_VERSION}_x64-setup.exe"
+      - name: Test a clean install
+        shell: pwsh
+        run: ./scripts/test-windows-installer.ps1 -Setup "target/package/out/omni-sql_${env:VERSION}_x64-setup.exe" -Version $env:VERSION
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-release
+          path: target/package/out/*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish the release
+    needs: [version, build]
+    if: ${{ !cancelled() && needs.build.result == 'success' && github.ref_type == 'tag' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      KIND: ${{ needs.version.outputs.kind }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-release
+          path: release-assets
+      - name: Updater manifest and checksums
+        working-directory: release-assets
+        run: |
+          set -euo pipefail
+          setup="omni-sql_${VERSION}_x64-setup.exe"
+          test -s "$setup" && test -s "$setup.sig" && test -s "omni-sql_${VERSION}_x64-portable.zip"
+          # Same format the previous (Tauri) updater reads.
+          jq -n --arg version "$VERSION" --rawfile sig "$setup.sig" \
+            --arg url "https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/$setup" \
+            '{version: $version, pub_date: (now | todate), platforms: {"windows-x86_64": {signature: ($sig | rtrimstr("\n")), url: $url}}}' \
+            > latest.json
+          cat latest.json
+          sha256sum -- * > SHA256SUMS
+          sha256sum --check SHA256SUMS
+      - name: Publish stable release
+        if: env.KIND == 'stable'
+        run: |
+          gh release create "v$VERSION" release-assets/* --verify-tag --latest \
+            --title "omni-sql v$VERSION" --notes-file "docs/releases/v$VERSION.md"
+      # The beta channel reads beta-channel/latest.json: a fixed prerelease,
+      # never GitHub's "latest", so stable users don't see betas.
+      - name: Publish beta
+        if: env.KIND == 'beta'
+        run: |
+          set -euo pipefail
+          notes=(--generate-notes)
+          if [[ -s "docs/releases/v$VERSION.md" ]]; then notes=(--notes-file "docs/releases/v$VERSION.md"); fi
+          gh release create "v$VERSION" release-assets/* --verify-tag --prerelease --latest=false \
+            --title "omni-sql v$VERSION" "${notes[@]}"
+          if ! gh release view beta-channel >/dev/null 2>&1; then
+            gh release create beta-channel --prerelease --latest=false --title "Beta channel" \
+              --notes "Update manifest for omni-sql beta builds. Not an installable release."
+          fi
+          gh release upload beta-channel release-assets/latest.json --clobber
+
+  # Opens the update PR for cccadet.omni-sql in microsoft/winget-pkgs
+  # (distribution/winget/README.md has the WINGET_TOKEN secret).
+  winget:
+    name: Submit WinGet update
+    needs: [version, publish]
+    if: ${{ !cancelled() && needs.publish.result == 'success' && needs.version.outputs.kind == 'stable' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      KOMAC_VERSION: "2.17.1"
+      KOMAC_SHA256: e694e79cd451afabf47bead66ed34586fef4814f7b94e4b61a098f419978d5d7
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - name: Check WinGet token
+        id: token
+        env:
+          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+        run: |
+          if [[ -z "$WINGET_TOKEN" ]]; then
+            echo "::notice title=WinGet update skipped::WINGET_TOKEN is not set; submit cccadet.omni-sql $VERSION manually (distribution/winget/README.md)."
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Install Komac
+        if: steps.token.outputs.present == 'true'
+        run: |
+          set -euo pipefail
+          archive="komac-${KOMAC_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
+          curl --fail --silent --show-error --location --retry 3 --output "$RUNNER_TEMP/$archive" \
+            "https://github.com/russellbanks/Komac/releases/download/v${KOMAC_VERSION}/$archive"
+          echo "$KOMAC_SHA256  $RUNNER_TEMP/$archive" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/komac"
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/komac"
+          komac="$(find "$RUNNER_TEMP/komac" -type f -name komac | head -n 1)"
+          test -n "$komac"
+          chmod +x "$komac"
+          dirname "$komac" >> "$GITHUB_PATH"
+      - name: Submit update to microsoft/winget-pkgs
+        if: steps.token.outputs.present == 'true'
+        env:
+          GITHUB_TOKEN: ${{ secrets.WINGET_TOKEN }}
+        run: |
+          set -euo pipefail
+          komac update cccadet.omni-sql \
+            --version "$VERSION" \
+            --urls "https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/omni-sql_${VERSION}_x64-setup.exe" \
+            --release-notes-url "https://github.com/$GITHUB_REPOSITORY/releases/tag/v$VERSION" \
+            --output "$RUNNER_TEMP/winget-manifests" \
+            --submit
+      - name: Upload submitted manifests
+        if: steps.token.outputs.present == 'true' && always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: winget-manifests
+          path: ${{ runner.temp }}/winget-manifests
+          if-no-files-found: warn
+          retention-days: 30

@@ -3,6 +3,7 @@
 //! experimental linked tables. Values saved by the previous app are read
 //! from its imported `legacy:` keys until changed here.
 
+use crate::i18n::{n, t, t_dyn, tr};
 use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -15,6 +16,7 @@ use gpui_kit::*;
 use omni_core::Dialect;
 use omni_engine::Engine;
 use omni_sql::{Case, FormatOptions};
+use crate::i18n::Language;
 use serde::de::DeserializeOwned;
 
 /// Runs after a settings dialog saved.
@@ -27,6 +29,8 @@ const LINKED_TABLES: &str = "linkedTables";
 const DESKTOP_NOTIFICATIONS: &str = "desktopNotifications";
 const WORD_SUGGESTIONS: &str = "wordSuggestions";
 const FORMAT_SHORTCUT: &str = "formatShortcut";
+/// `beta` or `stable`, as the previous app kept it.
+const UPDATE_CHANNEL: &str = "updateChannel";
 /// The format shortcut when none was chosen (the old app's default).
 pub const DEFAULT_FORMAT_SHORTCUT: &str = "Ctrl+Alt+L";
 
@@ -41,6 +45,9 @@ pub struct Settings {
     pub word_suggestions: bool,
     /// Shortcut of Format SQL as shown, e.g. `Ctrl+Alt+L`.
     pub format_shortcut: String,
+    /// Offer beta versions too (they ship for Windows only).
+    pub beta_updates: bool,
+    pub language: Language,
 }
 
 impl Global for Settings {}
@@ -70,6 +77,8 @@ impl Settings {
                 .or_else(|| Some(legacy::<serde_json::Value>(engine, "formatterSettings")?.get("keybinding")?.as_str()?.to_string()))
                 .filter(|k| shortcut_keystrokes(k).is_some())
                 .unwrap_or_else(|| DEFAULT_FORMAT_SHORTCUT.to_string()),
+            beta_updates: s.setting::<String>(UPDATE_CHANNEL).or_else(|| legacy(engine, "updateChannel")).is_some_and(|c| c == "beta"),
+            language: crate::i18n::load(engine),
         }
     }
 
@@ -82,6 +91,8 @@ impl Settings {
         s.set_setting(DESKTOP_NOTIFICATIONS, &self.desktop_notifications)?;
         s.set_setting(WORD_SUGGESTIONS, &self.word_suggestions)?;
         s.set_setting(FORMAT_SHORTCUT, &self.format_shortcut)?;
+        s.set_setting(UPDATE_CHANNEL, &if self.beta_updates { "beta" } else { "stable" })?;
+        s.set_setting(crate::i18n::SETTING, &self.language.tag())?;
         Ok(())
     }
 
@@ -159,7 +170,7 @@ impl SettingsDialog {
             let _sub = cx.observe(&shortcut, |_, _, cx| cx.notify());
             Self { engine, draft, section: Section::General, dialect, on_saved, shortcut, _sub }
         });
-        window.open_dialog(cx, move |dialog, _, _| dialog.title("Settings").w(px(760.)).child(view.clone()));
+        window.open_dialog(cx, move |dialog, _, _| dialog.title(t("Settings")).w(px(760.)).child(view.clone()));
     }
 
     fn case_picker(id: &'static str, label: &'static str, value: Case, preserve: &'static str, set: fn(&mut FormatOptions, Case), cx: &mut Context<Self>) -> impl IntoElement {
@@ -188,22 +199,46 @@ impl SettingsDialog {
         let hint = |s: &'static str| div().pl_6().text_xs().text_color(cx.theme().muted_foreground).child(s);
         let notifications = v_flex()
             .gap_1()
-            .child(Checkbox::new("desktop-notifications").label("Desktop notifications").checked(self.draft.desktop_notifications).on_click(cx.listener(|this, v: &bool, _, cx| {
+            .child(Checkbox::new("desktop-notifications").label(t("Desktop notifications")).checked(self.draft.desktop_notifications).on_click(cx.listener(|this, v: &bool, _, cx| {
                 this.draft.desktop_notifications = *v;
                 cx.notify();
             })))
-            .child(hint("While omni-sql is in the background, show a system notification and flash the taskbar when an MCP client asks for approval or a query that ran for 10 seconds or more finishes."));
+            .child(hint(t("While omni-sql is in the background, show a system notification and flash the taskbar when an MCP client asks for approval or a query that ran for 10 seconds or more finishes.")))
+            .child(Checkbox::new("beta-updates").label(t("Receive beta versions")).checked(self.draft.beta_updates).on_click(cx.listener(|this, v: &bool, _, cx| {
+                this.draft.beta_updates = *v;
+                cx.notify();
+            })))
+            .child(hint(t("Also offer prereleases (vX.Y.Z-beta.N), which ship before a stable version. A newer stable version is still offered.")));
+        let language = self.draft.language;
+        let view = cx.entity().downgrade();
+        let languages = v_flex()
+            .gap_1()
+            .child(h_flex().gap_2().child(div().w(px(150.)).text_sm().child(t("Language"))).child(Button::new("language").outline().small().label(language.name()).dropdown_menu(move |mut menu, _, _| {
+                for l in Language::ALL {
+                    let view = view.clone();
+                    menu = menu.item(PopupMenuItem::new(l.name()).checked(l == language).on_click(move |_, _, cx| {
+                        view.update(cx, |this, cx| {
+                            this.draft.language = l;
+                            cx.notify();
+                        })
+                        .ok();
+                    }));
+                }
+                menu
+            })))
+            .child(div().text_xs().text_color(cx.theme().muted_foreground).child(t("Some texts, such as field hints, change after omni-sql restarts.")));
         v_flex()
             .gap_3()
+            .child(languages)
             .child(
                 h_flex()
                     .gap_2()
-                    .child(div().w(px(150.)).text_sm().child("Grid density"))
-                    .child(Button::new("comfortable").small().label("Comfortable").selected(!self.draft.compact).on_click(cx.listener(|this, _, _, cx| {
+                    .child(div().w(px(150.)).text_sm().child(t("Grid density")))
+                    .child(Button::new("comfortable").small().label(t("Comfortable")).selected(!self.draft.compact).on_click(cx.listener(|this, _, _, cx| {
                         this.draft.compact = false;
                         cx.notify();
                     })))
-                    .child(Button::new("compact").small().label("Compact").selected(self.draft.compact).on_click(cx.listener(|this, _, _, cx| {
+                    .child(Button::new("compact").small().label(t("Compact")).selected(self.draft.compact).on_click(cx.listener(|this, _, _, cx| {
                         this.draft.compact = true;
                         cx.notify();
                     }))),
@@ -212,22 +247,22 @@ impl SettingsDialog {
             .child(
                 v_flex()
                     .gap_1()
-                    .child(Checkbox::new("column-comments").label("Show the comment of the column under the cursor in the status bar").checked(self.draft.column_comments).on_click(cx.listener(
+                    .child(Checkbox::new("column-comments").label(t("Show the comment of the column under the cursor in the status bar")).checked(self.draft.column_comments).on_click(cx.listener(
                         |this, v: &bool, _, cx| {
                             this.draft.column_comments = *v;
                             cx.notify();
                         },
                     )))
-                    .child(hint("Read from the cached metadata; nothing is queried.")),
+                    .child(hint(t("Read from the cached metadata; nothing is queried."))),
             )
             .child(
                 v_flex()
                     .gap_1()
-                    .child(Checkbox::new("linked-tables").label("Linked tables for S3 joins (experimental)").checked(self.draft.linked_tables).on_click(cx.listener(|this, v: &bool, _, cx| {
+                    .child(Checkbox::new("linked-tables").label(t("Linked tables for S3 joins (experimental)")).checked(self.draft.linked_tables).on_click(cx.listener(|this, v: &bool, _, cx| {
                         this.draft.linked_tables = *v;
                         cx.notify();
                     })))
-                    .child(hint("Adds \"Link for S3 joins…\" to a result: each S3 query reads the rows it needs from the source connection.")),
+                    .child(hint(t("Adds \"Link for S3 joins…\" to a result: each S3 query reads the rows it needs from the source connection."))),
             )
     }
 
@@ -236,13 +271,13 @@ impl SettingsDialog {
         v_flex().gap_3().child(
             v_flex()
                 .gap_1()
-                .child(Checkbox::new("word-suggestions").label("Suggest words from the current SQL document").checked(self.draft.word_suggestions).on_click(cx.listener(
+                .child(Checkbox::new("word-suggestions").label(t("Suggest words from the current SQL document")).checked(self.draft.word_suggestions).on_click(cx.listener(
                     |this, v: &bool, _, cx| {
                         this.draft.word_suggestions = *v;
                         cx.notify();
                     },
                 )))
-                .child(hint("Words already typed in the editor are listed after the database suggestions.")),
+                .child(hint(t("Words already typed in the editor are listed after the database suggestions."))),
         )
     }
 
@@ -251,25 +286,25 @@ impl SettingsDialog {
         let typed = self.shortcut.read(cx).value().to_string();
         let invalid = shortcut_keystrokes(&typed).is_none();
         let preview = omni_sql::format_sql_with(PREVIEW, self.dialect, &f);
-        let indent_label = if f.use_tabs { "Tab".to_string() } else { format!("{} spaces", f.tab_width) };
+        let indent_label = if f.use_tabs { t("Tab").to_string() } else { tr!("{count} spaces", count = f.tab_width) };
         let view = cx.entity().downgrade();
         v_flex()
             .gap_2()
             .child(
                 h_flex()
                     .gap_2()
-                    .child(div().w(px(150.)).text_sm().child("Shortcut"))
+                    .child(div().w(px(150.)).text_sm().child(t("Shortcut")))
                     .child(div().w(px(200.)).child(Input::new(&self.shortcut).small()))
-                    .when(invalid, |row| row.child(div().text_xs().text_color(cx.theme().danger).child("Invalid shortcut. Use at least one modifier."))),
+                    .when(invalid, |row| row.child(div().text_xs().text_color(cx.theme().danger).child(t("Invalid shortcut. Use at least one modifier.")))),
             )
-            .child(Self::case_picker("kw-case", "Keywords", f.keyword_case, "As formatted (UPPER)", |o, c| o.keyword_case = c, cx))
-            .child(Self::case_picker("fn-case", "Functions", f.function_case, "As formatted (UPPER)", |o, c| o.function_case = c, cx))
-            .child(Self::case_picker("type-case", "Data types", f.data_type_case, "As formatted", |o, c| o.data_type_case = c, cx))
-            .child(Self::case_picker("id-case", "Identifiers", f.identifier_case, "As written", |o, c| o.identifier_case = c, cx))
-            .child(h_flex().gap_2().child(div().w(px(150.)).text_sm().child("Indent")).child(Button::new("indent").outline().small().label(indent_label).dropdown_menu(move |mut menu, _, _| {
-                for (label, tabs, width) in [("2 spaces", false, 2u8), ("4 spaces", false, 4), ("Tab", true, f.tab_width)] {
+            .child(Self::case_picker("kw-case", t("Keywords"), f.keyword_case, t("As formatted (UPPER)"), |o, c| o.keyword_case = c, cx))
+            .child(Self::case_picker("fn-case", t("Functions"), f.function_case, t("As formatted (UPPER)"), |o, c| o.function_case = c, cx))
+            .child(Self::case_picker("type-case", t("Data types"), f.data_type_case, t("As formatted"), |o, c| o.data_type_case = c, cx))
+            .child(Self::case_picker("id-case", t("Identifiers"), f.identifier_case, t("As written"), |o, c| o.identifier_case = c, cx))
+            .child(h_flex().gap_2().child(div().w(px(150.)).text_sm().child(t("Indent"))).child(Button::new("indent").outline().small().label(indent_label).dropdown_menu(move |mut menu, _, _| {
+                for (label, tabs, width) in [(n("2 spaces"), false, 2u8), (n("4 spaces"), false, 4), (n("Tab"), true, f.tab_width)] {
                     let view = view.clone();
-                    menu = menu.item(PopupMenuItem::new(label).checked(f.use_tabs == tabs && (tabs || f.tab_width == width)).on_click(move |_, _, cx| {
+                    menu = menu.item(PopupMenuItem::new(t_dyn(label)).checked(f.use_tabs == tabs && (tabs || f.tab_width == width)).on_click(move |_, _, cx| {
                         view.update(cx, |this, cx| {
                             this.draft.format.use_tabs = tabs;
                             this.draft.format.tab_width = width;
@@ -280,11 +315,11 @@ impl SettingsDialog {
                 }
                 menu
             })))
-            .child(div().text_xs().text_color(cx.theme().muted_foreground).child("Identifier case changes unquoted names; databases that compare names by case may then not find them."))
+            .child(div().text_xs().text_color(cx.theme().muted_foreground).child(t("Identifier case changes unquoted names; databases that compare names by case may then not find them.")))
             .child(
                 v_flex()
                     .gap_1()
-                    .child(div().text_sm().child(format!("Preview ({})", self.dialect.label())))
+                    .child(div().text_sm().child(tr!("Preview ({dialect})", dialect = self.dialect.label())))
                     .child(div().id("fmt-preview").max_h(px(220.)).overflow_y_scroll().p_2().rounded_md().bg(cx.theme().secondary).font_family("monospace").text_xs().whitespace_normal().child(preview)),
             )
     }
@@ -315,9 +350,9 @@ impl Render for SettingsDialog {
                             .w(px(140.))
                             .flex_shrink_0()
                             .gap_1()
-                            .child(tab("sec-general", "General", Section::General, cx))
-                            .child(tab("sec-editor", "Editor", Section::Editor, cx))
-                            .child(tab("sec-format", "Formatting", Section::Formatting, cx)),
+                            .child(tab("sec-general", t("General"), Section::General, cx))
+                            .child(tab("sec-editor", t("Editor"), Section::Editor, cx))
+                            .child(tab("sec-format", t("Formatting"), Section::Formatting, cx)),
                     )
                     .child(div().flex_1().min_w_0().min_h(px(320.)).child(body)),
             )
@@ -325,22 +360,24 @@ impl Render for SettingsDialog {
                 h_flex()
                     .gap_2()
                     .justify_end()
-                    .child(Button::new("set-cancel").outline().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
-                    .child(Button::new("set-save").primary().label("Save").on_click(cx.listener(|this, _, window, cx| {
+                    .child(Button::new("set-cancel").outline().label(t("Cancel")).on_click(|_, window, cx| window.close_dialog(cx)))
+                    .child(Button::new("set-save").primary().label(t("Save")).on_click(cx.listener(|this, _, window, cx| {
                         let shortcut = this.shortcut.read(cx).value().trim().to_string();
                         let previous = Settings::get(cx).format_shortcut.clone();
                         if shortcut != previous && !bind_format_shortcut(Some(&previous), &shortcut, cx) {
                             this.section = Section::Formatting;
-                            window.push_notification("Invalid shortcut. Use at least one modifier.", cx);
+                            window.push_notification(t("Invalid shortcut. Use at least one modifier."), cx);
                             cx.notify();
                             return;
                         }
                         this.draft.format_shortcut = shortcut;
                         if let Err(e) = this.draft.save(&this.engine) {
-                            window.push_notification(format!("Could not save the settings: {e:#}"), cx);
+                            window.push_notification(tr!("Could not save the settings: {error}", error = format!("{e:#}")), cx);
                             return;
                         }
+                        crate::i18n::set(this.draft.language);
                         cx.set_global(this.draft.clone());
+                        window.refresh();
                         window.close_dialog(cx);
                         (this.on_saved)(window, cx);
                     }))),

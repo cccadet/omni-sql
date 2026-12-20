@@ -2,6 +2,7 @@
 //! `TableDialogs.tsx`). They generate SQL (CREATE TABLE, ALTER TABLE,
 //! index statements) and open it in a tab; they never run it.
 
+use crate::i18n::{t, tr};
 use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -78,14 +79,14 @@ impl TableDialog {
             this.add_column(Some(("id", first, false, true)), window, cx);
             this
         });
-        window.open_dialog(cx, move |dialog, _, _| dialog.title("Create table").w(px(920.)).child(view.clone()));
+        window.open_dialog(cx, move |dialog, _, _| dialog.title(t("Create table")).w(px(920.)).child(view.clone()));
     }
 
     pub fn structure(engine: Engine, conn: String, schema: String, table: String, open_sql: OpenSql, window: &mut Window, cx: &mut App) {
         let dialect = engine.connection(&conn).map_or(Dialect::Postgres, |c| c.dialect);
         let catalog = engine.catalog(&conn);
         let Some(relation) = catalog.schemas.iter().find(|s| s.name == schema).and_then(|s| s.relations.iter().find(|r| r.name == table)).cloned() else {
-            window.push_notification(format!("{schema}.{table} is not in the cached metadata; refresh the connection."), cx);
+            window.push_notification(tr!("{table} is not in the cached metadata; refresh the connection.", table = format!("{schema}.{table}")), cx);
             return;
         };
         let existing = Existing { schema: schema.clone(), table: table.clone(), relation, indexes: None, ddl: None, sample: None };
@@ -113,7 +114,7 @@ impl TableDialog {
                 .ok();
             })
             .detach();
-        window.open_dialog(cx, move |dialog, _, _| dialog.title(format!("Table structure: {schema}.{table}")).w(px(920.)).child(view.clone()));
+        window.open_dialog(cx, move |dialog, _, _| dialog.title(tr!("Table structure: {table}", table = format!("{schema}.{table}"))).w(px(920.)).child(view.clone()));
     }
 
     fn new(dialect: Dialect, existing: Option<Existing>, schema: &str, table: &str, open_sql: OpenSql, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -231,7 +232,7 @@ impl TableDialog {
                 let table = text(&self.table, cx);
                 let cols: Vec<DraftColumn> = self.draft_columns(cx).into_iter().filter(|c| !c.name.is_empty() && !c.data_type.is_empty()).collect();
                 if table.trim().is_empty() || cols.is_empty() {
-                    return Err("Name the table and at least one column.");
+                    return Err(t("Name the table and at least one column."));
                 }
                 Ok(table_ddl::create_table_sql(d, &text(&self.schema, cx), &table, &cols))
             }
@@ -240,7 +241,7 @@ impl TableDialog {
                 let names: Vec<String> = cols.iter().map(|c| c.name.to_lowercase()).collect();
                 let unique = names.iter().collect::<std::collections::HashSet<_>>().len() == names.len();
                 if cols.iter().any(|c| c.name.is_empty() || c.data_type.is_empty()) || !unique {
-                    return Err("Every column needs a name and a type, and names must be unique.");
+                    return Err(t("Every column needs a name and a type, and names must be unique."));
                 }
                 let pk = e.relation.constraints.iter().find(|c| c.kind == ConstraintKind::Primary).map(|c| c.name.as_str());
                 Ok(table_ddl::alter_table_sql(d, &e.schema, &e.table, &e.relation.columns, &cols, pk))
@@ -250,7 +251,7 @@ impl TableDialog {
                 let names: Vec<String> = idx.iter().map(|i| i.name.to_lowercase()).collect();
                 let unique = names.iter().collect::<std::collections::HashSet<_>>().len() == names.len();
                 if idx.iter().any(|i| i.name.is_empty() || i.columns.is_empty()) || !unique {
-                    return Err("Every index needs a unique name and at least one column.");
+                    return Err(t("Every index needs a unique name and at least one column."));
                 }
                 let original = e.indexes.clone().and_then(Result::ok).unwrap_or_default();
                 Ok(table_ddl::alter_indexes_sql(d, &e.schema, &e.table, &original, &idx))
@@ -275,7 +276,7 @@ impl TableDialog {
         let head = |s: &'static str, w: f32| div().w(px(w)).flex_shrink_0().text_xs().font_weight(FontWeight::SEMIBOLD).child(s);
         v_flex()
             .gap_1()
-            .child(h_flex().gap_2().child(head("Name", 200.)).child(head("Type", 210.)).child(head("Null", 44.)).child(head("PK", 44.)).child(head("Default", 230.)))
+            .child(h_flex().gap_2().child(head(t("Name"), 200.)).child(head(t("Type"), 210.)).child(head(t("Null"), 44.)).child(head("PK", 44.)).child(head(t("Default"), 230.)))
             .children(self.cols.iter().enumerate().map(|(i, c)| {
                 h_flex()
                     .gap_2()
@@ -290,22 +291,22 @@ impl TableDialog {
                         cx.notify();
                     }))))
                     .child(h_flex().w(px(230.)).child(div().flex_1().child(Input::new(&c.default).small())).child(Self::options_button(("def-opt", i), table_ddl::default_options(d), c.default.clone())))
-                    .child(Button::new(("del-col", i)).ghost().xsmall().icon(IconName::Delete).tooltip("Remove column").disabled(self.existing.is_none() && self.cols.len() == 1).on_click(cx.listener(
+                    .child(Button::new(("del-col", i)).ghost().xsmall().icon(IconName::Delete).tooltip(t("Remove column")).disabled(self.existing.is_none() && self.cols.len() == 1).on_click(cx.listener(
                         move |this, _, _, cx| {
                             this.cols.remove(i);
                             cx.notify();
                         },
                     )))
             }))
-            .child(h_flex().child(Button::new("add-col").ghost().small().icon(IconName::Plus).label("Add column").on_click(cx.listener(|this, _, window, cx| this.add_column(None, window, cx)))))
+            .child(h_flex().child(Button::new("add-col").ghost().small().icon(IconName::Plus).label(t("Add column")).on_click(cx.listener(|this, _, window, cx| this.add_column(None, window, cx)))))
     }
 
     fn render_edit_indexes(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let head = |s: &'static str, w: f32| div().w(px(w)).flex_shrink_0().text_xs().font_weight(FontWeight::SEMIBOLD).child(s);
         v_flex()
             .gap_1()
-            .child(div().text_xs().text_color(cx.theme().muted_foreground).child("Columns in index order, separated by commas."))
-            .child(h_flex().gap_2().child(head("Name", 240.)).child(head("Columns", 380.)).child(head("Unique", 60.)))
+            .child(div().text_xs().text_color(cx.theme().muted_foreground).child(t("Columns in index order, separated by commas.")))
+            .child(h_flex().gap_2().child(head(t("Name"), 240.)).child(head(t("Columns"), 380.)).child(head(t("Unique"), 60.)))
             .children(self.idxs.iter().enumerate().map(|(i, x)| {
                 h_flex()
                     .gap_2()
@@ -315,13 +316,13 @@ impl TableDialog {
                         this.idxs[i].unique = *v;
                         cx.notify();
                     }))))
-                    .when(x.primary, |el| el.child(div().text_xs().child("primary key")))
-                    .child(Button::new(("del-idx", i)).ghost().xsmall().icon(IconName::Delete).tooltip("Drop index").on_click(cx.listener(move |this, _, _, cx| {
+                    .when(x.primary, |el| el.child(div().text_xs().child(t("primary key"))))
+                    .child(Button::new(("del-idx", i)).ghost().xsmall().icon(IconName::Delete).tooltip(t("Drop index")).on_click(cx.listener(move |this, _, _, cx| {
                         this.idxs.remove(i);
                         cx.notify();
                     })))
             }))
-            .child(h_flex().child(Button::new("add-idx").ghost().small().icon(IconName::Plus).label("Add index").on_click(cx.listener(|this, _, window, cx| {
+            .child(h_flex().child(Button::new("add-idx").ghost().small().icon(IconName::Plus).label(t("Add index")).on_click(cx.listener(|this, _, window, cx| {
                 let table = this.existing.as_ref().map(|e| e.table.clone()).unwrap_or_default();
                 let row = IdxRow { original: None, name: this.input(&format!("idx_{table}_"), "index_name", window, cx), columns: this.input("", "column_a, column_b", window, cx), unique: false, primary: false };
                 this.idxs.push(row);
@@ -340,8 +341,8 @@ impl TableDialog {
                     .text_sm()
                     .when_some(e.relation.description.clone(), |el, d| el.child(div().text_xs().text_color(muted).child(d)))
                     .child(
-                        h_flex().gap_2().text_xs().font_weight(FontWeight::SEMIBOLD).child(cell("Name".into(), 170.)).child(cell("Type".into(), 150.)).child(cell("Null".into(), 44.)).child(cell("PK".into(), 36.))
-                            .child(cell("Default".into(), 120.)).child(cell("References".into(), 150.)).child(cell("Sample".into(), 120.)),
+                        h_flex().gap_2().text_xs().font_weight(FontWeight::SEMIBOLD).child(cell(t("Name").into(), 170.)).child(cell(t("Type").into(), 150.)).child(cell(t("Null").into(), 44.)).child(cell("PK".into(), 36.))
+                            .child(cell(t("Default").into(), 120.)).child(cell(t("References").into(), 150.)).child(cell(t("Sample").into(), 120.)),
                     )
                     .children(e.relation.columns.iter().map(|c: &ColumnMeta| {
                         let fk = c.foreign_key_to.as_ref().map(|f| format!("{}.{}.{}", f.schema, f.table, f.column)).unwrap_or_default();
@@ -362,20 +363,20 @@ impl TableDialog {
                     .into_any_element()
             }
             Page::Indexes => match &e.indexes {
-                None => div().text_sm().text_color(muted).child("Loading indexes…").into_any_element(),
+                None => div().text_sm().text_color(muted).child(t("Loading indexes…")).into_any_element(),
                 Some(Err(err)) => div().text_sm().text_color(cx.theme().danger).child(err.clone()).into_any_element(),
-                Some(Ok(list)) if list.is_empty() => div().text_sm().child("No indexes.").into_any_element(),
+                Some(Ok(list)) if list.is_empty() => div().text_sm().child(t("No indexes.")).into_any_element(),
                 Some(Ok(list)) => v_flex()
                     .gap_1()
                     .text_sm()
                     .children(list.iter().map(|i| {
-                        let kind = if i.primary { "primary key" } else if i.unique { "unique" } else { "" };
+                        let kind = if i.primary { t("primary key") } else if i.unique { t("unique") } else { "" };
                         h_flex().gap_2().child(cell(i.name.clone(), 240.)).child(cell(i.columns.join(", "), 360.)).child(div().text_color(muted).child(kind))
                     }))
                     .into_any_element(),
             },
             Page::Ddl => match &e.ddl {
-                None => div().text_sm().text_color(muted).child("Loading DDL…").into_any_element(),
+                None => div().text_sm().text_color(muted).child(t("Loading DDL…")).into_any_element(),
                 Some(Err(err)) => div().text_sm().text_color(cx.theme().danger).child(err.clone()).into_any_element(),
                 Some(Ok(sql)) => div().p_2().rounded_md().bg(cx.theme().secondary).font_family("monospace").text_xs().child(sql.clone()).into_any_element(),
             },
@@ -405,7 +406,7 @@ impl Render for TableDialog {
             },
         };
         let open_sql = self.open_sql.clone();
-        let title = if creating { format!("Create table {}", text(&self.table, cx).trim()) } else { format!("Alter {}", text(&self.table, cx)) };
+        let title = if creating { tr!("Create table {table}", table = text(&self.table, cx).trim()) } else { tr!("Alter {table}", table = text(&self.table, cx)) };
         let ready = matches!(&sql, Some(Ok(s)) if !s.trim().is_empty());
         v_flex()
             .gap_3()
@@ -413,30 +414,30 @@ impl Render for TableDialog {
                 el.child(
                     h_flex()
                         .gap_3()
-                        .child(v_flex().w(px(240.)).gap_1().child(div().text_sm().child("Schema")).child(Input::new(&self.schema)))
-                        .child(v_flex().flex_1().gap_1().child(div().text_sm().child("Table name")).child(Input::new(&self.table))),
+                        .child(v_flex().w(px(240.)).gap_1().child(div().text_sm().child(t("Schema"))).child(Input::new(&self.schema)))
+                        .child(v_flex().flex_1().gap_1().child(div().text_sm().child(t("Table name"))).child(Input::new(&self.table))),
                 )
             })
             .when(!creating, |el| {
                 el.child(
                     h_flex()
                         .gap_1()
-                        .child(tab("tab-cols", "Columns", Page::Columns, cx))
-                        .child(tab("tab-idx", "Indexes", Page::Indexes, cx))
+                        .child(tab("tab-cols", t("Columns"), Page::Columns, cx))
+                        .child(tab("tab-idx", t("Indexes"), Page::Indexes, cx))
                         .child(tab("tab-ddl", "DDL", Page::Ddl, cx))
                         .child(div().flex_1())
                         .when(!self.editing && page != Page::Ddl, |el| {
-                            el.child(Button::new("edit").outline().small().label("Edit…").on_click(cx.listener(|this, _, window, cx| this.begin_editing(window, cx))))
+                            el.child(Button::new("edit").outline().small().label(t("Edit…")).on_click(cx.listener(|this, _, window, cx| this.begin_editing(window, cx))))
                         }),
                 )
             })
             .when(self.editing && !creating && page == Page::Columns, |el| {
-                el.child(div().text_xs().text_color(cx.theme().warning).child("Removing a column drops it and its data when the SQL runs."))
+                el.child(div().text_xs().text_color(cx.theme().warning).child(t("Removing a column drops it and its data when the SQL runs.")))
             })
             .child(div().id("table-body").max_h(px(380.)).overflow_y_scroll().child(body))
             .when_some(sql.clone(), |el, sql| {
                 let text = match sql {
-                    Ok(s) if s.trim().is_empty() => "-- No changes".to_string(),
+                    Ok(s) if s.trim().is_empty() => format!("-- {}", t("No changes")),
                     Ok(s) => s,
                     Err(why) => format!("-- {why}"),
                 };
@@ -448,21 +449,21 @@ impl Render for TableDialog {
                 )
             })
             .when(matches!(self.dialect, Dialect::Jdbc | Dialect::Odbc), |el| {
-                el.child(div().text_xs().text_color(cx.theme().muted_foreground).child("Generic connection: review the SQL for your database before running it."))
+                el.child(div().text_xs().text_color(cx.theme().muted_foreground).child(t("Generic connection: review the SQL for your database before running it.")))
             })
             .child(
                 h_flex()
                     .gap_2()
                     .justify_end()
                     .when(self.editing && !creating, |el| {
-                        el.child(Button::new("back").outline().label("Back").on_click(cx.listener(|this, _, _, cx| {
+                        el.child(Button::new("back").outline().label(t("Back")).on_click(cx.listener(|this, _, _, cx| {
                             this.editing = false;
                             cx.notify();
                         })))
                     })
-                    .child(Button::new("tbl-close").outline().label(if self.editing { "Cancel" } else { "Close" }).on_click(|_, window, cx| window.close_dialog(cx)))
+                    .child(Button::new("tbl-close").outline().label(if self.editing { t("Cancel") } else { t("Close") }).on_click(|_, window, cx| window.close_dialog(cx)))
                     .when(self.editing, |el| {
-                        el.child(Button::new("open-sql").primary().label("Open SQL").disabled(!ready).on_click(move |_, window, cx| {
+                        el.child(Button::new("open-sql").primary().label(t("Open SQL")).disabled(!ready).on_click(move |_, window, cx| {
                             if let Some(Ok(sql)) = sql.clone() {
                                 window.close_dialog(cx);
                                 open_sql(title.clone(), sql, window, cx);

@@ -1,6 +1,7 @@
 //! Import connections from a file (omni-sql export or DBeaver's
 //! `data-sources.json`), and export them, as in the old app.
 
+use crate::i18n::{t, tr};
 use std::collections::HashSet;
 use std::rc::Rc;
 
@@ -34,7 +35,7 @@ pub struct ConnectionImport {
 impl ConnectionImport {
     pub fn open(engine: Engine, on_imported: OnImported, window: &mut Window, cx: &mut App) {
         let view = cx.new(|_| ConnectionImport { engine, source: Source::OmniSql, file: None, contents: None, credentials: Default::default(), credentials_file: None, candidates: vec![], selected: HashSet::new(), message: None, on_imported });
-        window.open_dialog(cx, move |dialog, _, _| dialog.title("Import connections").w(px(640.)).child(view.clone()));
+        window.open_dialog(cx, move |dialog, _, _| dialog.title(t("Import connections")).w(px(640.)).child(view.clone()));
     }
 
     fn set_source(&mut self, source: Source, cx: &mut Context<Self>) {
@@ -50,7 +51,7 @@ impl ConnectionImport {
     }
 
     fn choose_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let paths = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Choose".into()) });
+        let paths = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some(t("Choose").into()) });
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = paths.await else { return };
             let Some(path) = paths.into_iter().next() else { return };
@@ -78,7 +79,7 @@ impl ConnectionImport {
 
     /// DBeaver's `credentials-config.json`: users and passwords for the import.
     fn choose_credentials(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let paths = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Choose".into()) });
+        let paths = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some(t("Choose").into()) });
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = paths.await else { return };
             let Some(path) = paths.into_iter().next() else { return };
@@ -151,10 +152,10 @@ impl ConnectionImport {
         (self.on_imported)(window, cx);
         if failed.is_empty() {
             window.close_dialog(cx);
-            let note = if with_password == done { String::new() } else { " Missing passwords are asked on first use.".to_string() };
-            window.push_notification(format!("{done} connections imported.{note}"), cx);
+            let note = if with_password == done { String::new() } else { format!(" {}", t("Missing passwords are asked on first use.")) };
+            window.push_notification(format!("{}{note}", tr!("{count} connections imported.", count = done)), cx);
         } else {
-            self.message = Some((false, format!("{done} imported; failed: {}", failed.join("; "))));
+            self.message = Some((false, tr!("{count} imported; failed: {failures}", count = done, failures = failed.join("; "))));
             cx.notify();
         }
     }
@@ -172,8 +173,8 @@ pub fn export(engine: &Engine, only: Option<Vec<String>>, window: &mut Window, c
             let Ok(Ok(Some(path))) = path.await else { return };
             let result = std::fs::write(&path, text);
             cx.update(|window, cx| match result {
-                Ok(()) => window.push_notification(format!("Connections exported to {} (without passwords)", path.display()), cx),
-                Err(e) => window.push_notification(format!("Export failed: {e}"), cx),
+                Ok(()) => window.push_notification(tr!("Connections exported to {path} (without passwords)", path = path.display()), cx),
+                Err(e) => window.push_notification(tr!("Export failed: {error}", error = e), cx),
             })
             .ok();
         })
@@ -184,8 +185,8 @@ impl Render for ConnectionImport {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
         let hint = match self.source {
-            Source::OmniSql => "A file made by Export connections on another computer. Passwords are not in it.",
-            Source::Dbeaver => "DBeaver's data-sources.json (workspace6/General/.dbeaver). Optional: also add credentials-config.json from the same folder to import user names and passwords; they go straight to the keyring and are never exported.",
+            Source::OmniSql => t("A file made by Export connections on another computer. Passwords are not in it."),
+            Source::Dbeaver => t("DBeaver's data-sources.json (workspace6/General/.dbeaver). Optional: also add credentials-config.json from the same folder to import user names and passwords; they go straight to the keyring and are never exported."),
         };
         let count = self.selected.len();
         v_flex()
@@ -200,15 +201,15 @@ impl Render for ConnectionImport {
             .child(
                 h_flex()
                     .gap_2()
-                    .child(Button::new("imp-file").outline().small().label("Choose file…").on_click(cx.listener(|this, _, window, cx| this.choose_file(window, cx))))
+                    .child(Button::new("imp-file").outline().small().label(t("Choose file…")).on_click(cx.listener(|this, _, window, cx| this.choose_file(window, cx))))
                     .when_some(self.file.clone(), |el, f| el.child(div().text_sm().child(f))),
             )
             .when(self.source == Source::Dbeaver, |el| {
                 el.child(
                     h_flex()
                         .gap_2()
-                        .child(Button::new("imp-creds").outline().small().label("Add credentials-config.json…").on_click(cx.listener(|this, _, window, cx| this.choose_credentials(window, cx))))
-                        .when_some(self.credentials_file.clone(), |el, f| el.child(div().text_sm().child(format!("{f} · {} saved logins", self.credentials.len())))),
+                        .child(Button::new("imp-creds").outline().small().label(t("Add credentials-config.json…")).on_click(cx.listener(|this, _, window, cx| this.choose_credentials(window, cx))))
+                        .when_some(self.credentials_file.clone(), |el, f| el.child(div().text_sm().child(format!("{f} · {}", tr!("{count} saved logins", count = self.credentials.len()))))),
                 )
             })
             .when(!self.candidates.is_empty(), |el| {
@@ -218,7 +219,7 @@ impl Render for ConnectionImport {
                             let id = c.source_id.clone();
                             let note = match &c.status {
                                 Status::Ready => String::new(),
-                                Status::Duplicate => " · already saved".into(),
+                                Status::Duplicate => format!(" · {}", t("already saved")),
                                 Status::Unsupported(why) => format!(" · {why} ({})", c.driver),
                             };
                             let detail = c.config.as_ref().map(|k| format!("{} · {}", k.dialect.label(), k.endpoint)).unwrap_or_default();
@@ -251,11 +252,11 @@ impl Render for ConnectionImport {
                 h_flex()
                     .gap_2()
                     .justify_end()
-                    .child(Button::new("imp-cancel").outline().label("Close").on_click(|_, window, cx| window.close_dialog(cx)))
+                    .child(Button::new("imp-cancel").outline().label(t("Close")).on_click(|_, window, cx| window.close_dialog(cx)))
                     .child(
                         Button::new("imp-ok")
                             .primary()
-                            .label(format!("Import {count}"))
+                            .label(tr!("Import {count}", count = count))
                             .disabled(count == 0)
                             .on_click(cx.listener(|this, _, window, cx| this.import(window, cx))),
                     ),

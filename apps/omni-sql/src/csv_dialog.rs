@@ -1,6 +1,7 @@
 //! CSV options (the old app's): delimiter for import and export. On import
 //! it previews the file's first rows with the chosen delimiter.
 
+use crate::i18n::{n, t, t_dyn, tr};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
@@ -16,7 +17,7 @@ use omni_engine::Engine;
 
 pub type OnDelimiter = Rc<dyn Fn(String, &mut Window, &mut App)>;
 
-const CHOICES: [(&str, &str); 4] = [("Comma ( , )", ","), ("Semicolon ( ; )", ";"), ("Tab", "\t"), ("Custom…", "")];
+const CHOICES: [(&str, &str); 4] = [(n("Comma ( , )"), ","), (n("Semicolon ( ; )"), ";"), (n("Tab"), "\t"), (n("Custom…"), "")];
 const SHOWN_ROWS: usize = 50;
 const SHOWN_CHARS: usize = 300;
 
@@ -39,9 +40,9 @@ pub struct CsvOptions {
 impl CsvOptions {
     /// `path`: the file being imported (previewed); `None`: an export.
     pub fn open(engine: Engine, path: Option<PathBuf>, on_done: OnDelimiter, window: &mut Window, cx: &mut App) {
-        let title = if path.is_some() { "Import CSV" } else { "CSV export options" };
+        let title = if path.is_some() { t("Import CSV") } else { t("CSV export options") };
         let view = cx.new(|cx| {
-            let custom = cx.new(|cx| InputState::new(window, cx).placeholder("One character"));
+            let custom = cx.new(|cx| InputState::new(window, cx).placeholder(t("One character")));
             let sub = cx.subscribe_in(&custom, window, |this: &mut Self, _, e: &InputEvent, window, cx| {
                 if matches!(e, InputEvent::Change) {
                     this.reload(window, cx);
@@ -142,12 +143,12 @@ impl Render for CsvOptions {
             .child(
                 h_flex()
                     .gap_2()
-                    .child(div().text_sm().child("Delimiter"))
-                    .child(Button::new("csv-delim").outline().small().label(CHOICES[choice].0).icon(IconName::ChevronDown).dropdown_menu(
+                    .child(div().text_sm().child(t("Delimiter")))
+                    .child(Button::new("csv-delim").outline().small().label(t_dyn(CHOICES[choice].0)).icon(IconName::ChevronDown).dropdown_menu(
                         move |mut menu, _, _| {
                             for (i, (label, _)) in CHOICES.iter().enumerate() {
                                 let this = this.clone();
-                                menu = menu.item(PopupMenuItem::new(*label).checked(i == choice).on_click(move |_, window, cx| {
+                                menu = menu.item(PopupMenuItem::new(t_dyn(label)).checked(i == choice).on_click(move |_, window, cx| {
                                     this.update(cx, |v, cx| {
                                         v.choice = i;
                                         v.reload(window, cx);
@@ -160,12 +161,12 @@ impl Render for CsvOptions {
                     ))
                     .when(CHOICES[choice].1.is_empty(), |el| el.child(div().w(px(120.)).child(Input::new(&self.custom).small()))),
             )
-            .when(!valid, |el| el.child(div().text_sm().text_color(cx.theme().danger).child("Use one printable character (not a double quote) or Tab.")))
-            .child(div().text_xs().text_color(muted).child("Values containing the delimiter, quotes or line breaks are quoted."))
+            .when(!valid, |el| el.child(div().text_sm().text_color(cx.theme().danger).child(t("Use one printable character (not a double quote) or Tab."))))
+            .child(div().text_xs().text_color(muted).child(t("Values containing the delimiter, quotes or line breaks are quoted.")))
             .when(self.path.is_some(), |el| {
-                el.when(loading, |el| el.child(div().text_sm().text_color(muted).child("Reading preview…")))
+                el.when(loading, |el| el.child(div().text_sm().text_color(muted).child(t("Reading preview…"))))
                     .when_some(current, |el, result| match result {
-                        Err(e) => el.child(div().text_sm().text_color(cx.theme().danger).child(format!("Preview failed: {e}"))),
+                        Err(e) => el.child(div().text_sm().text_color(cx.theme().danger).child(tr!("Preview failed: {error}", error = e))),
                         Ok(p) => el
                             .child(div().text_xs().text_color(muted).child(format!(
                                 "{} rows, {} columns{}{}",
@@ -181,11 +182,11 @@ impl Render for CsvOptions {
                 h_flex()
                     .gap_2()
                     .justify_end()
-                    .child(Button::new("csv-cancel").outline().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
+                    .child(Button::new("csv-cancel").outline().label(t("Cancel")).on_click(|_, window, cx| window.close_dialog(cx)))
                     .child(
                         Button::new("csv-ok")
                             .primary()
-                            .label(if self.path.is_some() { "Import" } else { "Choose destination…" })
+                            .label(if self.path.is_some() { t("Import") } else { t("Choose destination…") })
                             .disabled(!valid || loading)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 window.close_dialog(cx);

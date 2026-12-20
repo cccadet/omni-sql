@@ -190,14 +190,41 @@ The listener binds `127.0.0.1` only and accepts only loopback `Host` headers
 bodies up to 64 KiB, JSON responses, and at most 16 requests at once (`503`
 beyond that). Wrong or missing tokens get `401`.
 
+## Standalone mode
+
+`omni-sql-mcp --standalone` (or `OMNI_SQL_MCP_STANDALONE=1`) serves MCP over
+STDIO without the app. It exists so registries and catalogs such as Glama can
+build the server and run introspection (`initialize`, `tools/list`) without a
+desktop. It is not a way to use omni-sql:
+
+- It lists the same nine tools with the same input/output schemas, annotations
+  and instructions as the app's server (both come from the same tool router).
+- Every tool call returns an `unavailable` error ("omni-sql desktop is not
+  running") without doing anything; there is no engine, endpoint, token,
+  credential or database access in this mode. Skills are not offered.
+- Without the flag or the variable, or with any other argument, it prints how
+  to configure `omni-sql mcp` and exits with code 2.
+
+The binary is built from `crates/omni-mcp` and has no interface (no GPUI).
+[`crates/omni-mcp/Dockerfile`](../crates/omni-mcp/Dockerfile) builds it on
+Debian and runs it in this mode. From the repository root:
+
+```bash
+docker build -f crates/omni-mcp/Dockerfile -t omni-sql-mcp .
+```
+
+```bash
+docker run -i --rm omni-sql-mcp
+```
+
 ## Differences from the previous (Node) server
 
 - The client configuration no longer changes on every run: it is the app's
   executable and `mcp`, with no runtime descriptor.
 - HTTP is started only from the panel; there is no `OMNI_SQL_MCP_HTTP_TOKEN`
   launcher, and allowed origins for tunnels are not offered in the panel yet.
-- There is no standalone introspection mode (the Node `--standalone` and its
-  Dockerfile, used by registries such as Glama).
+- The standalone introspection mode is a separate binary, `omni-sql-mcp`
+  (see below), not a flag of the client launcher.
 - No desktop notification for approvals while the window is in the background,
   and the approval dialog shows the SQL as plain text, not syntax-colored.
 

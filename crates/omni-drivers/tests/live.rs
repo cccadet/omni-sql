@@ -69,6 +69,18 @@ async fn mysql() {
     exercise(config(Dialect::MySql, "127.0.0.1:3306/omni_test", "omni"), "omni", sql, "omni_test").await;
 }
 
+/// The same mysql_async driver against the MariaDB fixture (port 3307).
+#[tokio::test]
+async fn mariadb() {
+    if !live() {
+        return;
+    }
+    let sql = "select 1 as n, 'um' as label, cast(1.5 as decimal(20,2)) as amount, null as nothing union all \
+               select 2, 'dois', cast(12345678901234.56 as decimal(20,2)), null union all \
+               select 3, 'três', cast(0 as decimal(20,2)), null order by n";
+    exercise(config(Dialect::MariaDb, "127.0.0.1:3307/omni_test", "omni"), "omni", sql, "omni_test").await;
+}
+
 #[tokio::test]
 async fn sqlserver() {
     if !live() {

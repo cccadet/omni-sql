@@ -158,6 +158,13 @@ fn mysql() {
 }
 
 #[test]
+fn mariadb() {
+    if live() {
+        exercise(config(Dialect::MariaDb, "127.0.0.1:3307/omni_test", "omni"), "omni", "omni_test", "varchar");
+    }
+}
+
+#[test]
 fn sqlserver() {
     if live() {
         let mut c = config(Dialect::SqlServer, "127.0.0.1:1433/master", "sa");

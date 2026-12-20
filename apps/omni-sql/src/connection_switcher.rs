@@ -3,6 +3,7 @@
 //! name, environment, engine, a `…` menu each) and New / Import / Export
 //! below, and Manage connections. Recent ones come first. ↑↓ move, Enter switches, Escape closes; Ctrl+Alt+O opens it.
 
+use crate::i18n::{t, tr};
 use std::collections::{BTreeSet, HashSet};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -88,7 +89,7 @@ struct Section {
 
 impl ConnectionSwitcher {
     pub fn new(engine: Engine, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search connections, folders, hosts…"));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(t("Search connections, folders, hosts…")));
         let sub = cx.subscribe_in(&search, window, |this, _, event: &InputEvent, _, cx| match event {
             InputEvent::Change => {
                 this.highlighted = 0;
@@ -165,7 +166,7 @@ impl ConnectionSwitcher {
         let Some(c) = self.engine.connection(id) else { return };
         let password = omni_engine::omni_store::secrets::get(&c).ok().flatten();
         let mut copy = ConnectionConfig::new(c.dialect);
-        copy.label = format!("{} (copy)", c.label);
+        copy.label = tr!("{name} (copy)", name = c.label);
         copy.endpoint = c.endpoint.clone();
         copy.user = c.user.clone();
         copy.options = c.options.clone();
@@ -189,7 +190,7 @@ impl ConnectionSwitcher {
     /// Asks a folder name in a small dialog; `done` gets the trimmed name.
     fn prompt_folder(title: &'static str, initial: String, window: &mut Window, cx: &mut App, done: impl Fn(String, &mut App) + 'static) {
         use gpui_kit::component::WindowExt as _;
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Folder name").default_value(initial));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(t("Folder name")).default_value(initial));
         // After the panel closes (which gives the focus back to the editor).
         let focus = input.clone();
         window.defer(cx, move |window, cx| focus.update(cx, |s, cx| s.focus(window, cx)));
@@ -222,8 +223,8 @@ impl ConnectionSwitcher {
                         .w_full()
                         .justify_end()
                         .gap_2()
-                        .child(Button::new("folder-cancel").ghost().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
-                        .child(Button::new("folder-save").primary().label("Save").on_click(move |_, window, cx| save(window, cx))),
+                        .child(Button::new("folder-cancel").ghost().label(t("Cancel")).on_click(|_, window, cx| window.close_dialog(cx)))
+                        .child(Button::new("folder-save").primary().label(t("Save")).on_click(move |_, window, cx| save(window, cx))),
                 )
         });
     }
@@ -232,7 +233,7 @@ impl ConnectionSwitcher {
     fn new_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.emit(SwitcherEvent::Close);
         let (engine, view) = (self.engine.clone(), cx.entity().downgrade());
-        Self::prompt_folder("New folder", String::new(), window, cx, move |name, cx| {
+        Self::prompt_folder(t("New folder"), String::new(), window, cx, move |name, cx| {
             let group = omni_core::ConnectionGroup { id: format!("group-{}", uuid::Uuid::new_v4()), name };
             if let Err(e) = engine.store().save_group(&group) {
                 tracing::warn!("new folder: {e:#}");
@@ -245,7 +246,7 @@ impl ConnectionSwitcher {
     fn new_folder_with(&mut self, conn: String, window: &mut Window, cx: &mut Context<Self>) {
         cx.emit(SwitcherEvent::Close);
         let (engine, view) = (self.engine.clone(), cx.entity().downgrade());
-        Self::prompt_folder("New folder", String::new(), window, cx, move |name, cx| {
+        Self::prompt_folder(t("New folder"), String::new(), window, cx, move |name, cx| {
             let group = omni_core::ConnectionGroup { id: format!("group-{}", uuid::Uuid::new_v4()), name };
             if engine.store().save_group(&group).is_ok() {
                 let _ = move_connection(&engine, &conn, Some(group.id.clone()));
@@ -257,7 +258,7 @@ impl ConnectionSwitcher {
     fn rename_folder(&mut self, id: String, name: String, window: &mut Window, cx: &mut Context<Self>) {
         cx.emit(SwitcherEvent::Close);
         let (engine, view) = (self.engine.clone(), cx.entity().downgrade());
-        Self::prompt_folder("Rename folder", name, window, cx, move |name, cx| {
+        Self::prompt_folder(t("Rename folder"), name, window, cx, move |name, cx| {
             let _ = engine.store().save_group(&omni_core::ConnectionGroup { id: id.clone(), name });
             view.update(cx, |_, cx| cx.emit(SwitcherEvent::Changed)).ok();
         });
@@ -292,13 +293,13 @@ impl ConnectionSwitcher {
             let (i1, i2, i3, i4) = (id.clone(), id.clone(), id.clone(), id.clone());
             let groups = groups.clone();
             let current_group = current_group.clone();
-            menu.item(PopupMenuItem::new("Edit connection").on_click(move |_, _, cx| {
+            menu.item(PopupMenuItem::new(t("Edit connection")).on_click(move |_, _, cx| {
                 v1.update(cx, |_, cx| cx.emit(SwitcherEvent::Edit(i1.clone()))).ok();
             }))
-            .item(PopupMenuItem::new("Duplicate connection").on_click(move |_, _, cx| {
+            .item(PopupMenuItem::new(t("Duplicate connection")).on_click(move |_, _, cx| {
                 v2.update(cx, |this, cx| this.duplicate(&i2, cx)).ok();
             }))
-            .submenu("Move to folder", window, cx, move |mut sub, _, _| {
+            .submenu(t("Move to folder"), window, cx, move |mut sub, _, _| {
                 for g in &groups {
                     let (v, i, gid) = (v3.clone(), i3.clone(), g.id.clone());
                     sub = sub.item(PopupMenuItem::new(g.name.clone()).checked(current_group.as_deref() == Some(g.id.as_str())).on_click(move |_, _, cx| {
@@ -308,16 +309,16 @@ impl ConnectionSwitcher {
                 let (v, i) = (v3.clone(), i3.clone());
                 let loose = current_group.as_ref().is_none_or(|g| !groups.iter().any(|x| &x.id == g));
                 let (vn, iname) = (v3.clone(), i3.clone());
-                sub.item(PopupMenuItem::new("No folder").checked(loose).on_click(move |_, _, cx| {
+                sub.item(PopupMenuItem::new(t("No folder")).checked(loose).on_click(move |_, _, cx| {
                     v.update(cx, |this, cx| this.move_to(&i, None, cx)).ok();
                 }))
                 .separator()
-                .item(PopupMenuItem::new("New folder…").on_click(move |_, window, cx| {
+                .item(PopupMenuItem::new(t("New folder…")).on_click(move |_, window, cx| {
                     vn.update(cx, |this, cx| this.new_folder_with(iname.clone(), window, cx)).ok();
                 }))
             })
             .separator()
-            .item(PopupMenuItem::new("Remove…").danger().on_click(move |_, _, cx| {
+            .item(PopupMenuItem::new(t("Remove…")).danger().on_click(move |_, _, cx| {
                 v4.update(cx, |_, cx| cx.emit(SwitcherEvent::Delete(i4.clone()))).ok();
             }))
         });
@@ -374,10 +375,10 @@ impl Render for ConnectionSwitcher {
                         Button::new(SharedString::from(format!("folder-actions-{}", s.key))).ghost().xsmall().icon(Icon::new(IconName::Ellipsis)).dropdown_menu(
                             move |menu, _, _| {
                                 let (v1, v2, i1, i2, n) = (view.clone(), view.clone(), id.clone(), id.clone(), name.clone());
-                                menu.item(PopupMenuItem::new("Rename folder…").on_click(move |_, window, cx| {
+                                menu.item(PopupMenuItem::new(t("Rename folder…")).on_click(move |_, window, cx| {
                                     v1.update(cx, |this, cx| this.rename_folder(i1.clone(), n.clone(), window, cx)).ok();
                                 }))
-                                .item(PopupMenuItem::new("Delete folder").danger().on_click(move |_, _, cx| {
+                                .item(PopupMenuItem::new(t("Delete folder")).danger().on_click(move |_, _, cx| {
                                     v2.update(cx, |this, cx| this.delete_folder(&i2, cx)).ok();
                                 }))
                             },
@@ -424,11 +425,11 @@ impl Render for ConnectionSwitcher {
                 v_flex()
                     .p_3()
                     .gap_1()
-                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("No connections configured"))
-                    .child(div().text_xs().text_color(theme.muted_foreground).child("Connect a database to start exploring.")),
+                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(t("No connections configured")))
+                    .child(div().text_xs().text_color(theme.muted_foreground).child(t("Connect a database to start exploring."))),
             )
         } else if shown == 0 && list.iter().len() == 0 {
-            Some(v_flex().p_3().child(div().text_sm().text_color(theme.muted_foreground).child("No connections match.")))
+            Some(v_flex().p_3().child(div().text_sm().text_color(theme.muted_foreground).child(t("No connections match."))))
         } else {
             None
         };
@@ -455,7 +456,7 @@ impl Render for ConnectionSwitcher {
                     .gap_2()
                     .pb_2()
                     .child(div().flex_1().child(Input::new(&self.search).small().prefix(Icon::new(IconName::Search).small().text_color(theme.muted_foreground))))
-                    .child(div().px_1p5().py_0p5().rounded_sm().border_1().border_color(theme.border).text_xs().text_color(theme.muted_foreground).child("Ctrl+Alt+O")),
+                    .child(div().px_1p5().py_0p5().rounded_sm().border_1().border_color(theme.border).text_xs().text_color(theme.muted_foreground).child(t("Ctrl+Alt+O"))),
             )
             .child(div().h(px(1.)).bg(theme.border))
             .child(div().id("conn-switcher-list").max_h(px(360.)).overflow_y_scroll().py_1().child(v_flex().gap_0p5().children(list).children(empty)))
@@ -479,7 +480,7 @@ impl Render for ConnectionSwitcher {
                             .font_weight(FontWeight::SEMIBOLD)
                             .cursor_pointer()
                             .child(Icon::new(IconName::Plus).xsmall())
-                            .child("New connection")
+                            .child(t("New connection"))
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(SwitcherEvent::New))),
                     )
                     .child(
@@ -487,13 +488,13 @@ impl Render for ConnectionSwitcher {
                             .outline()
                             .small()
                             .icon(Icon::new(IconName::FolderOpen))
-                            .label("New folder")
+                            .label(t("New folder"))
                             .on_click(cx.listener(|this, _, window, cx| this.new_folder(window, cx))),
                     )
-                    .child(Button::new("switcher-manage").outline().small().label("Manage…").tooltip("Folders, and moving or removing several connections").on_click(cx.listener(|_, _, _, cx| cx.emit(SwitcherEvent::Manage))))
-                    .child(Button::new("switcher-import").outline().small().label("Import…").on_click(cx.listener(|_, _, _, cx| cx.emit(SwitcherEvent::Import))))
-                    .child(Button::new("switcher-export").ghost().small().label("Export…").on_click(cx.listener(|_, _, _, cx| cx.emit(SwitcherEvent::Export)))),
+                    .child(Button::new("switcher-manage").outline().small().label(t("Manage…")).tooltip(t("Folders, and moving or removing several connections")).on_click(cx.listener(|_, _, _, cx| cx.emit(SwitcherEvent::Manage))))
+                    .child(Button::new("switcher-import").outline().small().label(t("Import…")).on_click(cx.listener(|_, _, _, cx| cx.emit(SwitcherEvent::Import))))
+                    .child(Button::new("switcher-export").ghost().small().label(t("Export…")).on_click(cx.listener(|_, _, _, cx| cx.emit(SwitcherEvent::Export)))),
             )
-            .child(div().pt_1p5().text_xs().text_color(theme.muted_foreground).child("↑↓ move · Enter switch · Esc close"))
+            .child(div().pt_1p5().text_xs().text_color(theme.muted_foreground).child(t("↑↓ move · Enter switch · Esc close")))
     }
 }

@@ -3,6 +3,7 @@
 //! layout and the window's place are kept in `omni-sql.db` and come back on
 //! the next start.
 
+use crate::i18n::t;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -92,9 +93,9 @@ macro_rules! panel {
         }
     };
 }
-panel!(ExplorerPanel, EXPLORER, "Explorer");
-panel!(EditorPanel, EDITOR, "Editor");
-panel!(ResultsPanel, RESULTS, "Results");
+panel!(ExplorerPanel, EXPLORER, t("Explorer"));
+panel!(EditorPanel, EDITOR, t("Editor"));
+panel!(ResultsPanel, RESULTS, t("Results"));
 
 impl Render for ExplorerPanel {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {

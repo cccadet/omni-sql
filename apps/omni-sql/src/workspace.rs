@@ -2,11 +2,12 @@
 //! with the connection pill, explorer on the left, query tabs on the right,
 //! status bar below. Tabs and their SQL are restored from the app database.
 
+use crate::i18n::{t, tr};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::TitleBar;
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, IconName, Sizable as _, Theme, ThemeMode};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, IconName, Sizable as _, Theme, ThemeMode, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use futures::StreamExt as _;
 use gpui_kit::*;
@@ -64,7 +65,18 @@ pub struct Workspace {
     /// The connection button's panel and whether it is open.
     switcher: Entity<crate::connection_switcher::ConnectionSwitcher>,
     switcher_open: bool,
+    /// The update the status bar offers, and its download.
+    update: UpdateState,
     _subs: Vec<Subscription>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum UpdateState {
+    None,
+    Available(crate::update::Update),
+    Downloading(u8),
+    /// The message, and the update to retry.
+    Failed(String, crate::update::Update),
 }
 
 /// Whether the active connection answers, as the title bar shows it.
@@ -101,8 +113,11 @@ impl Workspace {
             renaming: None,
             switcher,
             switcher_open: false,
+            update: UpdateState::None,
             _subs: vec![sub, bounds, switcher_sub],
         };
+        this.start_update_checks(cx);
+        cx.defer_in(window, |this, window, cx| this.mcp_reconfigure_notice(window, cx));
         cx.defer_in(window, |this, _, cx| {
             let workspace = cx.entity();
             this.dock.follow(&workspace, cx);
@@ -110,7 +125,7 @@ impl Workspace {
         let saved = engine.store().tabs().unwrap_or_default();
         let default_conn = engine.connections().first().map(|c| c.id.clone());
         if saved.is_empty() {
-            this.add_tab("Query 1".into(), default_conn, String::new(), window, cx);
+            this.add_tab(tr!("Query {number}", number = 1), default_conn, String::new(), window, cx);
         } else {
             for t in &saved {
                 let conn = t.connection_id.clone().filter(|c| engine.connection(c).is_some());
@@ -123,6 +138,150 @@ impl Workspace {
             this.sync_explorer(cx);
         }
         this
+    }
+
+    /// Checks for updates a moment after starting, then every few hours.
+    fn start_update_checks(&mut self, cx: &mut Context<Self>) {
+        if !crate::update::enabled() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(crate::update::FIRST_CHECK).await;
+            while this.update(cx, |this, cx| this.check_update(cx)).is_ok() {
+                cx.background_executor().timer(crate::update::CHECK_EVERY).await;
+            }
+        })
+        .detach();
+    }
+
+    /// Asks the manifests on the engine's runtime. A failed background check
+    /// is only logged: the status bar shows an update, never "offline".
+    fn check_update(&mut self, cx: &mut Context<Self>) {
+        if !crate::update::enabled() || matches!(self.update, UpdateState::Downloading(_)) {
+            return;
+        }
+        let beta = crate::settings::Settings::get(cx).beta_updates;
+        let (tx, rx) = futures::channel::oneshot::channel();
+        self.engine.runtime().spawn(async move {
+            let _ = tx.send(crate::update::check(beta).await);
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(result) = rx.await else { return };
+            this.update(cx, |this, cx| {
+                match result {
+                    Ok(Some(update)) => this.update = UpdateState::Available(update),
+                    Ok(None) => {
+                        if matches!(this.update, UpdateState::Available(_)) {
+                            this.update = UpdateState::None;
+                        }
+                    }
+                    Err(e) => tracing::warn!("update check: {e:#}"),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Downloads and verifies the installer, starts it and quits; the
+    /// installer starts the app again. A portable copy opens the release page.
+    fn install_update(&mut self, update: crate::update::Update, cx: &mut Context<Self>) {
+        if crate::update::is_portable() {
+            cx.open_url(&crate::update::release_page(&update.version));
+            return;
+        }
+        self.update = UpdateState::Downloading(0);
+        cx.notify();
+        let (progress_tx, mut progress) = futures::channel::mpsc::unbounded::<u8>();
+        let (tx, rx) = futures::channel::oneshot::channel();
+        let job = update.clone();
+        self.engine.runtime().spawn(async move {
+            let dir = crate::update::download_dir();
+            let _ = std::fs::remove_dir_all(&dir);
+            let result = crate::update::download(&job, &dir, move |pct| {
+                let _ = progress_tx.unbounded_send(pct);
+            })
+            .await;
+            let _ = tx.send(result);
+        });
+        cx.spawn(async move |this, cx| {
+            while let Some(pct) = progress.next().await {
+                let alive = this.update(cx, |this, cx| {
+                    if matches!(this.update, UpdateState::Downloading(_)) {
+                        this.update = UpdateState::Downloading(pct);
+                        cx.notify();
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.spawn(async move |this, cx| {
+            let result = rx.await.unwrap_or_else(|_| Err(anyhow::anyhow!("the download stopped")));
+            this.update(cx, |this, cx| match result.and_then(|installer| crate::update::launch(&installer)) {
+                Ok(()) => {
+                    this.save_tabs(cx);
+                    cx.quit();
+                }
+                Err(e) => {
+                    tracing::warn!("update: {e:#}");
+                    this.update = UpdateState::Failed(format!("{e:#}"), update);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Once, for users of the previous app: MCP clients configured with its
+    /// Node server must point to `omni-sql mcp` now.
+    fn mcp_reconfigure_notice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        const SEEN: &str = "notice.mcpReconfigure";
+        let store = self.engine.store();
+        if !store.setting::<bool>("legacy_imported").unwrap_or(false) || store.setting::<bool>(SEEN).unwrap_or(false) {
+            return;
+        }
+        if let Err(e) = store.set_setting(SEEN, &true) {
+            tracing::warn!("saving {SEEN}: {e:#}");
+        }
+        let (mcp, engine) = (self.mcp.clone(), self.engine.clone());
+        let config = McpService::client_config("mcpServers");
+        window.open_alert_dialog(cx, move |alert, _, cx| {
+            let (mcp, engine) = (mcp.clone(), engine.clone());
+            alert
+                .title(t("Reconfigure your MCP clients"))
+                .w(px(620.))
+                .child(
+                    v_flex()
+                        .gap_2()
+                        .text_sm()
+                        .child(t("omni-sql is now a native app. If an MCP client (Claude Desktop, Claude Code, Cursor, VS Code…) used omni-sql, its old entry pointed to the previous app's Node server, which no longer exists. Point it to this executable with the argument mcp:"))
+                        .child(
+                            div()
+                                .p_2()
+                                .rounded_md()
+                                .bg(cx.theme().muted)
+                                .font_family("Consolas")
+                                .text_xs()
+                                .child(config.clone()),
+                        )
+                        .child(t("The MCP server panel has the entry for each client and copies it.")),
+                )
+                .footer(
+                    h_flex()
+                        .gap_2()
+                        .justify_end()
+                        .child(Button::new("mcp-notice-later").outline().label(t("Got it")).on_click(|_, window, cx| window.close_dialog(cx)))
+                        .child(Button::new("mcp-notice-open").primary().label(t("Open MCP server panel")).on_click(move |_, window, cx| {
+                            window.close_dialog(cx);
+                            McpPanel::open(mcp.clone(), engine.clone(), window, cx);
+                        })),
+                )
+        });
     }
 
     /// Starts the MCP server; its requests for the window are answered here.
@@ -265,10 +424,10 @@ impl Workspace {
 
     fn next_title(&self, cx: &App) -> String {
         let mut n = self.tabs.len() + 1;
-        while self.tabs.iter().any(|t| t.read(cx).title == format!("Query {n}")) {
+        while self.tabs.iter().any(|t| t.read(cx).title == tr!("Query {number}", number = n)) {
             n += 1;
         }
-        format!("Query {n}")
+        tr!("Query {number}", number = n)
     }
 
     fn new_tab(&mut self, _: &NewTab, window: &mut Window, cx: &mut Context<Self>) {
@@ -294,7 +453,7 @@ impl Workspace {
         }
         if self.tabs.is_empty() {
             let conn = self.engine.connections().first().map(|c| c.id.clone());
-            self.add_tab("Query 1".into(), conn, String::new(), window, cx);
+            self.add_tab(tr!("Query {number}", number = 1), conn, String::new(), window, cx);
         }
         self.active = self.active.min(self.tabs.len() - 1);
         self.sync_explorer(cx);
@@ -524,28 +683,33 @@ impl Workspace {
         let workspace = cx.entity().downgrade();
         let (engine, mcp) = (self.engine.clone(), self.mcp.clone());
         let dialect = self.active_connection(cx).map_or(Dialect::Postgres, |c| c.dialect);
-        Button::new("app-menu").ghost().small().icon(Icon::new(Lucide::Menu)).tooltip("Menu").dropdown_menu(move |menu, _, _| {
-            let (w1, w2, w3) = (workspace.clone(), workspace.clone(), workspace.clone());
+        Button::new("app-menu").ghost().small().icon(Icon::new(Lucide::Menu)).tooltip(t("Menu")).dropdown_menu(move |menu, _, _| {
+            let (w1, w2, w3, w4) = (workspace.clone(), workspace.clone(), workspace.clone(), workspace.clone());
             let (e1, e2, e3) = (engine.clone(), engine.clone(), engine.clone());
             let mcp = mcp.clone();
-            menu.item(PopupMenuItem::new("New tab (Ctrl+T)").on_click(move |_, window, cx| {
+            menu.item(PopupMenuItem::new(t("New tab (Ctrl+T)")).on_click(move |_, window, cx| {
                 w1.update(cx, |this, cx| this.new_tab(&NewTab, window, cx)).ok();
             }))
-            .item(PopupMenuItem::new("History…").on_click(move |_, window, cx| {
+            .item(PopupMenuItem::new(t("History…")).on_click(move |_, window, cx| {
                 w2.update(cx, |this, cx| this.open_history(window, cx)).ok();
             }))
             .separator()
-            .item(PopupMenuItem::new("MCP server…").on_click(move |_, window, cx| {
+            .item(PopupMenuItem::new(t("MCP server…")).on_click(move |_, window, cx| {
                 McpPanel::open(mcp.clone(), e1.clone(), window, cx);
             }))
-            .item(PopupMenuItem::new("Background processes…").on_click(move |_, window, cx| {
+            .item(PopupMenuItem::new(t("Background processes…")).on_click(move |_, window, cx| {
                 crate::info_dialogs::Processes::open(e2.clone(), window, cx);
             }))
-            .item(PopupMenuItem::new("Reset layout").on_click(move |_, window, cx| {
+            .item(PopupMenuItem::new(t("Reset layout")).on_click(move |_, window, cx| {
                 w3.update(cx, |this, cx| this.dock.reset(window, cx)).ok();
             }))
-            .item(PopupMenuItem::new("Settings…").on_click(move |_, window, cx| {
-                let saved: crate::settings::OnSaved = std::rc::Rc::new(|window, _| window.refresh());
+            .item(PopupMenuItem::new(t("Settings…")).on_click(move |_, window, cx| {
+                // A change of the update channel is checked right away.
+                let w4 = w4.clone();
+                let saved: crate::settings::OnSaved = std::rc::Rc::new(move |window, cx| {
+                    window.refresh();
+                    w4.update(cx, |this, cx| this.check_update(cx)).ok();
+                });
                 crate::settings::SettingsDialog::open(e3.clone(), dialect, saved, window, cx);
             }))
             .separator()
@@ -564,10 +728,10 @@ impl Workspace {
         let content = match &conn {
             Some(c) => {
                 let (color, label, why) = match self.health.get(&c.id) {
-                    Some(Health::Checking) => (crate::chrome::amber(), "Checking…", None),
-                    Some(Health::Offline(e)) if !self.engine.is_connected(&c.id) => (theme.danger, "Offline", Some(e.clone())),
-                    _ if self.engine.is_connected(&c.id) || self.health.get(&c.id) == Some(&Health::Online) => (theme.success, "Online", None),
-                    _ => (theme.muted_foreground, "Not connected", None),
+                    Some(Health::Checking) => (crate::chrome::amber(), t("Checking…"), None),
+                    Some(Health::Offline(e)) if !self.engine.is_connected(&c.id) => (theme.danger, t("Offline"), Some(e.clone())),
+                    _ if self.engine.is_connected(&c.id) || self.health.get(&c.id) == Some(&Health::Online) => (theme.success, t("Online"), None),
+                    _ => (theme.muted_foreground, t("Not connected"), None),
                 };
                 let db = crate::chrome::database_name(c);
                 h_flex()
@@ -591,7 +755,7 @@ impl Workspace {
                     )
                     .into_any_element()
             }
-            None => div().text_sm().text_color(theme.muted_foreground).child("Choose a connection").into_any_element(),
+            None => div().text_sm().text_color(theme.muted_foreground).child(t("Choose a connection")).into_any_element(),
         };
         let view = cx.entity().downgrade();
         gpui_kit::component::popover::Popover::new("connection-switcher")
@@ -601,7 +765,7 @@ impl Workspace {
                 let open = *open;
                 view.update(cx, |this, cx| this.set_switcher_open(open, window, cx)).ok();
             })
-            .trigger(Button::new("connection-pill").outline().small().child(content).dropdown_caret(true).tooltip("Switch connection (Ctrl+Alt+O)"))
+            .trigger(Button::new("connection-pill").outline().small().child(content).dropdown_caret(true).tooltip(t("Switch connection (Ctrl+Alt+O)")))
             .child(self.switcher.clone())
     }
 
@@ -671,7 +835,7 @@ impl Workspace {
                         .ghost()
                         .small()
                         .icon(if cx.theme().mode.is_dark() { IconName::Sun } else { IconName::Moon })
-                        .tooltip("Toggle theme")
+                        .tooltip(t("Toggle theme"))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(|this, _, window, cx| {
@@ -733,7 +897,7 @@ impl Workspace {
                         .ghost()
                         .xsmall()
                         .icon(IconName::Close)
-                        .tooltip("Close (Ctrl+W)")
+                        .tooltip(crate::i18n::t("Close (Ctrl+W)"))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
                             this.close_tab_at(i, window, cx);
@@ -764,7 +928,7 @@ impl Workspace {
                         .ghost()
                         .small()
                         .icon(IconName::Plus)
-                        .tooltip("New tab (Ctrl+T)")
+                        .tooltip(t("New tab (Ctrl+T)"))
                         .on_click(cx.listener(|this, _, window, cx| this.new_tab(&NewTab, window, cx))),
                 ),
             )
@@ -786,8 +950,8 @@ impl Workspace {
             Button::new("memory-limit")
                 .ghost()
                 .xsmall()
-                .label(format!("DuckDB memory {}", crate::info_dialogs::format_mb(self.engine.memory_limit_mb())))
-                .tooltip("Change the DuckDB memory limit")
+                .label(tr!("DuckDB memory {size}", size = crate::info_dialogs::format_mb(self.engine.memory_limit_mb())))
+                .tooltip(t("Change the DuckDB memory limit"))
                 .on_click(move |_, window, cx| {
                     let view = view.clone();
                     let saved: std::rc::Rc<dyn Fn(&mut App)> = std::rc::Rc::new(move |cx| {
@@ -796,6 +960,7 @@ impl Workspace {
                     crate::info_dialogs::MemoryLimit::open(engine.clone(), saved, window, cx);
                 })
         });
+        let update = self.render_update(cx);
         let (mcp_ok, mcp_error) = match &self.mcp.read(cx).local {
             Ok(_) => (true, None),
             Err(e) => (false, Some(e.clone())),
@@ -811,7 +976,7 @@ impl Workspace {
             .text_color(theme.muted_foreground)
             .child(match &conn {
                 Some(c) => h_flex().gap_1p5().child(crate::chrome::dialect_logo(c.dialect, px(12.))).child(c.dialect.label()).into_any_element(),
-                None => div().child("No connection").into_any_element(),
+                None => div().child(t("No connection")).into_any_element(),
             })
             .child(
                 h_flex()
@@ -820,20 +985,55 @@ impl Workspace {
                     .cursor_pointer()
                     .text_color(if mcp_ok { theme.foreground } else { theme.danger })
                     .child(div().size(px(7.)).rounded_full().bg(if mcp_ok { theme.success } else { theme.danger }))
-                    .child(if mcp_ok { "MCP ready · listening" } else { "MCP unavailable" })
+                    .child(if mcp_ok { t("MCP ready · listening") } else { t("MCP unavailable") })
                     .tooltip(move |window, cx| {
-                        let tip = mcp_error.clone().unwrap_or_else(|| "MCP server: click for clients, access and history".into());
+                        let tip = mcp_error.clone().unwrap_or_else(|| t("MCP server: click for clients, access and history").into());
                         gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx)
                     })
                     .on_click(cx.listener(|this, _, window, cx| McpPanel::open(this.mcp.clone(), this.engine.clone(), window, cx))),
             )
             .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().children(comment))
             .children(memory)
-            .children(line_col.map(|(l, c)| div().flex_shrink_0().child(format!("Ln {l}, Col {c}"))))
+            .children(update)
+            .children(line_col.map(|(l, c)| div().flex_shrink_0().child(tr!("Ln {line}, Col {column}", line = l, column = c))))
     }
 }
 
 impl Workspace {
+    /// The status bar's update button: offered, downloading or failed.
+    fn render_update(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let portable = crate::update::is_portable();
+        Some(match &self.update {
+            UpdateState::None => return None,
+            UpdateState::Available(u) => {
+                let u = u.clone();
+                let channel = if u.version.is_beta() { t(" (beta)") } else { "" };
+                Button::new("update")
+                    .primary()
+                    .xsmall()
+                    .label(format!("{}{channel}", tr!("Update to {version}", version = u.version)))
+                    .tooltip(if portable {
+                        t("Open the release page to download the new version")
+                    } else {
+                        t("Download, verify and install the new version; omni-sql closes and opens again")
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| this.install_update(u.clone(), cx)))
+                    .into_any_element()
+            }
+            UpdateState::Downloading(pct) => div().flex_shrink_0().child(tr!("Downloading update… {percent}%", percent = pct)).into_any_element(),
+            UpdateState::Failed(message, u) => {
+                let (u, message) = (u.clone(), message.clone());
+                Button::new("update-failed")
+                    .danger()
+                    .xsmall()
+                    .label(t("Update failed · retry"))
+                    .tooltip(message)
+                    .on_click(cx.listener(move |this, _, _, cx| this.install_update(u.clone(), cx)))
+                    .into_any_element()
+            }
+        })
+    }
+
     /// The editor panel: the tabs' strip and the active tab's toolbar and
     /// editor.
     pub fn render_editor_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
