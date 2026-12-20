@@ -209,6 +209,11 @@ impl Dock {
         });
     }
 
+    /// Hides or shows the explorer (the ☰ menu's "Toggle sidebar").
+    pub fn toggle_explorer(&mut self, window: &mut Window, cx: &mut App) {
+        self.area.update(cx, |a, cx| a.toggle_dock(DockPlacement::Left, window, cx));
+    }
+
     /// A saved layout must still hold the three panels.
     fn has_all_panels(&self, cx: &App) -> bool {
         let state = serde_json::to_string(&self.area.read(cx).dump(cx)).unwrap_or_default();

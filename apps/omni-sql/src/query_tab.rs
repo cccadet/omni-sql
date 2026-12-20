@@ -441,6 +441,11 @@ impl QueryTab {
         cx.notify();
     }
 
+    /// Text at the editor's cursor (the explorer's "insert name").
+    pub fn insert_at_cursor(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor.update(cx, |e, cx| e.insert(text, window, cx));
+    }
+
     pub fn focus_editor(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.editor.update(cx, |e, cx| e.focus(window, cx));
     }
@@ -1709,26 +1714,45 @@ impl QueryTab {
                             cx.notify();
                         }))
                 });
-                let pending_bar = (pending > 0 || self.applying).then(|| {
+                // As in the old app: Discard and an amber Apply, full size, at the bar's right end.
+                let applying = self.applying;
+                let pending_bar = (pending > 0 || applying).then(|| {
                     h_flex()
-                        .gap_1()
-                        .child(div().text_color(crate::chrome::amber()).child(tr!("Pending changes: {count}", count = pending)))
+                        .flex_shrink_0()
+                        .gap_2()
+                        .pl_2()
+                        .border_l_1()
+                        .border_color(theme.border)
+                        .child(div().text_color(crate::chrome::amber()).font_weight(FontWeight::SEMIBOLD).child(tr!("Pending changes: {count}", count = pending)))
                         .child(
                             Button::new("discard")
-                                .ghost()
-                                .xsmall()
+                                .outline()
+                                .small()
+                                .icon(Icon::new(Lucide::Undo2))
                                 .label(t("Discard"))
-                                .disabled(self.applying)
+                                .disabled(applying)
                                 .on_click(cx.listener(|this, _, _, cx| this.discard_pending(cx))),
                         )
                         .child(
-                            Button::new("apply")
-                                .primary()
-                                .xsmall()
-                                .label(if self.applying { t("Applying…").to_string() } else { tr!("Apply {count}", count = pending) })
-                                .loading(self.applying)
-                                .disabled(self.applying)
-                                .on_click(cx.listener(|this, _, window, cx| this.apply_pending(window, cx))),
+                            h_flex()
+                                .id("apply")
+                                .h(px(24.))
+                                .px_2p5()
+                                .gap_1p5()
+                                .rounded_md()
+                                .bg(crate::chrome::amber())
+                                .when(!applying, |el| el.cursor_pointer().hover(|s| s.bg(rgb(0xffc94d))))
+                                .when(applying, |el| el.opacity(0.6))
+                                .text_color(black())
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(Icon::new(Lucide::Save).xsmall())
+                                .child(if applying { t("Applying…").to_string() } else { tr!("Apply {count}", count = pending) })
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    if !this.applying {
+                                        this.apply_pending(window, cx);
+                                    }
+                                })),
                         )
                 });
                 let footer = h_flex()
@@ -1793,7 +1817,6 @@ impl QueryTab {
                                 el.child(div().flex_shrink_0().text_color(theme.foreground).child(tr!("Preview of CTE {name}", name = name)))
                             })
                             .child(div().flex_1().min_w_0().children(editable))
-                            .children(pending_bar)
                             // The documents use the grid's sort, set from its headers.
                             .when_some(sort_label.filter(|_| doc_lines.is_some()), |el, label| {
                                 el.child(div().flex_shrink_0().child(tr!("Sorted by {column}", column = label)))
@@ -1815,7 +1838,8 @@ impl QueryTab {
                                         .child(t("Shortcuts"))
                                         .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(shortcuts).build(window, cx)),
                                 )
-                            }),
+                            })
+                            .children(pending_bar),
                     )
                     .child(match doc_lines {
                         Some(lines) => {

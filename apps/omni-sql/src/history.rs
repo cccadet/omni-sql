@@ -80,7 +80,9 @@ fn copy(sql: &str, window: &mut Window, cx: &mut App) {
 }
 
 impl Render for HistoryPanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // As tall as the window allows (the old app had a full-height panel).
+        let tall = (window.viewport_size().height - px(240.)).max(px(320.));
         if let Some(e) = self.selected.clone() {
             let (sql, conn) = (e.sql.clone(), e.connection_id.clone());
             let open = self.open_in_tab.clone();
@@ -118,7 +120,7 @@ impl Render for HistoryPanel {
                 .child(
                     div()
                         .id("history-sql")
-                        .max_h(px(420.))
+                        .max_h(tall)
                         .overflow_y_scroll()
                         .p_2()
                         .rounded_md()
@@ -151,7 +153,7 @@ impl Render for HistoryPanel {
             .child(
                 div()
                     .id("history-list")
-                    .max_h(px(480.))
+                    .h(tall)
                     .overflow_y_scroll()
                     .when(total == 0, |el| el.child(div().p_3().text_sm().text_color(cx.theme().muted_foreground).child(empty)))
                     .children(self.entries.iter().enumerate().map(|(i, e)| {

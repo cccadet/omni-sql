@@ -253,8 +253,9 @@ pub fn minimap(editor: &Entity<EditorState>, marks: Vec<(usize, Hsla)>, cx: &App
 gpui_kit::assets::icon_assets!(
     ExtraIcons,
     [
-        ArrowDown, ArrowUp, ArrowUpDown, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, CircleX, Columns3, Copy, Database, Download, EllipsisVertical, Funnel, Grid3x3, Info,
-        Key, KeyRound, Link, LoaderCircle, Menu, MessageSquare, Network, Pencil, Plug, Save, Search, SquareFunction, Table, Trash, TriangleAlert, Undo2, Wrench,
+        Activity, ArrowDown, ArrowUp, ArrowUpDown, ChevronDown, ChevronLeft, ChevronRight, CircleCheck, CircleX, Columns3, Copy, Database, Download, EllipsisVertical, Funnel, Grid3x3,
+        Clock, Info, Key, KeyRound, Link, LoaderCircle, LogOut, Menu, MessageSquare, Network, Pencil, Plug, RotateCcw, Save, Search, Server, SquareFunction, Table,
+        TextCursorInput, Trash, TriangleAlert, Undo2, Wrench,
     ]
 );
 

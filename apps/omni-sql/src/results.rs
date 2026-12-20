@@ -340,6 +340,11 @@ impl ResultTable {
         &self.pending
     }
 
+    /// Whether a cell of source column `src` has a pending change.
+    fn has_pending_in(&self, src: usize) -> bool {
+        self.pending.keys().any(|&(_, c)| c == src)
+    }
+
     pub fn discard_pending(&mut self) {
         self.pending.clear();
         self.editing = None;
@@ -446,7 +451,11 @@ impl TableDelegate for ResultTable {
 
     fn th_bg(&self, col: usize, _: &App) -> Option<Background> {
         let src = self.source_col(col)?;
-        (self.focused == Some(src)).then(|| crate::chrome::amber().opacity(0.28).into())
+        if self.focused == Some(src) {
+            return Some(crate::chrome::amber().opacity(0.28).into());
+        }
+        // A column with a pending change stands out, as in the old grid.
+        self.has_pending_in(src).then(|| crate::chrome::amber().opacity(0.14).into())
     }
 
     fn render_th(&mut self, col: usize, _: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {

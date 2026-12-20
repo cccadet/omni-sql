@@ -79,6 +79,16 @@ Exportar) no rodapé; A2 e A3 traduzidos ("1 · TIPO DE BANCO", "2 resultados",
 
 ### B. Paridade (o antigo tinha)
 
+**Feito (2026-12-20)**, conferido no app: B1 com "Procurar…" e "Abrir
+somente leitura" (um `UPDATE` falha com "readonly database"); B2 com setas
+nas pastas e, no hover de tabela ou view, abrir em nova aba e inserir o nome
+no cursor; B3 com ícones, "Alternar painel lateral", "Verificar
+atualizações" (só onde a atualização está ligada) e "Sair"; B4 com
+"Descartar" e "Aplicar N" âmbar no fim da barra e o cabeçalho da coluna
+alterada destacado; B5 decidido: diálogo, agora da altura da janela; B6 com
+"Restaurar padrão" (idioma e canal de atualização ficam; tema só no botão da
+barra de cima). Junto: "COLUMNS (n)" do explorer traduzido.
+
 | # | Onde | Antigo | Nativo | Proposta |
 | --- | --- | --- | --- | --- |
 | B1 | Nova conexão, SQLite | Botão "Procurar…" e "Abrir somente leitura" | Só o campo do caminho; o driver já aceita `readOnly` | Botão de arquivo e caixa de somente leitura |

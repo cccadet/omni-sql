@@ -55,6 +55,8 @@ pub struct ConnectionDialog {
     driver_class: Entity<InputState>,
     encrypt: bool,
     trust_cert: bool,
+    /// SQLite: open the file read-only (`readOnly`).
+    read_only: bool,
     /// `mcpAccess` (off/read/write) and `mcpApproval` (ask/autoRead/auto).
     mcp_access: &'static str,
     mcp_approval: &'static str,
@@ -285,6 +287,7 @@ impl ConnectionDialog {
             dialect: c.dialect,
             encrypt: c.option_bool("encrypt").unwrap_or(true),
             trust_cert: c.option_bool("trustServerCertificate").unwrap_or(false),
+            read_only: c.option_bool("readOnly").unwrap_or(false),
             mcp_access: match c.mcp_access() {
                 McpAccess::Off => "off",
                 McpAccess::Read => "read",
@@ -333,8 +336,8 @@ impl ConnectionDialog {
         let values: Vec<String> = inputs.iter().map(|i| i.read(cx).value().to_string()).collect();
         let lakes: Vec<LakeDraft> = self.ducklake.iter().map(|r| r.draft(cx)).collect();
         format!(
-            "{:?}|{values:?}|{:?}|{}|{}|{}|{}|{:?}|{lakes:?}",
-            self.dialect, self.environment, self.encrypt, self.trust_cert, self.mcp_access, self.mcp_approval, self.schemas
+            "{:?}|{values:?}|{:?}|{}|{}|{}|{}|{}|{:?}|{lakes:?}",
+            self.dialect, self.environment, self.encrypt, self.trust_cert, self.read_only, self.mcp_access, self.mcp_approval, self.schemas
         )
     }
 
@@ -652,6 +655,11 @@ impl ConnectionDialog {
             c.options.insert("encrypt".into(), OptionValue::Bool(self.encrypt));
             c.options.insert("trustServerCertificate".into(), OptionValue::Bool(self.trust_cert));
         }
+        if self.dialect == Dialect::Sqlite && self.read_only {
+            c.options.insert("readOnly".into(), OptionValue::Bool(true));
+        } else {
+            c.options.remove("readOnly");
+        }
         Ok(c)
     }
 
@@ -711,13 +719,14 @@ impl ConnectionDialog {
         }
     }
 
-    fn choose_jar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Fills `target` with a file the user picks (the JDBC driver, a SQLite database).
+    fn choose_file(&mut self, target: Entity<InputState>, window: &mut Window, cx: &mut Context<Self>) {
         let paths = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some(t("Choose").into()) });
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = paths.await else { return };
             let Some(path) = paths.into_iter().next() else { return };
-            this.update_in(cx, |this, window, cx| {
-                this.jar_path.update(cx, |s, cx| s.set_value(path.display().to_string(), window, cx));
+            this.update_in(cx, |_, window, cx| {
+                target.update(cx, |s, cx| s.set_value(path.display().to_string(), window, cx));
             })
             .ok();
         })
@@ -1065,10 +1074,22 @@ impl Render for ConnectionDialog {
                 )
                 .child(Self::field(if dialect == Dialect::Oracle { t("Service") } else { t("Database") }, &self.database))
             })
-            .when(!networked(dialect) && dialect != Dialect::DuckDb, |el| {
+            .when(dialect == Dialect::Sqlite, |el| {
+                el.child(
+                    v_flex().gap_1().child(div().text_sm().child(t("File"))).child(
+                        h_flex().gap_2().child(div().flex_1().child(Input::new(&self.endpoint))).child(
+                            Button::new("browse-sqlite").outline().label(t("Browse…")).on_click(cx.listener(|this, _, window, cx| this.choose_file(this.endpoint.clone(), window, cx))),
+                        ),
+                    ),
+                )
+                .child(Checkbox::new("sqlite-read-only").label(t("Open read-only")).checked(self.read_only).on_click(cx.listener(|this, checked: &bool, _, cx| {
+                    this.read_only = *checked;
+                    cx.notify();
+                })))
+            })
+            .when(!networked(dialect) && !matches!(dialect, Dialect::DuckDb | Dialect::Sqlite), |el| {
                 el.child(Self::field(
                     match dialect {
-                        Dialect::Sqlite => t("File"),
                         Dialect::S3 => t("Buckets"),
                         Dialect::Jdbc => t("JDBC URL"),
                         Dialect::MongoDb => t("Connection string"),
@@ -1090,7 +1111,7 @@ impl Render for ConnectionDialog {
                 el.child(
                     v_flex().gap_1().child(div().text_sm().child(t("Driver .jar"))).child(
                         h_flex().gap_2().child(div().flex_1().child(Input::new(&self.jar_path))).child(
-                            Button::new("browse-jar").outline().label(t("Browse…")).on_click(cx.listener(|this, _, window, cx| this.choose_jar(window, cx))),
+                            Button::new("browse-jar").outline().label(t("Browse…")).on_click(cx.listener(|this, _, window, cx| this.choose_file(this.jar_path.clone(), window, cx))),
                         ),
                     ),
                 )
