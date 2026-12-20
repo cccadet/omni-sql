@@ -99,5 +99,20 @@ fn reads_a_password_written_as_the_previous_app_did() {
         .status()
         .unwrap();
     assert!(status.success(), "security add-generic-password: {status}");
+    // Since macOS 10.12 the item also carries a partition list (signers that
+    // may use it without asking): `security` puts only `apple-tool:` there,
+    // and this binary, ad-hoc signed by the linker, is known by its cdhash.
+    // Changing the list takes the keychain password: CI sets it.
+    if let Ok(password) = std::env::var("OMNI_SQL_KEYCHAIN_PASSWORD") {
+        let sign = std::process::Command::new("codesign").args(["-dvvv"]).arg(&exe).output().unwrap();
+        let info = String::from_utf8_lossy(&sign.stderr);
+        let cdhash = info.lines().find_map(|l| l.strip_prefix("CDHash=")).unwrap_or_else(|| panic!("no CDHash in codesign output: {info}"));
+        let partitions = format!("apple-tool:,apple:,unsigned:,cdhash:{cdhash}");
+        let status = std::process::Command::new("security")
+            .args(["set-generic-password-partition-list", "-S", &partitions, "-s", secrets::SERVICE, "-a", &config.password_slot(), "-k", &password])
+            .status()
+            .unwrap();
+        assert!(status.success(), "security set-generic-password-partition-list: {status}");
+    }
     assert_eq!(get(&config).as_deref(), Some("da versão anterior"));
 }

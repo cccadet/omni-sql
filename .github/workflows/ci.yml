@@ -120,6 +120,7 @@ jobs:
         timeout-minutes: 5
         env:
           OMNI_SQL_OS_KEYRING: "1"
+          OMNI_SQL_KEYCHAIN_PASSWORD: ci
         run: cargo test --locked -p omni-store --test os_keyring -- --nocapture
 
   jvm:
