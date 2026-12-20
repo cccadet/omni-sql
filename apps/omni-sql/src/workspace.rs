@@ -93,6 +93,7 @@ impl Workspace {
             Theme::change(if mode == "dark" { ThemeMode::Dark } else { ThemeMode::Light }, Some(window), cx);
         }
         crate::chrome::apply_editor_theme(cx);
+        crate::chrome::apply_brand_colors(cx);
         let explorer = cx.new(|cx| Explorer::new(engine.clone(), window, cx));
         let sub = cx.subscribe_in(&explorer, window, Self::on_explorer);
         let dock = crate::dock::Dock::new(&engine, explorer.clone(), window, cx);
@@ -184,6 +185,42 @@ impl Workspace {
         .detach();
     }
 
+    /// The menu's "Check for updates": as the background check, but it says
+    /// what it found, "up to date" and failures included.
+    fn check_update_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.update, UpdateState::Downloading(_)) {
+            return;
+        }
+        let beta = crate::settings::Settings::get(cx).beta_updates;
+        let (tx, rx) = futures::channel::oneshot::channel();
+        self.engine.runtime().spawn(async move {
+            let _ = tx.send(crate::update::check(beta).await);
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(result) = rx.await else { return };
+            this.update_in(cx, |this, window, cx| {
+                let message = match result {
+                    Ok(Some(update)) => {
+                        let message = tr!("Version {version} is available.", version = update.version);
+                        this.update = UpdateState::Available(update);
+                        message
+                    }
+                    Ok(None) => {
+                        if matches!(this.update, UpdateState::Available(_)) {
+                            this.update = UpdateState::None;
+                        }
+                        t("You have the latest version.").to_string()
+                    }
+                    Err(e) => tr!("Could not check for updates: {error}", error = format!("{e:#}")),
+                };
+                window.push_notification(message, cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Downloads and verifies the installer, starts it and quits; the
     /// installer starts the app again. A portable copy opens the release page.
     fn install_update(&mut self, update: crate::update::Update, cx: &mut Context<Self>) {
@@ -251,6 +288,7 @@ impl Workspace {
         let (mcp, engine) = (self.mcp.clone(), self.engine.clone());
         let config = McpService::client_config("mcpServers");
         window.open_alert_dialog(cx, move |alert, _, cx| {
+            let alert = alert.centered();
             let (mcp, engine) = (mcp.clone(), engine.clone());
             alert
                 .title(t("Reconfigure your MCP clients"))
@@ -519,6 +557,7 @@ impl Workspace {
         let dark = !cx.theme().mode.is_dark();
         Theme::change(if dark { ThemeMode::Dark } else { ThemeMode::Light }, Some(window), cx);
         crate::chrome::apply_editor_theme(cx);
+        crate::chrome::apply_brand_colors(cx);
         let _ = self.engine.store().set_setting("theme", &if dark { "dark" } else { "light" });
         cx.notify();
     }
@@ -640,6 +679,12 @@ impl Workspace {
                 self.focus_active(window, cx);
             }
             ExplorerEvent::NewConnection => self.open_connection_dialog(None, Mode::New, window, cx),
+            ExplorerEvent::InsertText(text) => {
+                if let Some(tab) = self.tabs.get(self.active) {
+                    tab.update(cx, |t, cx| t.insert_at_cursor(text.clone(), window, cx));
+                }
+                self.focus_active(window, cx);
+            }
             ExplorerEvent::ConfigureDuckLake { conn, roots } => {
                 let existing = self.engine.connection(conn);
                 let workspace = cx.entity().downgrade();
@@ -685,25 +730,35 @@ impl Workspace {
         let dialect = self.active_connection(cx).map_or(Dialect::Postgres, |c| c.dialect);
         Button::new("app-menu").ghost().small().icon(Icon::new(Lucide::Menu)).tooltip(t("Menu")).dropdown_menu(move |menu, _, _| {
             let (w1, w2, w3, w4) = (workspace.clone(), workspace.clone(), workspace.clone(), workspace.clone());
+            let (w5, w6) = (workspace.clone(), workspace.clone());
             let (e1, e2, e3) = (engine.clone(), engine.clone(), engine.clone());
             let mcp = mcp.clone();
-            menu.item(PopupMenuItem::new(t("New tab (Ctrl+T)")).on_click(move |_, window, cx| {
+            menu.item(PopupMenuItem::new(t("New tab (Ctrl+T)")).icon(IconName::Plus).on_click(move |_, window, cx| {
                 w1.update(cx, |this, cx| this.new_tab(&NewTab, window, cx)).ok();
             }))
-            .item(PopupMenuItem::new(t("History…")).on_click(move |_, window, cx| {
+            .item(PopupMenuItem::new(t("History…")).icon(Lucide::Clock).on_click(move |_, window, cx| {
                 w2.update(cx, |this, cx| this.open_history(window, cx)).ok();
             }))
             .separator()
-            .item(PopupMenuItem::new(t("MCP server…")).on_click(move |_, window, cx| {
+            .item(PopupMenuItem::new(t("MCP server…")).icon(Lucide::Server).on_click(move |_, window, cx| {
                 McpPanel::open(mcp.clone(), e1.clone(), window, cx);
             }))
-            .item(PopupMenuItem::new(t("Background processes…")).on_click(move |_, window, cx| {
+            .item(PopupMenuItem::new(t("Background processes…")).icon(Lucide::Activity).on_click(move |_, window, cx| {
                 crate::info_dialogs::Processes::open(e2.clone(), window, cx);
             }))
-            .item(PopupMenuItem::new(t("Reset layout")).on_click(move |_, window, cx| {
+            .separator()
+            .item(PopupMenuItem::new(t("Toggle sidebar")).icon(IconName::PanelLeft).on_click(move |_, window, cx| {
+                w5.update(cx, |this, cx| this.dock.toggle_explorer(window, cx)).ok();
+            }))
+            .item(PopupMenuItem::new(t("Reset layout")).icon(IconName::LayoutDashboard).on_click(move |_, window, cx| {
                 w3.update(cx, |this, cx| this.dock.reset(window, cx)).ok();
             }))
-            .item(PopupMenuItem::new(t("Settings…")).on_click(move |_, window, cx| {
+            .when(crate::update::enabled(), |menu| {
+                menu.item(PopupMenuItem::new(t("Check for updates")).icon(IconName::RefreshCw).on_click(move |_, window, cx| {
+                    w6.update(cx, |this, cx| this.check_update_now(window, cx)).ok();
+                }))
+            })
+            .item(PopupMenuItem::new(t("Settings…")).icon(IconName::Settings).on_click(move |_, window, cx| {
                 // A change of the update channel is checked right away.
                 let w4 = w4.clone();
                 let saved: crate::settings::OnSaved = std::rc::Rc::new(move |window, cx| {
@@ -712,6 +767,8 @@ impl Workspace {
                 });
                 crate::settings::SettingsDialog::open(e3.clone(), dialect, saved, window, cx);
             }))
+            .separator()
+            .item(PopupMenuItem::new(t("Quit")).icon(Lucide::LogOut).on_click(|_, _, cx| cx.quit()))
             .separator()
             .item(PopupMenuItem::label(format!("omni-sql {}", env!("CARGO_PKG_VERSION"))))
         })

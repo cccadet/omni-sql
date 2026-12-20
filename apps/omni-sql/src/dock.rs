@@ -197,6 +197,8 @@ impl Dock {
         let (explorer, editor, results) = (self.explorer.clone(), self.editor.clone(), self.results.clone());
         self.area.update(cx, |a, cx| {
             a.set_dock(DockPlacement::Left, DockLayout::tabs().panel_view(panel_handle(explorer), cx), window, cx);
+            // The old app's sidebar width: narrower cuts the sync status and the search hint.
+            a.set_dock_size(DockPlacement::Left, px(260.), window, cx);
             a.set_center(
                 DockLayout::v_split()
                     .child(DockLayout::tabs().panel_view(panel_handle(editor), cx), Some(px(400.)))
@@ -205,6 +207,11 @@ impl Dock {
                 cx,
             );
         });
+    }
+
+    /// Hides or shows the explorer (the ☰ menu's "Toggle sidebar").
+    pub fn toggle_explorer(&mut self, window: &mut Window, cx: &mut App) {
+        self.area.update(cx, |a, cx| a.toggle_dock(DockPlacement::Left, window, cx));
     }
 
     /// A saved layout must still hold the three panels.

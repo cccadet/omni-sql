@@ -39,7 +39,7 @@ impl HistoryPanel {
             panel.reload(cx);
             panel
         });
-        window.open_dialog(cx, move |dialog, _, _| dialog.title(t("History")).w(px(760.)).child(panel.clone()));
+        window.open_dialog(cx, move |dialog, _, _| dialog.centered().title(t("History")).w(px(760.)).child(panel.clone()));
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
@@ -61,7 +61,7 @@ impl HistoryPanel {
     fn header(&self, e: &HistoryEntry) -> String {
         let when = chrono::DateTime::from_timestamp_millis(e.executed_at)
             .map(|t| t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string())
-            .unwrap_or_else(|| "time unknown".into());
+            .unwrap_or_else(|| t("time unknown").into());
         let conn = e.connection_id.as_ref().and_then(|id| self.engine.connection(id)).map(|c| format!(" · {}", c.label)).unwrap_or_default();
         let outcome = match (&e.error, e.rows) {
             (Some(_), _) => format!("✗ {}", t("failed")),
@@ -69,7 +69,8 @@ impl HistoryPanel {
             (None, None) => "✓".to_string(),
         };
         let lines = e.sql.lines().count().max(1);
-        format!("{when}{conn} · {outcome} · {} ms · {lines} line{}", e.elapsed_ms, if lines == 1 { "" } else { "s" })
+        let lines = if lines == 1 { t("1 line").to_string() } else { tr!("{count} lines", count = lines) };
+        format!("{when}{conn} · {outcome} · {} ms · {lines}", e.elapsed_ms)
     }
 }
 
@@ -79,7 +80,9 @@ fn copy(sql: &str, window: &mut Window, cx: &mut App) {
 }
 
 impl Render for HistoryPanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // As tall as the window allows (the old app had a full-height panel).
+        let tall = (window.viewport_size().height - px(240.)).max(px(320.));
         if let Some(e) = self.selected.clone() {
             let (sql, conn) = (e.sql.clone(), e.connection_id.clone());
             let open = self.open_in_tab.clone();
@@ -117,7 +120,7 @@ impl Render for HistoryPanel {
                 .child(
                     div()
                         .id("history-sql")
-                        .max_h(px(420.))
+                        .max_h(tall)
                         .overflow_y_scroll()
                         .p_2()
                         .rounded_md()
@@ -146,11 +149,11 @@ impl Render for HistoryPanel {
                             .on_click(cx.listener(|this, _, window, cx| this.clear(window, cx))),
                     ),
             )
-            .child(div().text_xs().text_color(cx.theme().muted_foreground).child(format!("{total} results")))
+            .child(div().text_xs().text_color(cx.theme().muted_foreground).child(if total == 1 { t("1 result").to_string() } else { tr!("{count} results", count = total) }))
             .child(
                 div()
                     .id("history-list")
-                    .max_h(px(480.))
+                    .h(tall)
                     .overflow_y_scroll()
                     .when(total == 0, |el| el.child(div().p_3().text_sm().text_color(cx.theme().muted_foreground).child(empty)))
                     .children(self.entries.iter().enumerate().map(|(i, e)| {

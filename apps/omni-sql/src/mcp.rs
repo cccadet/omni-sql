@@ -269,6 +269,7 @@ pub fn open_approval(engine: Engine, request: ApprovalRequest, active: Option<St
     let reply: Reply<Option<String>> = Rc::new(RefCell::new(Some(reply)));
     let (r1, r2, r3) = (reply.clone(), reply.clone(), reply.clone());
     let id = window.open_dialog(cx, move |dialog, _, cx| {
+        let dialog = dialog.centered();
         let (run, reject, closed) = (r1.clone(), r2.clone(), r3.clone());
         let v = view.clone();
         let blocked = view.read(cx).blocked().is_some();
@@ -325,6 +326,7 @@ pub fn open_proposal(
     let apply = Rc::new(apply);
     let (sql, rationale) = (proposal.sql.clone(), proposal.rationale.clone());
     let id = window.open_dialog(cx, move |dialog, _, cx| {
+        let dialog = dialog.centered();
         let (accept, reject, closed) = (r1.clone(), r2.clone(), r3.clone());
         let (apply, before_sql, after_sql) = (apply.clone(), before.clone(), sql.clone());
         dialog
@@ -451,6 +453,7 @@ impl McpPanel {
             McpPanel { service, engine, port, token, error: None, section: Section::Configuration, client: Client::Copilot, filter: Filter::All }
         });
         window.open_dialog(cx, move |dialog, _, _| {
+            let dialog = dialog.centered();
             dialog
                 .title(t("MCP client"))
                 .w(px(720.))

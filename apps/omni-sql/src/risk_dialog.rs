@@ -58,7 +58,8 @@ pub type OnConfirm = Rc<dyn Fn(&mut Window, &mut App)>;
 pub struct RiskDialog {
     engine: Engine,
     connection: String,
-    environment: Option<String>,
+    /// The environment by its name and color; the saved value when the environment is gone.
+    environment: Option<Result<crate::environments::Environment, String>>,
     risk: RiskAnalysis,
     object: Option<String>,
     typed: Entity<InputState>,
@@ -69,7 +70,10 @@ pub struct RiskDialog {
 
 impl RiskDialog {
     pub fn open(engine: Engine, connection: String, risk: RiskAnalysis, on_confirm: OnConfirm, window: &mut Window, cx: &mut App) {
-        let environment = engine.connection(&connection).and_then(|c| c.environment().map(str::to_string));
+        let environment = engine.connection(&connection).and_then(|c| {
+            let saved = c.environment()?.to_string();
+            Some(crate::environments::Environments::of(cx, &c).cloned().ok_or(saved))
+        });
         let object = object_to_type(&risk);
         let view = cx.new(|cx| {
             let placeholder = object.as_ref().map(|o| tr!("Type {object} to confirm", object = o)).unwrap_or_default();
@@ -80,7 +84,7 @@ impl RiskDialog {
             let _sub = cx.observe(&typed, |_, _, cx| cx.notify());
             Self { engine, connection, environment, risk, object, typed, trust: false, on_confirm, _sub }
         });
-        window.open_dialog(cx, move |dialog, _, _| dialog.title(t("Review destructive SQL")).w(px(560.)).child(view.clone()));
+        window.open_dialog(cx, move |dialog, _, _| dialog.centered().title(t("Review destructive SQL")).w(px(560.)).child(view.clone()));
     }
 
     fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -132,7 +136,12 @@ impl Render for RiskDialog {
         };
         v_flex()
             .gap_3()
-            .when_some(self.environment.clone(), |el, env| el.child(div().text_sm().child(tr!("Connection environment: {environment}", environment = env))))
+            .when_some(self.environment.clone(), |el, env| {
+                el.child(match env {
+                    Ok(e) => h_flex().gap_1p5().text_sm().child(t("Connection environment:")).child(crate::environments::badge(&e)).into_any_element(),
+                    Err(saved) => div().text_sm().child(tr!("Connection environment: {environment}", environment = saved)).into_any_element(),
+                })
+            })
             .child(div().text_sm().child(message))
             .children(findings)
             .when(self.object.is_some(), |el| el.child(Input::new(&self.typed)))

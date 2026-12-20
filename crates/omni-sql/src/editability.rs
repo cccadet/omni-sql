@@ -25,11 +25,54 @@ pub enum Editability {
         /// expressions). Empty with `select_star`.
         columns: Vec<Option<String>>,
     },
-    NotEditable(String),
+    NotEditable(NotEditableReason),
 }
 
-fn no(reason: &str) -> Editability {
-    Editability::NotEditable(reason.to_string())
+/// Why the query's rows cannot be edited. A type rather than a text, so the
+/// app can show each reason in its own language; `Display` is the English.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotEditableReason {
+    Unparsed,
+    SetOperation,
+    NotSelect,
+    Distinct,
+    Grouped,
+    Window,
+    Join,
+    NoTable,
+    ManyTables,
+    Subquery,
+    NotSingleTable,
+    StarMixed,
+}
+
+impl NotEditableReason {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::Unparsed => "The query could not be parsed.",
+            Self::SetOperation => "Queries with UNION, INTERSECT or EXCEPT cannot be edited.",
+            Self::NotSelect => "Only a plain SELECT can be edited.",
+            Self::Distinct => "SELECT DISTINCT cannot be edited.",
+            Self::Grouped => "Queries with GROUP BY or HAVING cannot be edited.",
+            Self::Window => "Window functions (OVER) cannot be edited.",
+            Self::Join => "Queries with JOIN cannot be edited.",
+            Self::NoTable => "The query reads no table.",
+            Self::ManyTables => "Queries over more than one table cannot be edited.",
+            Self::Subquery => "Subqueries in FROM cannot be edited.",
+            Self::NotSingleTable => "The query does not read from a single table.",
+            Self::StarMixed => "SELECT * mixed with other columns cannot be mapped safely.",
+        }
+    }
+}
+
+impl std::fmt::Display for NotEditableReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.message())
+    }
+}
+
+fn no(reason: NotEditableReason) -> Editability {
+    Editability::NotEditable(reason)
 }
 
 fn unalias(e: &Expression) -> &Expression {
@@ -47,41 +90,41 @@ fn has_window(e: &Expression) -> bool {
 pub fn analyze_editability(sql: &str, dialect: Dialect) -> Editability {
     let sql = sql.trim().trim_end_matches(';').trim();
     let Ok(stmt) = parse_one(sql, polyglot_dialect(dialect)) else {
-        return no("The query could not be parsed.");
+        return no(NotEditableReason::Unparsed);
     };
     let select: &Select = match &stmt {
         Expression::Select(s) => s,
         Expression::Union(_) | Expression::Intersect(_) | Expression::Except(_) => {
-            return no("Queries with UNION, INTERSECT or EXCEPT cannot be edited.");
+            return no(NotEditableReason::SetOperation);
         }
-        _ => return no("Only a plain SELECT can be edited."),
+        _ => return no(NotEditableReason::NotSelect),
     };
     if select.distinct || select.distinct_on.is_some() {
-        return no("SELECT DISTINCT cannot be edited.");
+        return no(NotEditableReason::Distinct);
     }
     if select.group_by.is_some() || select.having.is_some() {
-        return no("Queries with GROUP BY or HAVING cannot be edited.");
+        return no(NotEditableReason::Grouped);
     }
     if select.windows.is_some() || select.expressions.iter().any(has_window) {
-        return no("Window functions (OVER) cannot be edited.");
+        return no(NotEditableReason::Window);
     }
     if !select.joins.is_empty() {
-        return no("Queries with JOIN cannot be edited.");
+        return no(NotEditableReason::Join);
     }
     let Some(from) = &select.from else {
-        return no("The query reads no table.");
+        return no(NotEditableReason::NoTable);
     };
     if from.expressions.len() != 1 {
-        return no("Queries over more than one table cannot be edited.");
+        return no(NotEditableReason::ManyTables);
     }
     let table = match unalias(&from.expressions[0]) {
         Expression::Table(t) => SourceTable { schema: t.schema.as_ref().map(|s| s.name.clone()), name: t.name.name.clone() },
-        Expression::Subquery(_) => return no("Subqueries in FROM cannot be edited."),
-        _ => return no("The query does not read from a single table."),
+        Expression::Subquery(_) => return no(NotEditableReason::Subquery),
+        _ => return no(NotEditableReason::NotSingleTable),
     };
     let stars = select.expressions.iter().filter(|e| matches!(e, Expression::Star(_))).count();
     if stars > 0 && stars != select.expressions.len() {
-        return no("SELECT * mixed with other columns cannot be mapped safely.");
+        return no(NotEditableReason::StarMixed);
     }
     if stars > 0 {
         return Editability::Editable { table, select_star: true, columns: vec![] };

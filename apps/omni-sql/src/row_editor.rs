@@ -69,6 +69,7 @@ impl RowEditor {
         }
         let on_done: OnDone = Rc::new(on_done);
         window.open_dialog(cx, move |dialog, _, cx| {
+            let dialog = dialog.centered();
             let busy = form.read(cx).busy;
             let f = form.clone();
             let on_done = on_done.clone();

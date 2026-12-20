@@ -49,6 +49,43 @@ const MEMORY_LIMIT_SETTING: &str = "analysis.memoryLimitMb";
 /// Memory limits offered for local analysis, in MB.
 pub const MEMORY_LIMIT_OPTIONS_MB: [u32; 8] = [256, 512, 1024, 2048, 4096, 8192, 16384, 32768];
 
+/// Why a result's rows cannot be edited in the grid: a type so the app can
+/// word each case in its own language; `Display` is the English.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotEditable {
+    /// The connection could not be reached (the error, as text).
+    Connection(String),
+    /// Editing is not offered for this kind of connection.
+    Dialect(Dialect),
+    /// The query's shape (JOIN, GROUP BY…).
+    Query(omni_sql::NotEditableReason),
+    /// The table is not in the cached catalog.
+    NotCached(String),
+    /// The relation is a view.
+    View(String),
+    /// The result columns do not match the query's columns.
+    ColumnsMismatch,
+    /// The table has no known primary key.
+    NoPrimaryKey(String),
+    /// A primary key column is missing from the result.
+    KeyNotInResult(String),
+}
+
+impl std::fmt::Display for NotEditable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Connection(e) => f.write_str(e),
+            Self::Dialect(d) => write!(f, "Editing rows is not available for {} connections.", d.label()),
+            Self::Query(r) => write!(f, "{r}"),
+            Self::NotCached(t) => write!(f, "Table {t} is not in the cached metadata; refresh the connection's metadata."),
+            Self::View(v) => write!(f, "{v} is a view; only tables can be edited."),
+            Self::ColumnsMismatch => f.write_str("The result columns do not match the query."),
+            Self::NoPrimaryKey(t) => write!(f, "{t} has no known primary key, so rows cannot be identified safely."),
+            Self::KeyNotInResult(k) => write!(f, "The primary key column {k} is not in the result."),
+        }
+    }
+}
+
 /// How an editable result maps to its table.
 #[derive(Debug, Clone)]
 pub struct EditableResult {
@@ -614,22 +651,22 @@ impl Engine {
     /// Whether the rows of `rs` can be edited in the grid, and how its
     /// columns map to the table. Uses the cached catalog: the table must be
     /// known, have a primary key, and show every key column.
-    pub fn editability(&self, conn_id: &str, rs: &ResultSet) -> std::result::Result<EditableResult, String> {
-        let e = self.entry(conn_id).map_err(|e| format!("{e:#}"))?;
+    pub fn editability(&self, conn_id: &str, rs: &ResultSet) -> std::result::Result<EditableResult, NotEditable> {
+        let e = self.entry(conn_id).map_err(|e| NotEditable::Connection(format!("{e:#}")))?;
         let dialect = e.config.read().dialect;
         if matches!(dialect, Dialect::MongoDb | Dialect::Jdbc | Dialect::Odbc | Dialect::S3 | Dialect::DuckDb) {
-            return Err(format!("Editing rows is not available for {} connections.", dialect.label()));
+            return Err(NotEditable::Dialect(dialect));
         }
         let (source, select_star, mapped) = match omni_sql::analyze_editability(&rs.sql, dialect) {
             omni_sql::Editability::Editable { table, select_star, columns } => (table, select_star, columns),
-            omni_sql::Editability::NotEditable(reason) => return Err(reason),
+            omni_sql::Editability::NotEditable(reason) => return Err(NotEditable::Query(reason)),
         };
         let catalog = e.catalog.read().clone();
         let Some((schema, relation)) = catalog.relation(dialect, source.schema.as_deref(), &source.name) else {
-            return Err(format!("Table {} is not in the cached metadata; refresh the connection's metadata.", source.name));
+            return Err(NotEditable::NotCached(source.name));
         };
         if relation.kind != RelationKind::Table {
-            return Err(format!("{} is a view; only tables can be edited.", relation.name));
+            return Err(NotEditable::View(relation.name.clone()));
         }
         let result_names: Vec<String> = rs.columns().into_iter().map(|c| c.name).collect();
         let find = |name: &str| relation.columns.iter().find(|c| c.name.eq_ignore_ascii_case(name)).map(|c| c.name.clone());
@@ -637,19 +674,19 @@ impl Engine {
             result_names.iter().map(|n| find(n)).collect()
         } else {
             if mapped.len() != result_names.len() {
-                return Err("The result columns do not match the query.".into());
+                return Err(NotEditable::ColumnsMismatch);
             }
             mapped.iter().map(|m| m.as_deref().and_then(find)).collect()
         };
         let pk = relation.primary_key();
         if pk.is_empty() {
-            return Err(format!("{} has no known primary key, so rows cannot be identified safely.", relation.name));
+            return Err(NotEditable::NoPrimaryKey(relation.name.clone()));
         }
         let mut key = Vec::new();
         for k in pk {
             match columns.iter().position(|c| c.as_deref() == Some(k)) {
                 Some(i) => key.push((i, k.to_string())),
-                None => return Err(format!("The primary key column {k} is not in the result.")),
+                None => return Err(NotEditable::KeyNotInResult(k.to_string())),
             }
         }
         Ok(EditableResult { dialect, schema: schema.to_string(), table: relation.name.clone(), columns, key, table_columns: relation.columns.clone() })

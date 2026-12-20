@@ -10,7 +10,8 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Selectable as _, Sizable as _, WindowExt as _};
+use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Selectable as _, Sizable as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use omni_core::Dialect;
@@ -170,7 +171,7 @@ impl SettingsDialog {
             let _sub = cx.observe(&shortcut, |_, _, cx| cx.notify());
             Self { engine, draft, section: Section::General, dialect, on_saved, shortcut, _sub }
         });
-        window.open_dialog(cx, move |dialog, _, _| dialog.title(t("Settings")).w(px(760.)).child(view.clone()));
+        window.open_dialog(cx, move |dialog, _, _| dialog.centered().title(t("Settings")).w(px(760.)).child(view.clone()));
     }
 
     fn case_picker(id: &'static str, label: &'static str, value: Case, preserve: &'static str, set: fn(&mut FormatOptions, Case), cx: &mut Context<Self>) -> impl IntoElement {
@@ -193,6 +194,21 @@ impl SettingsDialog {
             }
             menu
         }))
+    }
+
+    /// The draft back to the defaults [`Settings::load`] falls back to, except
+    /// the language and the update channel (changing those by mistake is worse).
+    fn restore_defaults(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let d = &mut self.draft;
+        d.format = FormatOptions::default();
+        d.compact = false;
+        d.column_comments = true;
+        d.linked_tables = false;
+        d.desktop_notifications = true;
+        d.word_suggestions = true;
+        d.format_shortcut = DEFAULT_FORMAT_SHORTCUT.to_string();
+        self.shortcut.update(cx, |s, cx| s.set_value(DEFAULT_FORMAT_SHORTCUT, window, cx));
+        cx.notify();
     }
 
     fn render_general(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -360,6 +376,15 @@ impl Render for SettingsDialog {
                 h_flex()
                     .gap_2()
                     .justify_end()
+                    .child(
+                        Button::new("set-defaults")
+                            .ghost()
+                            .icon(Icon::new(Lucide::RotateCcw))
+                            .label(t("Restore defaults"))
+                            .tooltip(t("Back to the default values; the language and the update channel stay. Nothing is saved until Save."))
+                            .on_click(cx.listener(|this, _, window, cx| this.restore_defaults(window, cx))),
+                    )
+                    .child(div().flex_1())
                     .child(Button::new("set-cancel").outline().label(t("Cancel")).on_click(|_, window, cx| window.close_dialog(cx)))
                     .child(Button::new("set-save").primary().label(t("Save")).on_click(cx.listener(|this, _, window, cx| {
                         let shortcut = this.shortcut.read(cx).value().trim().to_string();

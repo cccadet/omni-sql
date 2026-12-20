@@ -31,6 +31,8 @@ pub enum ExplorerEvent {
     /// Open a new tab with this SQL on this connection.
     NewQuery { conn: String, title: String, sql: String },
     NewConnection,
+    /// Put this text at the cursor of the active tab's editor.
+    InsertText(String),
     /// Open the connection dialog with a DuckLake catalog to fill in for each
     /// suggested lake root.
     ConfigureDuckLake { conn: String, roots: Vec<String> },
@@ -272,7 +274,7 @@ impl Explorer {
                             // column with its key badge and its type on the right. The
                             // label carries name, type and key, split when drawn.
                             let cols: Vec<TreeItem> = if open {
-                                let heading = TreeItem::new(id(&["h", &c.id, &s.name, &r.name]), format!("COLUMNS ({})", r.columns.len())).disabled(true);
+                                let heading = TreeItem::new(id(&["h", &c.id, &s.name, &r.name]), tr!("COLUMNS ({count})", count = r.columns.len())).disabled(true);
                                 std::iter::once(heading)
                                     .chain(r.columns.iter().map(|col| {
                                         let key = if col.is_primary_key { "PK" } else if col.foreign_key_to.is_some() { "FK" } else { "" };
@@ -352,6 +354,7 @@ impl Explorer {
         }
         let this = cx.entity().downgrade();
         window.open_alert_dialog(cx, move |alert, _, _| {
+            let alert = alert.centered();
             let (this, conn) = (this.clone(), conn.clone());
             alert
                 .title(t("Refresh metadata"))
@@ -375,6 +378,7 @@ impl Explorer {
         let roots: Vec<String> = groups.iter().map(|(_, root, _)| root.clone()).collect();
         let this = cx.entity().downgrade();
         window.open_dialog(cx, move |dialog, _, cx| {
+            let dialog = dialog.centered();
             let muted = cx.theme().muted_foreground;
             let (this, conn, roots) = (this.clone(), conn.clone(), roots.clone());
             dialog
@@ -546,6 +550,7 @@ impl Explorer {
         let this = cx.entity().downgrade();
         let engine = self.engine.clone();
         window.open_alert_dialog(cx, move |alert, _, _| {
+            let alert = alert.centered();
             let (this, relation, engine) = (this.clone(), relation.clone(), engine.clone());
             alert
                 .title(tr!("Delete dataset “{name}”?", name = relation))
@@ -608,6 +613,7 @@ impl Explorer {
         let label = self.engine.connection(&conn).map(|c| c.label).unwrap_or_default();
         let this = cx.entity().downgrade();
         window.open_alert_dialog(cx, move |alert, _, _| {
+            let alert = alert.centered();
             let (this, conn) = (this.clone(), conn.clone());
             alert
                 .title(tr!("Delete connection “{name}”?", name = label))
@@ -644,6 +650,14 @@ impl Explorer {
             }
             _ => {}
         }
+    }
+
+    /// A table or view's name, qualified and quoted for its database, into the active editor.
+    fn insert_name(&mut self, node_id: &str, cx: &mut Context<Self>) {
+        let Node::Relation(c, s, r, _) = parse(node_id) else { return };
+        let dialect = self.engine.connection(&c).map_or(Dialect::Postgres, |x| x.dialect);
+        let d = omni_sql::SqlDialect::get(dialect);
+        cx.emit(ExplorerEvent::InsertText(format!("{}.{}", d.ident(&s, true), d.ident(&r, true))));
     }
 
     /// Opens a local dataset in a new tab of the DuckDB connection.
@@ -861,10 +875,45 @@ impl Render for Explorer {
                                 .when_some(format, |el, f| el.child(div().text_xs().text_color(theme.muted_foreground).child(f)))
                                 .into_any_element(),
                         };
+                        // A chevron on folders (a spacer elsewhere keeps the labels aligned).
+                        let chevron = div().w(px(12.)).flex_shrink_0().when(entry.is_folder(), |el| {
+                            el.child(Icon::new(if entry.is_expanded() { IconName::ChevronDown } else { IconName::ChevronRight }).xsmall().text_color(theme.muted_foreground))
+                        });
+                        // Tables and views: open and insert-into-editor on hover, as in the old app.
+                        let quick = matches!(node, Node::Relation(..)).then(|| {
+                            let (open_view, insert_view, open_id, insert_id) = (view.clone(), view.clone(), node_id.clone(), node_id.clone());
+                            h_flex()
+                                .flex_shrink_0()
+                                .invisible()
+                                .group_hover("explorer-row", |s| s.visible())
+                                .child(Button::new(("explorer-open", ix)).ghost().xsmall().icon(Icon::new(IconName::ExternalLink)).tooltip(t("Open in a new tab")).on_click(
+                                    move |_, window, cx| {
+                                        // Not also a click on the row (which would expand it).
+                                        cx.stop_propagation();
+                                        open_view.update(cx, |this, cx| this.activate(&open_id, true, window, cx)).ok();
+                                    },
+                                ))
+                                .child(Button::new(("explorer-insert", ix)).ghost().xsmall().icon(Icon::new(Lucide::TextCursorInput)).tooltip(t("Insert name in the editor")).on_click(
+                                    move |_, _, cx| {
+                                        cx.stop_propagation();
+                                        insert_view.update(cx, |this, cx| this.insert_name(&insert_id, cx)).ok();
+                                    },
+                                ))
+                        });
                         ListItem::new(ix)
-                            .pl(px(8. + entry.depth() as f32 * 14.))
-                            .pr_2()
-                            .child(content)
+                            .pl(px(4. + entry.depth() as f32 * 14.))
+                            .pr_1()
+                            .child(
+                                h_flex()
+                                    .id(("explorer-row", ix))
+                                    .group("explorer-row")
+                                    .w_full()
+                                    .min_w_0()
+                                    .gap_1()
+                                    .child(chevron)
+                                    .child(div().flex_1().min_w_0().overflow_hidden().child(content))
+                                    .children(quick),
+                            )
                             .on_click(move |event: &ClickEvent, window, cx| {
                                 let double = event.click_count() >= 2;
                                 view.update(cx, |this, cx| this.activate(&node_id, double, window, cx)).ok();

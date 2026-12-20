@@ -441,6 +441,11 @@ impl QueryTab {
         cx.notify();
     }
 
+    /// Text at the editor's cursor (the explorer's "insert name").
+    pub fn insert_at_cursor(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor.update(cx, |e, cx| e.insert(text, window, cx));
+    }
+
     pub fn focus_editor(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.editor.update(cx, |e, cx| e.focus(window, cx));
     }
@@ -530,6 +535,7 @@ impl QueryTab {
         }
         let this = cx.entity().downgrade();
         window.open_dialog(cx, move |dialog, _, _| {
+            let dialog = dialog.centered();
             let (current, all) = (this.clone(), this.clone());
             dialog.title(t("This tab contains multiple SQL statements")).w(px(460.)).footer(
                 h_flex()
@@ -684,6 +690,7 @@ impl QueryTab {
         let this = cx.entity().downgrade();
         let dialect = self.dialect();
         window.open_dialog(cx, move |dialog, _, _| {
+            let dialog = dialog.centered();
             let (this, inputs, sql) = (this.clone(), inputs.clone(), sql.clone());
             let fields = inputs.iter().map(|(name, input)| {
                 v_flex().gap_1().child(div().text_sm().child(format!(":{name}"))).child(Input::new(input))
@@ -917,7 +924,7 @@ impl QueryTab {
                 cx.notify();
             });
         }
-        self.editable = Some(editable);
+        self.editable = Some(editable.map_err(|e| not_editable_text(&e)));
         cx.notify();
     }
 
@@ -994,6 +1001,7 @@ impl QueryTab {
         let description = tr!("Delete the row of {table} where {key}?", table = target.table, key = described);
         let (this, engine) = (cx.entity().downgrade(), self.engine.clone());
         window.open_alert_dialog(cx, move |alert, _, _| {
+            let alert = alert.centered();
             let (this, engine, conn, target, key) = (this.clone(), engine.clone(), conn.clone(), target.clone(), key.clone());
             alert.title(t("Delete row?")).description(description.clone()).footer(
                 h_flex()
@@ -1224,6 +1232,7 @@ impl QueryTab {
         let engine = self.engine.clone();
         let this = cx.entity().downgrade();
         window.open_dialog(cx, move |dialog, _, _| {
+            let dialog = dialog.centered();
             let (name, engine, this, rs, conn) = (name.clone(), engine.clone(), this.clone(), rs.clone(), conn.clone());
             dialog
                 .title(title)
@@ -1709,26 +1718,45 @@ impl QueryTab {
                             cx.notify();
                         }))
                 });
-                let pending_bar = (pending > 0 || self.applying).then(|| {
+                // As in the old app: Discard and an amber Apply, full size, at the bar's right end.
+                let applying = self.applying;
+                let pending_bar = (pending > 0 || applying).then(|| {
                     h_flex()
-                        .gap_1()
-                        .child(div().text_color(crate::chrome::amber()).child(tr!("Pending changes: {count}", count = pending)))
+                        .flex_shrink_0()
+                        .gap_2()
+                        .pl_2()
+                        .border_l_1()
+                        .border_color(theme.border)
+                        .child(div().text_color(crate::chrome::amber()).font_weight(FontWeight::SEMIBOLD).child(tr!("Pending changes: {count}", count = pending)))
                         .child(
                             Button::new("discard")
-                                .ghost()
-                                .xsmall()
+                                .outline()
+                                .small()
+                                .icon(Icon::new(Lucide::Undo2))
                                 .label(t("Discard"))
-                                .disabled(self.applying)
+                                .disabled(applying)
                                 .on_click(cx.listener(|this, _, _, cx| this.discard_pending(cx))),
                         )
                         .child(
-                            Button::new("apply")
-                                .primary()
-                                .xsmall()
-                                .label(if self.applying { t("Applying…").to_string() } else { tr!("Apply {count}", count = pending) })
-                                .loading(self.applying)
-                                .disabled(self.applying)
-                                .on_click(cx.listener(|this, _, window, cx| this.apply_pending(window, cx))),
+                            h_flex()
+                                .id("apply")
+                                .h(px(24.))
+                                .px_2p5()
+                                .gap_1p5()
+                                .rounded_md()
+                                .bg(crate::chrome::amber())
+                                .when(!applying, |el| el.cursor_pointer().hover(|s| s.bg(rgb(0xffc94d))))
+                                .when(applying, |el| el.opacity(0.6))
+                                .text_color(black())
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(Icon::new(Lucide::Save).xsmall())
+                                .child(if applying { t("Applying…").to_string() } else { tr!("Apply {count}", count = pending) })
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    if !this.applying {
+                                        this.apply_pending(window, cx);
+                                    }
+                                })),
                         )
                 });
                 let footer = h_flex()
@@ -1793,7 +1821,6 @@ impl QueryTab {
                                 el.child(div().flex_shrink_0().text_color(theme.foreground).child(tr!("Preview of CTE {name}", name = name)))
                             })
                             .child(div().flex_1().min_w_0().children(editable))
-                            .children(pending_bar)
                             // The documents use the grid's sort, set from its headers.
                             .when_some(sort_label.filter(|_| doc_lines.is_some()), |el, label| {
                                 el.child(div().flex_shrink_0().child(tr!("Sorted by {column}", column = label)))
@@ -1815,7 +1842,8 @@ impl QueryTab {
                                         .child(t("Shortcuts"))
                                         .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(shortcuts).build(window, cx)),
                                 )
-                            }),
+                            })
+                            .children(pending_bar),
                     )
                     .child(match doc_lines {
                         Some(lines) => {
@@ -2037,6 +2065,36 @@ fn statements_around(text: &str, cursor: usize, dialect: Dialect) -> usize {
             || (cursor < s.range.start && !text[cursor..s.range.start].contains('\n'))
     });
     if on_one { 0 } else { all.len() }
+}
+
+/// Why the grid is read-only, in the app's language.
+fn not_editable_text(reason: &omni_engine::NotEditable) -> String {
+    use omni_engine::NotEditable as N;
+    use omni_sql::NotEditableReason as Q;
+    match reason {
+        N::Connection(error) => error.clone(),
+        N::Dialect(d) => tr!("Editing rows is not available for {kind} connections.", kind = d.label()),
+        N::Query(q) => match q {
+            Q::Unparsed => t("The query could not be parsed."),
+            Q::SetOperation => t("Queries with UNION, INTERSECT or EXCEPT cannot be edited."),
+            Q::NotSelect => t("Only a plain SELECT can be edited."),
+            Q::Distinct => t("SELECT DISTINCT cannot be edited."),
+            Q::Grouped => t("Queries with GROUP BY or HAVING cannot be edited."),
+            Q::Window => t("Window functions (OVER) cannot be edited."),
+            Q::Join => t("Queries with JOIN cannot be edited."),
+            Q::NoTable => t("The query reads no table."),
+            Q::ManyTables => t("Queries over more than one table cannot be edited."),
+            Q::Subquery => t("Subqueries in FROM cannot be edited."),
+            Q::NotSingleTable => t("The query does not read from a single table."),
+            Q::StarMixed => t("SELECT * mixed with other columns cannot be mapped safely."),
+        }
+        .to_string(),
+        N::NotCached(table) => tr!("Table {table} is not in the cached metadata; refresh the connection's metadata.", table = table),
+        N::View(view) => tr!("{view} is a view; only tables can be edited.", view = view),
+        N::ColumnsMismatch => t("The result columns do not match the query.").to_string(),
+        N::NoPrimaryKey(table) => tr!("{table} has no known primary key, so rows cannot be identified safely.", table = table),
+        N::KeyNotInResult(column) => tr!("The primary key column {column} is not in the result.", column = column),
+    }
 }
 
 #[cfg(test)]

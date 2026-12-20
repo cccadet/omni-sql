@@ -52,7 +52,7 @@ impl S3Info {
                 .ok();
             })
             .detach();
-        window.open_dialog(cx, move |dialog, _, _| dialog.title(tr!("Table info: {table}", table = format!("{schema}.{name}"))).w(px(640.)).child(view.clone()));
+        window.open_dialog(cx, move |dialog, _, _| dialog.centered().title(tr!("Table info: {table}", table = format!("{schema}.{name}"))).w(px(640.)).child(view.clone()));
     }
 }
 
@@ -123,12 +123,13 @@ impl Processes {
             });
             Processes { engine, _poll: poll }
         });
-        window.open_dialog(cx, move |dialog, _, _| dialog.title(t("Background processes")).w(px(520.)).child(view.clone()));
+        window.open_dialog(cx, move |dialog, _, _| dialog.centered().title(t("Background processes")).w(px(520.)).child(view.clone()));
     }
 
     fn confirm_stop(&self, window: &mut Window, cx: &mut Context<Self>) {
         let (engine, this) = (self.engine.clone(), cx.entity().downgrade());
         window.open_alert_dialog(cx, move |alert, _, _| {
+            let alert = alert.centered();
             let (engine, this) = (engine.clone(), this.clone());
             alert
                 .title(t("Stop the JVM sidecar?"))
@@ -189,7 +190,7 @@ impl MemoryLimit {
     pub fn open(engine: Engine, on_saved: std::rc::Rc<dyn Fn(&mut App)>, window: &mut Window, cx: &mut App) {
         let current = engine.memory_limit_mb();
         let view = cx.new(|_| MemoryLimit { engine, current, choice: current, saving: false, error: None, on_saved });
-        window.open_dialog(cx, move |dialog, _, _| dialog.title(t("DuckDB memory limit")).w(px(440.)).child(view.clone()));
+        window.open_dialog(cx, move |dialog, _, _| dialog.centered().title(t("DuckDB memory limit")).w(px(440.)).child(view.clone()));
     }
 
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {

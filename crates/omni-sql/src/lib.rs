@@ -22,7 +22,7 @@ pub use cte_preview::{cte_names, cte_preview, CtePreview, CtePreviewError};
 pub use diagnostics::{function_diagnostics, syntax_error_diagnostic, transpile, Severity, SqlDiagnostic};
 pub use dialect::SqlDialect;
 pub use edit::{edit_sql, EditTarget, RowEdit};
-pub use editability::{analyze_editability, Editability, SourceTable};
+pub use editability::{analyze_editability, Editability, NotEditableReason, SourceTable};
 pub use format::{format_sql, format_sql_with, Case, FormatOptions};
 pub use mongo_complete::initial_mongo_query;
 pub use mongo_sql::{mongo_command_sql, mongo_sql_to_native};

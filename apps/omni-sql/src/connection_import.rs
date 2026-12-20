@@ -35,7 +35,7 @@ pub struct ConnectionImport {
 impl ConnectionImport {
     pub fn open(engine: Engine, on_imported: OnImported, window: &mut Window, cx: &mut App) {
         let view = cx.new(|_| ConnectionImport { engine, source: Source::OmniSql, file: None, contents: None, credentials: Default::default(), credentials_file: None, candidates: vec![], selected: HashSet::new(), message: None, on_imported });
-        window.open_dialog(cx, move |dialog, _, _| dialog.title(t("Import connections")).w(px(640.)).child(view.clone()));
+        window.open_dialog(cx, move |dialog, _, _| dialog.centered().title(t("Import connections")).w(px(640.)).child(view.clone()));
     }
 
     fn set_source(&mut self, source: Source, cx: &mut Context<Self>) {
