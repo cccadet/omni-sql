@@ -308,6 +308,10 @@ A linha "layout em dock" acima ainda não está feita: o app usa divisões fixas
    `layout.window`, ajustada à tela visível ao abrir.
 2. Revisão visual comparando com o app antigo (toolbar, barra de status,
    grade, diálogos), com capturas de tela.
+   **Revisão feita (2026-12-20):** [LAYOUT_2.md](LAYOUT_2.md), v0.28.0 e
+   nativo lado a lado em 12 telas; 5 defeitos, 6 itens de paridade e 6 de
+   acabamento. **Ponto de parada:** nada implementado antes da escolha do
+   usuário, item a item.
 
 Os testes manuais de IME e NVDA não serão feitos (decidido pelo usuário em
 2026-12-16). O tema de um banco novo continua claro (idem).
