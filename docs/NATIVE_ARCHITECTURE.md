@@ -490,7 +490,8 @@ Para o fim:
     com `-T`, porque desde o macOS 10.12 o item também tem uma lista de
     partições (`apple-tool:` só). O teste agora acrescenta o `cdhash` do
     binário com `set-generic-password-partition-list`, usando a senha do
-    keychain temporário (`OMNI_SQL_KEYCHAIN_PASSWORD`, só no CI). O app ainda
+    keychain temporário (`OMNI_SQL_KEYCHAIN_PASSWORD`, só no CI). **Passou no
+    PR #85 (2026-12-20, execução 50636640017): os dois testes.** O app ainda
     não é compilado nem lançado para macOS.
 ## Ordem das etapas pendentes
 
@@ -540,7 +541,7 @@ IME/NVDA não será feito.
 O `main` está na v0.28.0 (app Tauri); a `rust-version` contém o `main` inteiro
 (66 commits à frente, nenhum atrás). Ordem:
 
-1. Keyring do macOS verde no CI (item 25).
+1. **Feito (2026-12-20):** keyring do macOS verde no CI (item 25).
 2. Layout, item 2: revisão visual contra o app antigo.
 3. README e páginas de usuário (instalação, atalhos, editor) descrevendo o
    app nativo. Antes do merge: o `pages.yml` publica o site a cada push no
