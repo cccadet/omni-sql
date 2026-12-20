@@ -395,6 +395,18 @@ Funções:
 Para o fim:
 
 19. Idiomas (o antigo tinha inglês, português e chinês simplificado).
+    **Feito (2026-12-19):** módulo próprio `i18n.rs` (sem biblioteca de
+    tradução): o texto em inglês é a chave (`t`, `tr!`, `n`/`t_dyn`), as
+    traduções ficam em `locales/pt-BR.json` e `zh-CN.json`, embutidas no
+    executável, e um teste confere que todo texto do código tem as duas e com
+    os mesmos `{valores}`. 213 dos ~630 textos vieram do dicionário do app
+    antigo. Settings → General → Language; o primeiro idioma vem do valor
+    salvo, do `omni-sql:language` do app antigo, de inglês para quem veio do
+    app antigo sem escolha, ou do idioma do sistema (`sys-locale`, aprovado
+    em 2026-12-19). Os componentes do gpui-kit seguem pelo
+    `set_locale`. Ficam em inglês os erros do engine e dos drivers e o que
+    vai para clientes MCP; dicas de campos criadas na abertura mudam só ao
+    reiniciar.
 20. Binário MCP só de introspecção, sem a interface, e Dockerfile para o
     Glama (o antigo tinha `--standalone`). **Feito (2026-12-19):** binário
     `omni-sql-mcp --standalone` em `crates/omni-mcp` (sem GPUI), com as mesmas

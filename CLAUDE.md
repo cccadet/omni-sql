@@ -148,4 +148,6 @@ Read [docs/TESTING.md](docs/TESTING.md) before push validation or changing CI.
   `apps/omni-sql/src/mcp.rs`.
 - **JDBC:** Rust side `crates/omni-drivers/src/jdbc.rs`; JVM side
   `services/jvm-sidecar` (`Main.kt`, `JdbcConnectionManager.kt`).
+- **Languages:** UI texts go through `t("…")` / `tr!` (`apps/omni-sql/src/i18n.rs`);
+  add each new text to `apps/omni-sql/locales/pt-BR.json` and `zh-CN.json`.
 - **Reporting:** report only commands with observed output; preserve unrelated dirty/untracked work (don't stage or revert it).

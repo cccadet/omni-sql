@@ -1,6 +1,7 @@
 //! Dump dialog (the old app's): structure and/or data of a table or of a
 //! whole schema, written to a .sql file chosen by the user.
 
+use crate::i18n::{t, tr};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
@@ -36,8 +37,8 @@ impl DumpDialog {
                 .unwrap_or_default(),
         };
         let title = match &table {
-            Some(t) => format!("Dump {schema}.{t}"),
-            None => format!("Dump schema {schema} ({} tables)", tables.len()),
+            Some(t) => tr!("Dump {schema}.{table}", schema = schema, table = t),
+            None => tr!("Dump schema {schema} ({count} tables)", schema = schema, count = tables.len()),
         };
         let view = cx.new(|cx| DumpDialog {
             engine,
@@ -46,7 +47,7 @@ impl DumpDialog {
             tables,
             structure: true,
             data: true,
-            limit: cx.new(|cx| InputState::new(window, cx).placeholder("All rows")),
+            limit: cx.new(|cx| InputState::new(window, cx).placeholder(t("All rows"))),
             busy: None,
             message: None,
         });
@@ -61,7 +62,7 @@ impl DumpDialog {
             match limit.parse::<usize>() {
                 Ok(n) if n > 0 => Some(n),
                 _ => {
-                    self.message = Some((false, "Row limit must be a positive whole number.".into()));
+                    self.message = Some((false, t("Row limit must be a positive whole number.").into()));
                     cx.notify();
                     return;
                 }
@@ -119,26 +120,26 @@ impl Render for DumpDialog {
         let busy = self.busy.is_some();
         v_flex()
             .gap_3()
-            .when(self.tables.is_empty(), |el| el.child(div().text_sm().child("No tables in the cached metadata; refresh the connection first.")))
-            .child(Checkbox::new("dump-structure").label("Structure (CREATE TABLE)").checked(self.structure).disabled(busy).on_click(cx.listener(
+            .when(self.tables.is_empty(), |el| el.child(div().text_sm().child(t("No tables in the cached metadata; refresh the connection first."))))
+            .child(Checkbox::new("dump-structure").label(t("Structure (CREATE TABLE)")).checked(self.structure).disabled(busy).on_click(cx.listener(
                 |this, checked: &bool, _, cx| {
                     this.structure = *checked;
                     cx.notify();
                 },
             )))
-            .child(Checkbox::new("dump-data").label("Data (INSERT)").checked(self.data).disabled(busy).on_click(cx.listener(
+            .child(Checkbox::new("dump-data").label(t("Data (INSERT)")).checked(self.data).disabled(busy).on_click(cx.listener(
                 |this, checked: &bool, _, cx| {
                     this.data = *checked;
                     cx.notify();
                 },
             )))
             .when(self.data, |el| {
-                el.child(v_flex().gap_1().child(div().text_sm().child("Rows per table")).child(Input::new(&self.limit).disabled(busy)))
+                el.child(v_flex().gap_1().child(div().text_sm().child(t("Rows per table"))).child(Input::new(&self.limit).disabled(busy)))
             })
             .when_some(self.message.clone(), |el, (ok, text)| {
                 el.child(div().text_sm().text_color(if ok { cx.theme().success } else { cx.theme().danger }).child(text))
             })
-            .when(busy, |el| el.child(div().text_sm().text_color(cx.theme().muted_foreground).child("Writing dump…")))
+            .when(busy, |el| el.child(div().text_sm().text_color(cx.theme().muted_foreground).child(t("Writing dump…"))))
             .child(
                 h_flex()
                     .gap_2()
@@ -156,7 +157,7 @@ impl Render for DumpDialog {
                     .child(
                         Button::new("dump-run")
                             .primary()
-                            .label("Dump…")
+                            .label(t("Dump…"))
                             .disabled(busy || self.tables.is_empty() || (!self.structure && !self.data))
                             .on_click(cx.listener(|this, _, window, cx| this.run(window, cx))),
                     ),

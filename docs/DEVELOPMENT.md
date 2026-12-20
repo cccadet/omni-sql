@@ -42,6 +42,17 @@ manifest can show the button and the failure, not install anything.
 
 Test databases are in [docker/test-dbs](../docker/test-dbs/README.md).
 
+## Interface languages
+
+The window is in English, Portuguese (Brazil) or Simplified Chinese
+(`apps/omni-sql/src/i18n.rs`). A text is written in English and looked up by
+that wording: `t("Run")`, `tr!("Show {count} more", count = n)` for values,
+and `n("…")` for a text kept in a `const` table (shown with `t_dyn`). Add
+each new text to `apps/omni-sql/locales/pt-BR.json` and `zh-CN.json`; the
+`every_text_is_translated` test lists what is missing or no longer used.
+Errors from the engine and drivers, and what MCP clients receive, stay in
+English.
+
 ## JDBC
 
 JDBC needs the jar from `services/jvm-sidecar` and Java 21:

@@ -3,6 +3,7 @@
 //! from the MCP panel. Requests that need the window (the active tab, an
 //! approval, a proposed edit) arrive as [`UiRequest`]s on the UI thread.
 
+use crate::i18n::{t, tr};
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
@@ -188,7 +189,7 @@ impl ApprovalView {
     /// Why Run is disabled for the selected connection.
     fn blocked(&self) -> Option<String> {
         match self.selected_connection() {
-            None => Some("This connection is not available to MCP.".into()),
+            None => Some(t("This connection is not available to MCP.").into()),
             Some(c) => omni_mcp::access_refusal(&c, &self.sql),
         }
     }
@@ -201,29 +202,29 @@ impl Render for ApprovalView {
         let mut warnings: Vec<String> = vec![];
         if let Some(c) = &selected {
             if Some(&c.id) != self.active.as_ref() {
-                warnings.push("This is not the active tab's connection.".into());
+                warnings.push(t("This is not the active tab's connection.").into());
             }
             if omni_mcp::is_production(c) {
-                warnings.push("Production environment.".into());
+                warnings.push(t("Production environment.").into());
             }
             for f in omni_sql::analyze_risk(&self.sql, c.dialect).findings {
-                warnings.push(format!("Destructive statement: {:?}{}", f.kind, f.object.map(|o| format!(" on {o}")).unwrap_or_default()));
+                warnings.push(match f.object { Some(o) => tr!("Destructive statement: {kind} on {object}", kind = format!("{:?}", f.kind), object = o), None => tr!("Destructive statement: {kind}", kind = format!("{:?}", f.kind)) });
             }
         }
         if self.selected != self.suggested {
-            warnings.push("You changed the connection the client suggested.".into());
+            warnings.push(t("You changed the connection the client suggested.").into());
         }
         let blocked = self.blocked();
         let current = self.selected.clone();
         v_flex()
             .gap_3()
-            .child(div().text_sm().child(format!("An MCP client wants to run this SQL (returns up to {} rows):", self.limit)))
+            .child(div().text_sm().child(tr!("An MCP client wants to run this SQL (returns up to {limit} rows):", limit = self.limit)))
             .child(code_block("mcp-sql", self.sql.clone(), cx))
             .child(
-                v_flex().gap_1().child(div().text_sm().child("Connection")).child(
+                v_flex().gap_1().child(div().text_sm().child(t("Connection"))).child(
                     Button::new("mcp-connection")
                         .outline()
-                        .label(selected.as_ref().map(connection_label).unwrap_or_else(|| "Choose a connection".into()))
+                        .label(selected.as_ref().map(connection_label).unwrap_or_else(|| t("Choose a connection").into()))
                         .icon(IconName::ChevronDown)
                         .dropdown_menu(move |mut menu, _, cx| {
                             let Some(this) = view.upgrade() else { return menu };
@@ -256,7 +257,7 @@ fn send<T>(reply: &Reply<T>, value: T) {
 }
 
 pub fn open_approval(engine: Engine, request: ApprovalRequest, active: Option<String>, reply: oneshot::Sender<Option<String>>, window: &mut Window, cx: &mut App) {
-    crate::notify::desktop("MCP approval", "An MCP client asks to run SQL. Approve or reject it in omni-sql.", window, cx);
+    crate::notify::desktop(t("MCP approval"), t("An MCP client asks to run SQL. Approve or reject it in omni-sql."), window, cx);
     let view = cx.new(|_| ApprovalView {
         engine,
         sql: request.sql.clone(),
@@ -272,7 +273,7 @@ pub fn open_approval(engine: Engine, request: ApprovalRequest, active: Option<St
         let v = view.clone();
         let blocked = view.read(cx).blocked().is_some();
         dialog
-            .title("Run SQL from an MCP client?")
+            .title(t("Run SQL from an MCP client?"))
             .w(px(640.))
             .child(view.clone())
             .on_close(move |_, _, _| send(&closed, None))
@@ -280,11 +281,11 @@ pub fn open_approval(engine: Engine, request: ApprovalRequest, active: Option<St
                 h_flex()
                     .gap_2()
                     .justify_end()
-                    .child(Button::new("mcp-reject").outline().label("Reject").on_click(move |_, window, cx| {
+                    .child(Button::new("mcp-reject").outline().label(t("Reject")).on_click(move |_, window, cx| {
                         send(&reject, None);
                         window.close_dialog(cx);
                     }))
-                    .child(Button::new("mcp-run").danger().label("Run").disabled(blocked).on_click(move |_, window, cx| {
+                    .child(Button::new("mcp-run").danger().label(t("Run")).disabled(blocked).on_click(move |_, window, cx| {
                         let chosen = v.read(cx).selected.clone();
                         send(&run, Some(chosen));
                         window.close_dialog(cx);
@@ -318,7 +319,7 @@ pub fn open_proposal(
     window: &mut Window,
     cx: &mut App,
 ) {
-    crate::notify::desktop("MCP approval", "An MCP client proposes SQL for the active tab. Review it in omni-sql.", window, cx);
+    crate::notify::desktop(t("MCP approval"), t("An MCP client proposes SQL for the active tab. Review it in omni-sql."), window, cx);
     let reply: Reply<Result<bool, ToolError>> = Rc::new(RefCell::new(Some(reply)));
     let (r1, r2, r3) = (reply.clone(), reply.clone(), reply.clone());
     let apply = Rc::new(apply);
@@ -327,7 +328,7 @@ pub fn open_proposal(
         let (accept, reject, closed) = (r1.clone(), r2.clone(), r3.clone());
         let (apply, before_sql, after_sql) = (apply.clone(), before.clone(), sql.clone());
         dialog
-            .title("Apply SQL proposed by an MCP client?")
+            .title(t("Apply SQL proposed by an MCP client?"))
             .w(px(900.))
             .child(
                 v_flex()
@@ -337,26 +338,26 @@ pub fn open_proposal(
                         h_flex()
                             .gap_3()
                             .items_start()
-                            .child(v_flex().flex_1().gap_1().child(div().text_xs().child("Current")).child(code_block("mcp-before", before.clone(), cx)))
-                            .child(v_flex().flex_1().gap_1().child(div().text_xs().child("Proposed")).child(code_block("mcp-after", sql.clone(), cx))),
+                            .child(v_flex().flex_1().gap_1().child(div().text_xs().child(t("Current"))).child(code_block("mcp-before", before.clone(), cx)))
+                            .child(v_flex().flex_1().gap_1().child(div().text_xs().child(t("Proposed"))).child(code_block("mcp-after", sql.clone(), cx))),
                     )
-                    .child(div().text_xs().text_color(cx.theme().muted_foreground).child("Applying only changes the editor; nothing is executed.")),
+                    .child(div().text_xs().text_color(cx.theme().muted_foreground).child(t("Applying only changes the editor; nothing is executed."))),
             )
             .on_close(move |_, _, _| send(&closed, Ok(false)))
             .footer(
                 h_flex()
                     .gap_2()
                     .justify_end()
-                    .child(Button::new("mcp-proposal-reject").outline().label("Reject").on_click(move |_, window, cx| {
+                    .child(Button::new("mcp-proposal-reject").outline().label(t("Reject")).on_click(move |_, window, cx| {
                         send(&reject, Ok(false));
                         window.close_dialog(cx);
                     }))
-                    .child(Button::new("mcp-proposal-apply").primary().label("Apply").on_click(move |_, window, cx| {
+                    .child(Button::new("mcp-proposal-apply").primary().label(t("Apply")).on_click(move |_, window, cx| {
                         if apply(&before_sql, &after_sql, window, cx) {
                             send(&accept, Ok(true));
                         } else {
                             send(&accept, Err(ToolError::new("stale", "The SQL in the tab changed after the proposal was made")));
-                            window.push_notification("The tab changed since the proposal was made; it was not applied.", cx);
+                            window.push_notification(t("The tab changed since the proposal was made; it was not applied."), cx);
                         }
                         window.close_dialog(cx);
                     })),
@@ -424,9 +425,9 @@ fn copy_card(id: &'static str, label: &str, help: Option<&str>, value: String, m
                         .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(label.to_string()))
                         .children(help.map(|h| div().text_xs().text_color(theme.muted_foreground).child(h.to_string()))),
                 )
-                .child(Button::new(id).outline().small().icon(Icon::new(Lucide::Copy)).label("Copy").on_click(move |_, window, cx| {
+                .child(Button::new(id).outline().small().icon(Icon::new(Lucide::Copy)).label(t("Copy")).on_click(move |_, window, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
-                    window.push_notification(format!("{what} copied."), cx);
+                    window.push_notification(tr!("{what} copied.", what = what), cx);
                 })),
         )
         .child(
@@ -445,16 +446,16 @@ impl McpPanel {
     pub fn open(service: Entity<McpService>, engine: Engine, window: &mut Window, cx: &mut App) {
         let panel = cx.new(|cx| {
             let port = cx.new(|cx| InputState::new(window, cx).default_value(transport::DEFAULT_HTTP_PORT.to_string()));
-            let token = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("At least 16 characters, not kept after closing"));
+            let token = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder(t("At least 16 characters, not kept after closing")));
             cx.observe(&service, |_, _, cx| cx.notify()).detach();
             McpPanel { service, engine, port, token, error: None, section: Section::Configuration, client: Client::Copilot, filter: Filter::All }
         });
         window.open_dialog(cx, move |dialog, _, _| {
             dialog
-                .title("MCP client")
+                .title(t("MCP client"))
                 .w(px(720.))
                 .child(panel.clone())
-                .footer(h_flex().justify_end().child(Button::new("mcp-close").outline().label("Close").on_click(|_, window, cx| window.close_dialog(cx))))
+                .footer(h_flex().justify_end().child(Button::new("mcp-close").outline().label(t("Close")).on_click(|_, window, cx| window.close_dialog(cx))))
         });
     }
 
@@ -498,7 +499,7 @@ impl McpPanel {
             Client::Copilot => copy_card(
                 "mcp-copy-copilot",
                 "mcp.json",
-                Some("VS Code / GitHub Copilot: paste into .vscode/mcp.json (or the user mcp.json)."),
+                Some(t("VS Code / GitHub Copilot: paste into .vscode/mcp.json (or the user mcp.json).")),
                 McpService::client_config("servers"),
                 true,
                 cx,
@@ -507,7 +508,7 @@ impl McpPanel {
             Client::Claude => copy_card(
                 "mcp-copy-claude",
                 "mcpServers",
-                Some("Claude Desktop, Claude Code (.mcp.json), Cursor and most clients."),
+                Some(t("Claude Desktop, Claude Code (.mcp.json), Cursor and most clients.")),
                 McpService::client_config("mcpServers"),
                 true,
                 cx,
@@ -515,8 +516,8 @@ impl McpPanel {
             .into_any_element(),
             Client::Stdio => v_flex()
                 .gap_2()
-                .child(copy_card("mcp-copy-command", "Command", None, McpService::command(), false, cx))
-                .child(copy_card("mcp-copy-arg", "Argument 1", None, "mcp".into(), false, cx))
+                .child(copy_card("mcp-copy-command", t("Command"), None, McpService::command(), false, cx))
+                .child(copy_card("mcp-copy-arg", t("Argument 1"), None, "mcp".into(), false, cx))
                 .into_any_element(),
             Client::Http => {
                 let http = self.service.read(cx).http.as_ref().map(|h| (h.endpoint(), h.active_requests()));
@@ -524,19 +525,19 @@ impl McpPanel {
                 v_flex()
                     .gap_2()
                     .child(div().text_sm().text_color(theme.muted_foreground).child(
-                        "Streamable HTTP on 127.0.0.1 only. Clients send Authorization: Bearer <token>; the token is not kept after you close omni-sql.",
+                        t("Streamable HTTP on 127.0.0.1 only. Clients send Authorization: Bearer <token>; the token is not kept after you close omni-sql."),
                     ))
-                    .when_some(http.clone(), |el, (endpoint, _)| el.child(copy_card("mcp-copy-endpoint", "Endpoint", None, endpoint.to_string(), false, cx)))
+                    .when_some(http.clone(), |el, (endpoint, _)| el.child(copy_card("mcp-copy-endpoint", t("Endpoint"), None, endpoint.to_string(), false, cx)))
                     .when(!running, |el| {
-                        el.child(v_flex().gap_1().child(div().text_sm().child("Token")).child(Input::new(&self.token)))
-                            .child(v_flex().gap_1().child(div().text_sm().child("Port")).child(div().w(px(140.)).child(Input::new(&self.port))))
+                        el.child(v_flex().gap_1().child(div().text_sm().child(t("Token"))).child(Input::new(&self.token)))
+                            .child(v_flex().gap_1().child(div().text_sm().child(t("Port"))).child(div().w(px(140.)).child(Input::new(&self.port))))
                     })
                     .children(self.error.clone().map(|e| div().text_sm().text_color(theme.danger).child(e)))
                     .child(
                         h_flex().child(
                             Button::new("mcp-http")
                                 .outline()
-                                .label(if running { "Stop HTTP" } else { "Start HTTP" })
+                                .label(if running { t("Stop HTTP") } else { t("Start HTTP") })
                                 .on_click(cx.listener(|this, _, window, cx| this.toggle_http(window, cx))),
                         ),
                     )
@@ -547,8 +548,8 @@ impl McpPanel {
             .gap_3()
             .child(
                 v_flex()
-                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("Configure client"))
-                    .child(div().text_xs().text_color(theme.muted_foreground).child("The client starts this executable with mcp; it keeps working after omni-sql restarts. Never share the endpoint file or a token.")),
+                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(t("Configure client")))
+                    .child(div().text_xs().text_color(theme.muted_foreground).child(t("The client starts this executable with mcp; it keeps working after omni-sql restarts. Never share the endpoint file or a token."))),
             )
             .child(
                 h_flex()
@@ -557,8 +558,8 @@ impl McpPanel {
                     .rounded_md()
                     .border_1()
                     .border_color(theme.border)
-                    .child(choice("mcp-client-copilot", "Copilot / VS Code", Client::Copilot, cx))
-                    .child(choice("mcp-client-claude", "Claude / others", Client::Claude, cx))
+                    .child(choice("mcp-client-copilot", t("Copilot / VS Code"), Client::Copilot, cx))
+                    .child(choice("mcp-client-claude", t("Claude / others"), Client::Claude, cx))
                     .child(choice("mcp-client-http", "HTTP", Client::Http, cx))
                     .child(choice("mcp-client-stdio", "STDIO", Client::Stdio, cx)),
             )
@@ -579,7 +580,7 @@ impl McpPanel {
                 cx.notify();
             }))
         };
-        let empty = if total == 0 { Some("No calls yet.") } else if shown.is_empty() { Some("No calls match this filter.") } else { None };
+        let empty = if total == 0 { Some(t("No calls yet.")) } else if shown.is_empty() { Some(t("No calls match this filter.")) } else { None };
         v_flex()
             .gap_3()
             .child(
@@ -588,10 +589,10 @@ impl McpPanel {
                     .child(
                         v_flex()
                             .flex_1()
-                            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("Recent requests"))
-                            .child(div().text_xs().text_color(theme.muted_foreground).child("Tool calls of this session, newest first. The rows returned are never kept.")),
+                            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(t("Recent requests")))
+                            .child(div().text_xs().text_color(theme.muted_foreground).child(t("Tool calls of this session, newest first. The rows returned are never kept."))),
                     )
-                    .child(h_flex().gap_1().child(choice("mcp-filter-all", "All", Filter::All, cx)).child(choice("mcp-filter-errors", "Errors", Filter::Errors, cx))),
+                    .child(h_flex().gap_1().child(choice("mcp-filter-all", t("All"), Filter::All, cx)).child(choice("mcp-filter-errors", t("Errors"), Filter::Errors, cx))),
             )
             .children(empty.map(|e| div().py_4().text_sm().text_color(theme.muted_foreground).child(e)))
             .child(
@@ -599,7 +600,7 @@ impl McpPanel {
                     let ok = c.outcome == "ok";
                     let conn = c.connection_id.as_ref().and_then(|id| self.engine.connection(id)).map(|c| c.label).unwrap_or_default();
                     let secs = ((now - c.at_ms) / 1000).max(0);
-                    let ago = if secs < 60 { format!("{secs} s ago") } else { crate::chrome::age(c.at_ms) };
+                    let ago = if secs < 60 { tr!("{seconds} s ago", seconds = secs) } else { crate::chrome::age(c.at_ms) };
                     h_flex()
                         .gap_2()
                         .px_2()
@@ -616,7 +617,7 @@ impl McpPanel {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(if ok { theme.success } else { theme.danger })
                                 .bg(if ok { theme.success.opacity(0.12) } else { theme.danger.opacity(0.12) })
-                                .child(if ok { "Success".to_string() } else { c.outcome.clone() }),
+                                .child(if ok { t("Success").to_string() } else { c.outcome.clone() }),
                         )
                         .child(div().font_weight(FontWeight::SEMIBOLD).child(c.tool))
                         .when(!conn.is_empty(), |el| el.child(div().text_color(theme.muted_foreground).truncate().child(conn)))
@@ -641,9 +642,9 @@ impl Render for McpPanel {
         let http_requests = service.http.as_ref().map_or(0, |h| h.active_requests());
         let calls = service.history.lock().len();
         let (title, subtitle, color) = match (ok, clients) {
-            (false, _) => ("MCP unavailable".to_string(), "The local endpoint could not start.".to_string(), theme.danger),
-            (true, 0) => ("MCP ready · listening".to_string(), "No MCP client is connected.".to_string(), amber),
-            (true, n) => ("MCP connected".to_string(), format!("{n} client{} connected.", if n == 1 { "" } else { "s" }), theme.success),
+            (false, _) => (t("MCP unavailable").to_string(), t("The local endpoint could not start.").to_string(), theme.danger),
+            (true, 0) => (t("MCP ready · listening").to_string(), t("No MCP client is connected.").to_string(), amber),
+            (true, n) => (t("MCP connected").to_string(), if n == 1 { t("1 client connected.").to_string() } else { tr!("{count} clients connected.", count = n) }, theme.success),
         };
         let stat = |label: &'static str, value: String, good: bool| {
             v_flex()
@@ -699,10 +700,10 @@ impl Render for McpPanel {
             .child(
                 h_flex()
                     .gap_2()
-                    .child(stat("Desktop UI", "Ready".into(), true))
-                    .child(stat("Local clients", clients.to_string(), false))
-                    .child(stat("Active HTTP requests", http_requests.to_string(), false))
-                    .child(stat("Calls this session", calls.to_string(), false)),
+                    .child(stat(t("Desktop UI"), t("Ready").into(), true))
+                    .child(stat(t("Local clients"), clients.to_string(), false))
+                    .child(stat(t("Active HTTP requests"), http_requests.to_string(), false))
+                    .child(stat(t("Calls this session"), calls.to_string(), false)),
             )
             .children(local_error.map(|e| div().p_2().rounded_md().border_1().border_color(theme.danger).text_sm().text_color(theme.danger).child(e)))
             .child(
@@ -710,8 +711,8 @@ impl Render for McpPanel {
                     .gap_2()
                     .border_b_1()
                     .border_color(theme.border)
-                    .child(tab("mcp-tab-config", "Configuration".into(), Section::Configuration, cx))
-                    .child(tab("mcp-tab-activity", if calls > 0 { format!("Activity ({calls})") } else { "Activity".into() }, Section::Activity, cx)),
+                    .child(tab("mcp-tab-config", t("Configuration").into(), Section::Configuration, cx))
+                    .child(tab("mcp-tab-activity", if calls > 0 { tr!("Activity ({count})", count = calls) } else { t("Activity").into() }, Section::Activity, cx)),
             )
             .child(body)
     }

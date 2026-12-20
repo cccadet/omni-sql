@@ -4,6 +4,7 @@
 //! and keep their ids, so the production checks keep working.
 
 
+use crate::i18n::{t, tr};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
@@ -54,15 +55,15 @@ impl EnvColor {
 
     pub fn label(self) -> &'static str {
         match self {
-            EnvColor::Green => "Green",
-            EnvColor::Yellow => "Yellow",
-            EnvColor::Orange => "Orange",
-            EnvColor::Red => "Red",
-            EnvColor::Berry => "Pink",
-            EnvColor::Purple => "Purple",
-            EnvColor::Blue => "Blue",
-            EnvColor::Teal => "Teal",
-            EnvColor::Gray => "Gray",
+            EnvColor::Green => t("Green"),
+            EnvColor::Yellow => t("Yellow"),
+            EnvColor::Orange => t("Orange"),
+            EnvColor::Red => t("Red"),
+            EnvColor::Berry => t("Pink"),
+            EnvColor::Purple => t("Purple"),
+            EnvColor::Blue => t("Blue"),
+            EnvColor::Teal => t("Teal"),
+            EnvColor::Gray => t("Gray"),
         }
     }
 }
@@ -80,9 +81,9 @@ impl Environment {
     pub fn name(&self) -> String {
         match (&self.name, self.id.as_str()) {
             (Some(n), _) => n.clone(),
-            (None, "development") => "Development".into(),
-            (None, "staging") => "Staging".into(),
-            (None, "production") => "Production".into(),
+            (None, "development") => t("Development").into(),
+            (None, "staging") => t("Staging").into(),
+            (None, "production") => t("Production").into(),
             (None, id) => id.to_string(),
         }
     }
@@ -171,7 +172,7 @@ impl EnvironmentsDialog {
             let rows = list.iter().map(|e| Row { id: e.id.clone(), name: cx.new(|cx| InputState::new(window, cx).default_value(e.name())), color: e.color }).collect();
             Self { engine, rows, on_saved }
         });
-        window.open_dialog(cx, move |dialog, _, _| dialog.title("Environments").w(px(560.)).child(view.clone()));
+        window.open_dialog(cx, move |dialog, _, _| dialog.title(t("Environments")).w(px(560.)).child(view.clone()));
     }
 
     fn usage(&self, id: &str, cx: &App) -> usize {
@@ -192,12 +193,12 @@ impl EnvironmentsDialog {
             })
             .collect();
         if list.iter().any(|e| e.name.as_deref().is_some_and(str::is_empty)) {
-            window.push_notification("Every environment needs a name.", cx);
+            window.push_notification(t("Every environment needs a name."), cx);
             return;
         }
         let list = clean(list);
         if let Err(e) = self.engine.store().set_setting(SETTING, &list) {
-            window.push_notification(format!("Could not save the environments: {e:#}"), cx);
+            window.push_notification(tr!("Could not save the environments: {error}", error = format!("{e:#}")), cx);
             return;
         }
         cx.set_global(Environments(list));
@@ -212,7 +213,7 @@ impl Render for EnvironmentsDialog {
         let count = self.rows.len();
         v_flex()
             .gap_2()
-            .child(div().text_xs().text_color(cx.theme().muted_foreground).child("The color marks connections in the explorer and the status bar. Production asks before risky statements."))
+            .child(div().text_xs().text_color(cx.theme().muted_foreground).child(t("The color marks connections in the explorer and the status bar. Production asks before risky statements.")))
             .children(self.rows.iter().enumerate().map(|(i, r)| {
                 let used = self.usage(&r.id, cx);
                 let view = view.clone();
@@ -235,8 +236,8 @@ impl Render for EnvironmentsDialog {
                     .child(div().flex_1().child(Input::new(&r.name).small()))
                     .child(div().w(px(90.)).text_xs().text_color(cx.theme().muted_foreground).child(match used {
                         0 => String::new(),
-                        1 => "1 connection".into(),
-                        n => format!("{n} connections"),
+                        1 => t("1 connection").into(),
+                        n => tr!("{count} connections", count = n),
                     }))
                     .child(Button::new(("env-up", i)).ghost().xsmall().icon(IconName::ChevronUp).disabled(i == 0).on_click(cx.listener(move |this, _, _, cx| {
                         this.rows.swap(i, i - 1);
@@ -246,26 +247,26 @@ impl Render for EnvironmentsDialog {
                         this.rows.swap(i, i + 1);
                         cx.notify();
                     })))
-                    .child(Button::new(("env-del", i)).ghost().xsmall().icon(IconName::Delete).tooltip(if used > 0 { "Remove (its connections lose their environment)" } else { "Remove" }).on_click(cx.listener(
+                    .child(Button::new(("env-del", i)).ghost().xsmall().icon(IconName::Delete).tooltip(if used > 0 { t("Remove (its connections lose their environment)") } else { t("Remove") }).on_click(cx.listener(
                         move |this, _, _, cx| {
                             this.rows.remove(i);
                             cx.notify();
                         },
                     )))
             }))
-            .child(h_flex().child(Button::new("env-add").ghost().small().icon(IconName::Plus).label("Add environment").disabled(count >= MAX).on_click(cx.listener(|this, _, window, cx| {
+            .child(h_flex().child(Button::new("env-add").ghost().small().icon(IconName::Plus).label(t("Add environment")).disabled(count >= MAX).on_click(cx.listener(|this, _, window, cx| {
                 let id = format!("env-{}", uuid::Uuid::new_v4());
-                let name = cx.new(|cx| InputState::new(window, cx).placeholder("Name"));
+                let name = cx.new(|cx| InputState::new(window, cx).placeholder(t("Name")));
                 this.rows.push(Row { id, name, color: EnvColor::Blue });
                 cx.notify();
             }))))
-            .when(self.rows.is_empty(), |el| el.child(div().text_sm().child("No environments.")))
+            .when(self.rows.is_empty(), |el| el.child(div().text_sm().child(t("No environments."))))
             .child(
                 h_flex()
                     .gap_2()
                     .justify_end()
-                    .child(Button::new("env-cancel").outline().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
-                    .child(Button::new("env-save").primary().label("Save").on_click(cx.listener(|this, _, window, cx| this.save(window, cx)))),
+                    .child(Button::new("env-cancel").outline().label(t("Cancel")).on_click(|_, window, cx| window.close_dialog(cx)))
+                    .child(Button::new("env-save").primary().label(t("Save")).on_click(cx.listener(|this, _, window, cx| this.save(window, cx)))),
             )
     }
 }

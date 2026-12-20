@@ -2,6 +2,7 @@
 //! with the connection pill, explorer on the left, query tabs on the right,
 //! status bar below. Tabs and their SQL are restored from the app database.
 
+use crate::i18n::{t, tr};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::assets::IconName as Lucide;
@@ -124,7 +125,7 @@ impl Workspace {
         let saved = engine.store().tabs().unwrap_or_default();
         let default_conn = engine.connections().first().map(|c| c.id.clone());
         if saved.is_empty() {
-            this.add_tab("Query 1".into(), default_conn, String::new(), window, cx);
+            this.add_tab(tr!("Query {number}", number = 1), default_conn, String::new(), window, cx);
         } else {
             for t in &saved {
                 let conn = t.connection_id.clone().filter(|c| engine.connection(c).is_some());
@@ -252,13 +253,13 @@ impl Workspace {
         window.open_alert_dialog(cx, move |alert, _, cx| {
             let (mcp, engine) = (mcp.clone(), engine.clone());
             alert
-                .title("Reconfigure your MCP clients")
+                .title(t("Reconfigure your MCP clients"))
                 .w(px(620.))
                 .child(
                     v_flex()
                         .gap_2()
                         .text_sm()
-                        .child("omni-sql is now a native app. If an MCP client (Claude Desktop, Claude Code, Cursor, VS Code…) used omni-sql, its old entry pointed to the previous app's Node server, which no longer exists. Point it to this executable with the argument mcp:")
+                        .child(t("omni-sql is now a native app. If an MCP client (Claude Desktop, Claude Code, Cursor, VS Code…) used omni-sql, its old entry pointed to the previous app's Node server, which no longer exists. Point it to this executable with the argument mcp:"))
                         .child(
                             div()
                                 .p_2()
@@ -268,14 +269,14 @@ impl Workspace {
                                 .text_xs()
                                 .child(config.clone()),
                         )
-                        .child("The MCP server panel has the entry for each client and copies it."),
+                        .child(t("The MCP server panel has the entry for each client and copies it.")),
                 )
                 .footer(
                     h_flex()
                         .gap_2()
                         .justify_end()
-                        .child(Button::new("mcp-notice-later").outline().label("Got it").on_click(|_, window, cx| window.close_dialog(cx)))
-                        .child(Button::new("mcp-notice-open").primary().label("Open MCP server panel").on_click(move |_, window, cx| {
+                        .child(Button::new("mcp-notice-later").outline().label(t("Got it")).on_click(|_, window, cx| window.close_dialog(cx)))
+                        .child(Button::new("mcp-notice-open").primary().label(t("Open MCP server panel")).on_click(move |_, window, cx| {
                             window.close_dialog(cx);
                             McpPanel::open(mcp.clone(), engine.clone(), window, cx);
                         })),
@@ -423,10 +424,10 @@ impl Workspace {
 
     fn next_title(&self, cx: &App) -> String {
         let mut n = self.tabs.len() + 1;
-        while self.tabs.iter().any(|t| t.read(cx).title == format!("Query {n}")) {
+        while self.tabs.iter().any(|t| t.read(cx).title == tr!("Query {number}", number = n)) {
             n += 1;
         }
-        format!("Query {n}")
+        tr!("Query {number}", number = n)
     }
 
     fn new_tab(&mut self, _: &NewTab, window: &mut Window, cx: &mut Context<Self>) {
@@ -452,7 +453,7 @@ impl Workspace {
         }
         if self.tabs.is_empty() {
             let conn = self.engine.connections().first().map(|c| c.id.clone());
-            self.add_tab("Query 1".into(), conn, String::new(), window, cx);
+            self.add_tab(tr!("Query {number}", number = 1), conn, String::new(), window, cx);
         }
         self.active = self.active.min(self.tabs.len() - 1);
         self.sync_explorer(cx);
@@ -682,27 +683,27 @@ impl Workspace {
         let workspace = cx.entity().downgrade();
         let (engine, mcp) = (self.engine.clone(), self.mcp.clone());
         let dialect = self.active_connection(cx).map_or(Dialect::Postgres, |c| c.dialect);
-        Button::new("app-menu").ghost().small().icon(Icon::new(Lucide::Menu)).tooltip("Menu").dropdown_menu(move |menu, _, _| {
+        Button::new("app-menu").ghost().small().icon(Icon::new(Lucide::Menu)).tooltip(t("Menu")).dropdown_menu(move |menu, _, _| {
             let (w1, w2, w3, w4) = (workspace.clone(), workspace.clone(), workspace.clone(), workspace.clone());
             let (e1, e2, e3) = (engine.clone(), engine.clone(), engine.clone());
             let mcp = mcp.clone();
-            menu.item(PopupMenuItem::new("New tab (Ctrl+T)").on_click(move |_, window, cx| {
+            menu.item(PopupMenuItem::new(t("New tab (Ctrl+T)")).on_click(move |_, window, cx| {
                 w1.update(cx, |this, cx| this.new_tab(&NewTab, window, cx)).ok();
             }))
-            .item(PopupMenuItem::new("History…").on_click(move |_, window, cx| {
+            .item(PopupMenuItem::new(t("History…")).on_click(move |_, window, cx| {
                 w2.update(cx, |this, cx| this.open_history(window, cx)).ok();
             }))
             .separator()
-            .item(PopupMenuItem::new("MCP server…").on_click(move |_, window, cx| {
+            .item(PopupMenuItem::new(t("MCP server…")).on_click(move |_, window, cx| {
                 McpPanel::open(mcp.clone(), e1.clone(), window, cx);
             }))
-            .item(PopupMenuItem::new("Background processes…").on_click(move |_, window, cx| {
+            .item(PopupMenuItem::new(t("Background processes…")).on_click(move |_, window, cx| {
                 crate::info_dialogs::Processes::open(e2.clone(), window, cx);
             }))
-            .item(PopupMenuItem::new("Reset layout").on_click(move |_, window, cx| {
+            .item(PopupMenuItem::new(t("Reset layout")).on_click(move |_, window, cx| {
                 w3.update(cx, |this, cx| this.dock.reset(window, cx)).ok();
             }))
-            .item(PopupMenuItem::new("Settings…").on_click(move |_, window, cx| {
+            .item(PopupMenuItem::new(t("Settings…")).on_click(move |_, window, cx| {
                 // A change of the update channel is checked right away.
                 let w4 = w4.clone();
                 let saved: crate::settings::OnSaved = std::rc::Rc::new(move |window, cx| {
@@ -727,10 +728,10 @@ impl Workspace {
         let content = match &conn {
             Some(c) => {
                 let (color, label, why) = match self.health.get(&c.id) {
-                    Some(Health::Checking) => (crate::chrome::amber(), "Checking…", None),
-                    Some(Health::Offline(e)) if !self.engine.is_connected(&c.id) => (theme.danger, "Offline", Some(e.clone())),
-                    _ if self.engine.is_connected(&c.id) || self.health.get(&c.id) == Some(&Health::Online) => (theme.success, "Online", None),
-                    _ => (theme.muted_foreground, "Not connected", None),
+                    Some(Health::Checking) => (crate::chrome::amber(), t("Checking…"), None),
+                    Some(Health::Offline(e)) if !self.engine.is_connected(&c.id) => (theme.danger, t("Offline"), Some(e.clone())),
+                    _ if self.engine.is_connected(&c.id) || self.health.get(&c.id) == Some(&Health::Online) => (theme.success, t("Online"), None),
+                    _ => (theme.muted_foreground, t("Not connected"), None),
                 };
                 let db = crate::chrome::database_name(c);
                 h_flex()
@@ -754,7 +755,7 @@ impl Workspace {
                     )
                     .into_any_element()
             }
-            None => div().text_sm().text_color(theme.muted_foreground).child("Choose a connection").into_any_element(),
+            None => div().text_sm().text_color(theme.muted_foreground).child(t("Choose a connection")).into_any_element(),
         };
         let view = cx.entity().downgrade();
         gpui_kit::component::popover::Popover::new("connection-switcher")
@@ -764,7 +765,7 @@ impl Workspace {
                 let open = *open;
                 view.update(cx, |this, cx| this.set_switcher_open(open, window, cx)).ok();
             })
-            .trigger(Button::new("connection-pill").outline().small().child(content).dropdown_caret(true).tooltip("Switch connection (Ctrl+Alt+O)"))
+            .trigger(Button::new("connection-pill").outline().small().child(content).dropdown_caret(true).tooltip(t("Switch connection (Ctrl+Alt+O)")))
             .child(self.switcher.clone())
     }
 
@@ -834,7 +835,7 @@ impl Workspace {
                         .ghost()
                         .small()
                         .icon(if cx.theme().mode.is_dark() { IconName::Sun } else { IconName::Moon })
-                        .tooltip("Toggle theme")
+                        .tooltip(t("Toggle theme"))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(|this, _, window, cx| {
@@ -896,7 +897,7 @@ impl Workspace {
                         .ghost()
                         .xsmall()
                         .icon(IconName::Close)
-                        .tooltip("Close (Ctrl+W)")
+                        .tooltip(crate::i18n::t("Close (Ctrl+W)"))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
                             this.close_tab_at(i, window, cx);
@@ -927,7 +928,7 @@ impl Workspace {
                         .ghost()
                         .small()
                         .icon(IconName::Plus)
-                        .tooltip("New tab (Ctrl+T)")
+                        .tooltip(t("New tab (Ctrl+T)"))
                         .on_click(cx.listener(|this, _, window, cx| this.new_tab(&NewTab, window, cx))),
                 ),
             )
@@ -949,8 +950,8 @@ impl Workspace {
             Button::new("memory-limit")
                 .ghost()
                 .xsmall()
-                .label(format!("DuckDB memory {}", crate::info_dialogs::format_mb(self.engine.memory_limit_mb())))
-                .tooltip("Change the DuckDB memory limit")
+                .label(tr!("DuckDB memory {size}", size = crate::info_dialogs::format_mb(self.engine.memory_limit_mb())))
+                .tooltip(t("Change the DuckDB memory limit"))
                 .on_click(move |_, window, cx| {
                     let view = view.clone();
                     let saved: std::rc::Rc<dyn Fn(&mut App)> = std::rc::Rc::new(move |cx| {
@@ -975,7 +976,7 @@ impl Workspace {
             .text_color(theme.muted_foreground)
             .child(match &conn {
                 Some(c) => h_flex().gap_1p5().child(crate::chrome::dialect_logo(c.dialect, px(12.))).child(c.dialect.label()).into_any_element(),
-                None => div().child("No connection").into_any_element(),
+                None => div().child(t("No connection")).into_any_element(),
             })
             .child(
                 h_flex()
@@ -984,9 +985,9 @@ impl Workspace {
                     .cursor_pointer()
                     .text_color(if mcp_ok { theme.foreground } else { theme.danger })
                     .child(div().size(px(7.)).rounded_full().bg(if mcp_ok { theme.success } else { theme.danger }))
-                    .child(if mcp_ok { "MCP ready · listening" } else { "MCP unavailable" })
+                    .child(if mcp_ok { t("MCP ready · listening") } else { t("MCP unavailable") })
                     .tooltip(move |window, cx| {
-                        let tip = mcp_error.clone().unwrap_or_else(|| "MCP server: click for clients, access and history".into());
+                        let tip = mcp_error.clone().unwrap_or_else(|| t("MCP server: click for clients, access and history").into());
                         gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx)
                     })
                     .on_click(cx.listener(|this, _, window, cx| McpPanel::open(this.mcp.clone(), this.engine.clone(), window, cx))),
@@ -994,7 +995,7 @@ impl Workspace {
             .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().children(comment))
             .children(memory)
             .children(update)
-            .children(line_col.map(|(l, c)| div().flex_shrink_0().child(format!("Ln {l}, Col {c}"))))
+            .children(line_col.map(|(l, c)| div().flex_shrink_0().child(tr!("Ln {line}, Col {column}", line = l, column = c))))
     }
 }
 
@@ -1006,26 +1007,26 @@ impl Workspace {
             UpdateState::None => return None,
             UpdateState::Available(u) => {
                 let u = u.clone();
-                let channel = if u.version.is_beta() { " (beta)" } else { "" };
+                let channel = if u.version.is_beta() { t(" (beta)") } else { "" };
                 Button::new("update")
                     .primary()
                     .xsmall()
-                    .label(format!("Update to {}{channel}", u.version))
+                    .label(format!("{}{channel}", tr!("Update to {version}", version = u.version)))
                     .tooltip(if portable {
-                        "Open the release page to download the new version"
+                        t("Open the release page to download the new version")
                     } else {
-                        "Download, verify and install the new version; omni-sql closes and opens again"
+                        t("Download, verify and install the new version; omni-sql closes and opens again")
                     })
                     .on_click(cx.listener(move |this, _, _, cx| this.install_update(u.clone(), cx)))
                     .into_any_element()
             }
-            UpdateState::Downloading(pct) => div().flex_shrink_0().child(format!("Downloading update… {pct}%")).into_any_element(),
+            UpdateState::Downloading(pct) => div().flex_shrink_0().child(tr!("Downloading update… {percent}%", percent = pct)).into_any_element(),
             UpdateState::Failed(message, u) => {
                 let (u, message) = (u.clone(), message.clone());
                 Button::new("update-failed")
                     .danger()
                     .xsmall()
-                    .label("Update failed · retry")
+                    .label(t("Update failed · retry"))
                     .tooltip(message)
                     .on_click(cx.listener(move |this, _, _, cx| this.install_update(u.clone(), cx)))
                     .into_any_element()

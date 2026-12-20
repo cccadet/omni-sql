@@ -9,6 +9,7 @@
 //! outside it uses the result's own (*source*) indices.
 
 
+use crate::i18n::tr;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
@@ -524,7 +525,7 @@ impl TableDelegate for ResultTable {
                         .text_color(cx.theme().link)
                         .child(Icon::new(IconName::ExternalLink).xsmall())
                         .tooltip({
-                            let tip: SharedString = format!("Open related row in {}.{}", target.schema, target.table).into();
+                            let tip: SharedString = tr!("Open related row in {table}", table = format!("{}.{}", target.schema, target.table)).into();
                             move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
                         })
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

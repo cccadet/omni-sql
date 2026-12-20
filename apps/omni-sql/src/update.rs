@@ -10,6 +10,7 @@
 //! - It runs as Tauri ran it: `setup.exe /P /UPDATE /R` (passive, update,
 //!   start the app again), and the app quits.
 
+use crate::i18n::t;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -157,7 +158,7 @@ pub fn verify(bytes: &[u8], signature: &str) -> Result<()> {
 fn verify_with(public_key: &str, bytes: &[u8], signature: &str) -> Result<()> {
     let key = minisign_verify::PublicKey::decode(&decode_base64_text(public_key, "public key")?).map_err(|e| anyhow!("invalid public key: {e}"))?;
     let sig = minisign_verify::Signature::decode(&decode_base64_text(signature, "signature")?).map_err(|e| anyhow!("invalid update signature: {e}"))?;
-    key.verify(bytes, &sig, false).map_err(|_| anyhow!("the update's signature does not match; it was not installed"))
+    key.verify(bytes, &sig, false).map_err(|_| anyhow!("{}", t("the update's signature does not match; it was not installed")))
 }
 
 // ───────── network

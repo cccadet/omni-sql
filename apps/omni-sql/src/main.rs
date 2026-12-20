@@ -23,6 +23,7 @@ mod connections;
 mod csv_dialog;
 mod explorer;
 mod history;
+mod i18n;
 mod info_dialogs;
 mod notify;
 mod mcp;
@@ -91,6 +92,7 @@ fn main() {
         gpui_kit::init(cx);
         workspace::init(cx);
         let settings = settings::Settings::load(&engine);
+        i18n::set(settings.language);
         // Format SQL has a shortcut chosen in the settings.
         if !settings::bind_format_shortcut(None, &settings.format_shortcut, cx) {
             settings::bind_format_shortcut(None, settings::DEFAULT_FORMAT_SHORTCUT, cx);

@@ -1,6 +1,7 @@
 //! Query history (the old app's history panel): search, copy, open in a new
 //! tab and clear. Entries come from `omni-sql.db`, newest first.
 
+use crate::i18n::{t, tr};
 use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -28,7 +29,7 @@ pub struct HistoryPanel {
 impl HistoryPanel {
     pub fn open(engine: Engine, open_in_tab: OpenInTab, window: &mut Window, cx: &mut App) {
         let panel = cx.new(|cx| {
-            let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search history"));
+            let search = cx.new(|cx| InputState::new(window, cx).placeholder(t("Search history")));
             let sub = cx.subscribe(&search, |this: &mut Self, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.reload(cx);
@@ -38,7 +39,7 @@ impl HistoryPanel {
             panel.reload(cx);
             panel
         });
-        window.open_dialog(cx, move |dialog, _, _| dialog.title("History").w(px(760.)).child(panel.clone()));
+        window.open_dialog(cx, move |dialog, _, _| dialog.title(t("History")).w(px(760.)).child(panel.clone()));
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
@@ -53,7 +54,7 @@ impl HistoryPanel {
                 self.selected = None;
                 self.reload(cx);
             }
-            Err(e) => window.push_notification(format!("Clearing the history failed: {e:#}"), cx),
+            Err(e) => window.push_notification(tr!("Clearing the history failed: {error}", error = format!("{e:#}")), cx),
         }
     }
 
@@ -63,8 +64,8 @@ impl HistoryPanel {
             .unwrap_or_else(|| "time unknown".into());
         let conn = e.connection_id.as_ref().and_then(|id| self.engine.connection(id)).map(|c| format!(" · {}", c.label)).unwrap_or_default();
         let outcome = match (&e.error, e.rows) {
-            (Some(_), _) => "✗ failed".to_string(),
-            (None, Some(n)) => format!("✓ {n} rows"),
+            (Some(_), _) => format!("✗ {}", t("failed")),
+            (None, Some(n)) => tr!("✓ {count} rows", count = n),
             (None, None) => "✓".to_string(),
         };
         let lines = e.sql.lines().count().max(1);
@@ -74,7 +75,7 @@ impl HistoryPanel {
 
 fn copy(sql: &str, window: &mut Window, cx: &mut App) {
     cx.write_to_clipboard(ClipboardItem::new_string(sql.to_string()));
-    window.push_notification("SQL copied.", cx);
+    window.push_notification(t("SQL copied."), cx);
 }
 
 impl Render for HistoryPanel {
@@ -92,21 +93,21 @@ impl Render for HistoryPanel {
                                 .ghost()
                                 .small()
                                 .icon(IconName::ArrowLeft)
-                                .label("Back to history")
+                                .label(t("Back to history"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.selected = None;
                                     cx.notify();
                                 })),
                         )
                         .child(div().flex_1())
-                        .child(Button::new("history-open").outline().small().label("Open in new tab").on_click({
+                        .child(Button::new("history-open").outline().small().label(t("Open in new tab")).on_click({
                             let (sql, conn) = (sql.clone(), conn.clone());
                             move |_, window, cx| {
                                 window.close_dialog(cx);
                                 open(sql.clone(), conn.clone(), window, cx);
                             }
                         }))
-                        .child(Button::new("history-copy").primary().small().label("Copy SQL").on_click({
+                        .child(Button::new("history-copy").primary().small().label(t("Copy SQL")).on_click({
                             let sql = sql.clone();
                             move |_, window, cx| copy(&sql, window, cx)
                         })),
@@ -128,7 +129,7 @@ impl Render for HistoryPanel {
                 .into_any_element();
         }
         let total = self.entries.len();
-        let empty = if self.search.read(cx).value().trim().is_empty() { "No queries yet." } else { "No query matches the search." };
+        let empty = if self.search.read(cx).value().trim().is_empty() { t("No queries yet.") } else { t("No query matches the search.") };
         v_flex()
             .gap_2()
             .child(
@@ -140,7 +141,7 @@ impl Render for HistoryPanel {
                             .ghost()
                             .small()
                             .icon(IconName::Delete)
-                            .tooltip("Clear history")
+                            .tooltip(t("Clear history"))
                             .disabled(total == 0)
                             .on_click(cx.listener(|this, _, window, cx| this.clear(window, cx))),
                     ),
@@ -189,7 +190,7 @@ impl Render for HistoryPanel {
                                     .ghost()
                                     .xsmall()
                                     .icon(IconName::Copy)
-                                    .tooltip("Copy SQL")
+                                    .tooltip(t("Copy SQL"))
                                     .on_click(move |_, window, cx| {
                                         cx.stop_propagation();
                                         copy(&sql, window, cx);

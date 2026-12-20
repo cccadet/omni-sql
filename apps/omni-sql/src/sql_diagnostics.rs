@@ -15,6 +15,8 @@ use gpui_kit::*;
 use lsp_types::CodeAction;
 use omni_core::Dialect;
 use omni_sql::{Severity, SqlDiagnostic};
+use crate::i18n::{t, tr};
+
 
 /// Above this size the editor is not checked on each edit.
 const MAX_CHECKED_BYTES: usize = 256 * 1024;
@@ -80,7 +82,7 @@ impl CodeActionProvider for ConvertAction {
             .enumerate()
             .filter(|(_, p)| p.diagnostic.converted.is_some() && p.range.start <= range.end && range.start <= p.range.end)
             .map(|(i, p)| CodeAction {
-                title: format!("Convert {} → {}", p.diagnostic.source_dialect.label(), target.label()),
+                title: tr!("Convert {from} → {to}", from = p.diagnostic.source_dialect.label(), to = target.label()),
                 data: Some(serde_json::json!(i)),
                 ..Default::default()
             })
@@ -106,13 +108,13 @@ impl CodeActionProvider for ConvertAction {
             dialog
                 .title(title.clone())
                 .w(px(640.))
-                .child(v_flex().gap_3().child(block("Original", &original, cx)).child(block("Result", &converted, cx)))
+                .child(v_flex().gap_3().child(block(t("Original"), &original, cx)).child(block(t("Result"), &converted, cx)))
                 .footer(
                     h_flex()
                         .gap_2()
                         .justify_end()
-                        .child(Button::new("conv-cancel").outline().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
-                        .child(Button::new("conv-ok").primary().label("Replace").on_click(move |_, window, cx| {
+                        .child(Button::new("conv-cancel").outline().label(t("Cancel")).on_click(|_, window, cx| window.close_dialog(cx)))
+                        .child(Button::new("conv-ok").primary().label(t("Replace")).on_click(move |_, window, cx| {
                             window.close_dialog(cx);
                             let (converted, statement) = (converted.clone(), statement.clone());
                             state.update(cx, |e, cx| {

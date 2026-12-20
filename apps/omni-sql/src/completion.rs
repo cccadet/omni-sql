@@ -15,6 +15,8 @@ use omni_core::Dialect;
 use omni_engine::Engine;
 use omni_sql::ItemKind;
 use parking_lot::Mutex;
+use crate::i18n::t;
+
 
 /// The connection a tab completes against; shared with the tab.
 pub type ConnSlot = Arc<Mutex<Option<String>>>;
@@ -47,7 +49,7 @@ fn catalog_items(line: &str, dialect: Dialect) -> Option<(usize, Vec<crate::comm
     let invocation = line.trim_start();
     let lower = invocation.to_ascii_lowercase();
     if lower.len() > 1 && lower.len() < CATALOG.len() && CATALOG.starts_with(&lower) {
-        return Some((invocation.len(), vec![(CATALOG, "SQL command catalog", CATALOG)]));
+        return Some((invocation.len(), vec![(CATALOG, t("SQL command catalog"), CATALOG)]));
     }
     let rest = lower.strip_prefix(CATALOG)?;
     if !rest.is_empty() && !rest.starts_with(char::is_whitespace) {

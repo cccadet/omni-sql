@@ -3,6 +3,7 @@
 //! to NULL. The engine applies the edit in its own transaction, keyed by the
 //! full primary key.
 
+use crate::i18n::{t, tr};
 use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -52,8 +53,8 @@ impl RowEditor {
         on_done: impl Fn(&mut Window, &mut App) + 'static,
     ) {
         let title = match &row {
-            Some(_) => format!("Edit row in {}", target.table),
-            None => format!("Insert row into {}", target.table),
+            Some(_) => tr!("Edit row in {table}", table = target.table),
+            None => tr!("Insert row into {table}", table = target.table),
         };
         let form = cx.new(|cx| Self::new(engine, conn, target, row, window, cx));
         if let Some(col) = focus_column {
@@ -79,8 +80,8 @@ impl RowEditor {
                     h_flex()
                         .gap_2()
                         .justify_end()
-                        .child(Button::new("row-cancel").ghost().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
-                        .child(Button::new("row-save").primary().label("Save").disabled(busy).on_click(move |_, window, cx| {
+                        .child(Button::new("row-cancel").ghost().label(t("Cancel")).on_click(|_, window, cx| window.close_dialog(cx)))
+                        .child(Button::new("row-save").primary().label(t("Save")).disabled(busy).on_click(move |_, window, cx| {
                             let on_done = on_done.clone();
                             f.update(cx, |f, cx| f.save(on_done, window, cx));
                         })),
@@ -149,7 +150,7 @@ impl RowEditor {
                     }
                 }
                 if set.is_empty() {
-                    return Err("Nothing changed.".into());
+                    return Err(t("Nothing changed.").into());
                 }
                 Ok(RowEdit::Update { key: self.target.row_key(rs, *r), set })
             }
@@ -169,7 +170,7 @@ impl RowEditor {
                     })
                     .collect();
                 if values.is_empty() {
-                    return Err("Fill in at least one column.".into());
+                    return Err(t("Fill in at least one column.").into());
                 }
                 Ok(RowEdit::Insert { values })
             }
@@ -202,7 +203,7 @@ impl RowEditor {
                         on_done(window, cx);
                     }
                     Ok(Err(e)) => this.status = Some(format!("{e:#}")),
-                    Err(_) => this.status = Some("Cancelled".into()),
+                    Err(_) => this.status = Some(t("Cancelled").into()),
                 }
                 cx.notify();
             })
@@ -242,9 +243,9 @@ impl Render for RowEditor {
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
                     .child(if self.row.is_some() {
-                        "Only changed fields are written. The row is found by its primary key; the change is kept only if exactly one row matches."
+                        t("Only changed fields are written. The row is found by its primary key; the change is kept only if exactly one row matches.")
                     } else {
-                        "Empty fields are left to the column default."
+                        t("Empty fields are left to the column default.")
                     }),
             )
             .children(self.status.as_ref().map(|msg| div().text_sm().text_color(cx.theme().danger).child(msg.clone())))

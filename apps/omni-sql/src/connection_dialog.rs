@@ -1,6 +1,7 @@
 //! Create or edit a connection. The password goes to the OS keyring; the
 //! rest to the app database.
 
+use crate::i18n::{t, tr};
 use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -131,10 +132,10 @@ fn lake_mappings_json(drafts: &[LakeDraft], buckets: &[String], postgres: &[Stri
         let prefix = d.prefix.trim().trim_end_matches('/').to_string();
         let in_bucket = buckets.iter().any(|b| prefix == *b || prefix.starts_with(&format!("{b}/")));
         if !prefix.starts_with("s3://") || prefix.contains(['@', '\n', '\r']) || !in_bucket {
-            return Err(format!("DuckLake catalog {n}: the prefix must be one of the buckets above or a path inside it, such as {example}/lake."));
+            return Err(tr!("DuckLake catalog {n}: the prefix must be one of the buckets above or a path inside it, such as {example}/lake.", n = n, example = example));
         }
         if seen.contains(&prefix) {
-            return Err(format!("DuckLake catalog {n}: another catalog already maps {prefix}."));
+            return Err(tr!("DuckLake catalog {n}: another catalog already maps {prefix}.", n = n, prefix = prefix));
         }
         seen.push(prefix.clone());
         let mut m = serde_json::Map::new();
@@ -142,7 +143,7 @@ fn lake_mappings_json(drafts: &[LakeDraft], buckets: &[String], postgres: &[Stri
         m.insert("kind".into(), d.kind.into());
         if d.kind == "postgres" {
             let Some(id) = d.connection_id.as_ref().filter(|id| postgres.contains(id)) else {
-                return Err(format!("DuckLake catalog {n}: choose the PostgreSQL connection that holds the catalog."));
+                return Err(tr!("DuckLake catalog {n}: choose the PostgreSQL connection that holds the catalog.", n = n));
             };
             m.insert("connectionId".into(), id.clone().into());
             let schema = d.metadata_schema.trim();
@@ -152,7 +153,7 @@ fn lake_mappings_json(drafts: &[LakeDraft], buckets: &[String], postgres: &[Stri
         } else {
             let path = d.path.trim();
             if path.is_empty() {
-                return Err(format!("DuckLake catalog {n}: enter the catalog file."));
+                return Err(tr!("DuckLake catalog {n}: enter the catalog file.", n = n));
             }
             m.insert("path".into(), path.into());
         }
@@ -184,9 +185,9 @@ impl ConnectionDialog {
         let opened = form.clone();
         let on_saved: OnSaved = Rc::new(on_saved);
         let title = match mode {
-            Mode::New => "New connection",
-            Mode::Edit => "Edit connection",
-            Mode::Duplicate => "Duplicate connection",
+            Mode::New => t("New connection"),
+            Mode::Edit => t("Edit connection"),
+            Mode::Duplicate => t("Duplicate connection"),
         };
         window.open_dialog(cx, move |dialog, _, cx| {
             let busy = form.read(cx).busy;
@@ -205,17 +206,17 @@ impl ConnectionDialog {
                         .child(
                             Button::new("test")
                                 .outline()
-                                .label("Test connection")
+                                .label(t("Test connection"))
                                 .disabled(busy)
                                 .on_click(move |_, window, cx| f1.update(cx, |f, cx| f.test(window, cx))),
                         )
                         .child(div().flex_1())
-                        .child(Button::new("cancel").ghost().label("Cancel").on_click(move |_, window, cx| {
+                        .child(Button::new("cancel").ghost().label(t("Cancel")).on_click(move |_, window, cx| {
                             if !ask_discard(&f4, window, cx) {
                                 window.close_dialog(cx);
                             }
                         }))
-                        .child(Button::new("save").primary().label("Save connection").disabled(busy).on_click(move |_, window, cx| {
+                        .child(Button::new("save").primary().label(t("Save connection")).disabled(busy).on_click(move |_, window, cx| {
                             let saved = f2.update(cx, |f, cx| f.save(window, cx));
                             if let Some(id) = saved {
                                 window.close_dialog(cx);
@@ -230,13 +231,13 @@ impl ConnectionDialog {
     fn new(engine: Engine, existing: Option<ConnectionConfig>, duplicate: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut c = existing.clone().unwrap_or_else(|| ConnectionConfig::new(Dialect::Postgres));
         if duplicate {
-            c.label = format!("{} (copy)", c.label);
+            c.label = tr!("{name} (copy)", name = c.label);
         }
         let input = |placeholder: &str, value: &str, window: &mut Window, cx: &mut Context<Self>| {
             let (placeholder, value) = (placeholder.to_string(), value.to_string());
             cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(value))
         };
-        let label = input("My database", &c.label, window, cx);
+        let label = input(t("My database"), &c.label, window, cx);
         let text = |key: &str| match c.options.get(key) {
             Some(OptionValue::Text(t)) => t.clone(),
             _ => String::new(),
@@ -259,11 +260,11 @@ impl ConnectionDialog {
             .collect();
         let endpoint = input("", &if buckets.is_empty() { c.endpoint.clone() } else { buckets.join(" ") }, window, cx);
         let (h, p, d) = if networked(c.dialect) { split_endpoint(&c.endpoint) } else { Default::default() };
-        let host = input("e.g. 127.0.0.1", &h, window, cx);
+        let host = input(t("e.g. 127.0.0.1"), &h, window, cx);
         let port = input("", &p, window, cx);
         let database = input("", &d, window, cx);
         let region = input("us-east-1", &text("region"), window, cx);
-        let s3_endpoint = input("http://localhost:9000  (empty for AWS)", &text("endpoint"), window, cx);
+        let s3_endpoint = input(t("http://localhost:9000  (empty for AWS)"), &text("endpoint"), window, cx);
         let jar_path = input("C:\\drivers\\vendor-jdbc.jar", &text("jarPath"), window, cx);
         let driver_class = input("com.vendor.jdbc.Driver", &text("driverClassName"), window, cx);
         let user = input("user", &c.user, window, cx);
@@ -271,9 +272,9 @@ impl ConnectionDialog {
         let password = cx.new(|cx| {
             InputState::new(window, cx)
                 .masked(true)
-                .placeholder(if existing.is_some() && !duplicate { "Unchanged (stored in the system keyring)" } else { "password" })
+                .placeholder(if existing.is_some() && !duplicate { t("Unchanged (stored in the system keyring)") } else { t("password") })
         });
-        let schema_search = input("Search schemas…", "", window, cx);
+        let schema_search = input(t("Search schemas…"), "", window, cx);
         // Repaint as fields change: the schema filter, and what Cancel asks.
         let subs = [&label, &endpoint, &user, &password, &region, &s3_endpoint, &jar_path, &driver_class, &schema_search]
             .into_iter()
@@ -379,13 +380,13 @@ impl ConnectionDialog {
             added += 1;
         }
         if added > 0 {
-            self.status = Some((true, "Choose the catalog of the suggested lake root under DuckLake catalogs, then save.".into()));
+            self.status = Some((true, t("Choose the catalog of the suggested lake root under DuckLake catalogs, then save.").into()));
         }
         cx.notify();
     }
 
     fn choose_lake_file(&mut self, uid: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let paths = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Choose".into()) });
+        let paths = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some(t("Choose").into()) });
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = paths.await else { return };
             let Some(path) = paths.into_iter().next() else { return };
@@ -412,12 +413,12 @@ fn ask_discard(form: &Entity<ConnectionDialog>, window: &mut Window, cx: &mut Ap
     }
     {
         window.open_alert_dialog(cx, |alert, _, _| {
-            alert.title("Discard unsaved changes?").description("The connection details typed here are lost.").footer(
+            alert.title(t("Discard unsaved changes?")).description(t("The connection details typed here are lost.")).footer(
                 h_flex()
                     .gap_2()
                     .justify_end()
-                    .child(Button::new("discard-keep").outline().label("Keep editing").on_click(|_, window, cx| window.close_dialog(cx)))
-                    .child(Button::new("discard-ok").danger().label("Discard").on_click(|_, window, cx| {
+                    .child(Button::new("discard-keep").outline().label(t("Keep editing")).on_click(|_, window, cx| window.close_dialog(cx)))
+                    .child(Button::new("discard-ok").danger().label(t("Discard")).on_click(|_, window, cx| {
                         // The question, then the connection dialog under it.
                         window.close_dialog(cx);
                         window.close_dialog(cx);
@@ -459,7 +460,7 @@ impl ConnectionDialog {
                 this.schemas_loading = false;
                 match result {
                     Ok(Ok(list)) => this.known_schemas = list,
-                    Ok(Err(e)) => this.status = Some((false, format!("Could not load schemas: {e:#}"))),
+                    Ok(Err(e)) => this.status = Some((false, tr!("Could not load schemas: {error}", error = format!("{e:#}")))),
                     Err(_) => {}
                 }
                 cx.notify();
@@ -482,9 +483,9 @@ impl ConnectionDialog {
         let rows = schema_rows(&self.schemas, &self.known_schemas, &query);
         let total = schema_rows(&self.schemas, &self.known_schemas, "").len();
         let summary = if self.schemas.is_empty() {
-            "All schemas are synced".to_string()
+            t("All schemas are synced").to_string()
         } else {
-            format!("{} selected of {total}", self.schemas.len())
+            tr!("{count} selected of {total}", count = self.schemas.len(), total = total)
         };
         let theme = cx.theme();
         let list = rows.iter().cloned().map(|name| {
@@ -506,13 +507,13 @@ impl ConnectionDialog {
             .child(
                 h_flex()
                     .gap_2()
-                    .child(div().text_sm().child("Schemas to sync"))
+                    .child(div().text_sm().child(t("Schemas to sync")))
                     .child(div().flex_1().text_xs().text_color(theme.muted_foreground).child(summary))
                     .child(
                         Button::new("load-schemas")
                             .outline()
                             .small()
-                            .label(if self.schemas_loading { "Loading…" } else { "Load schemas" })
+                            .label(if self.schemas_loading { t("Loading…") } else { t("Load schemas") })
                             .disabled(self.schemas_loading)
                             .on_click(cx.listener(|this, _, window, cx| this.load_schemas(window, cx))),
                     ),
@@ -523,7 +524,7 @@ impl ConnectionDialog {
                     h_flex()
                         .gap_2()
                         .child(div().flex_1().child(Input::new(&self.schema_search).small()))
-                        .child(Button::new("schemas-visible").ghost().small().label("Select visible").on_click(cx.listener(move |this, _, _, cx| {
+                        .child(Button::new("schemas-visible").ghost().small().label(t("Select visible")).on_click(cx.listener(move |this, _, _, cx| {
                             for s in &visible {
                                 if !this.schemas.contains(s) {
                                     this.schemas.push(s.clone());
@@ -531,35 +532,35 @@ impl ConnectionDialog {
                             }
                             cx.notify();
                         })))
-                        .child(Button::new("schemas-clear").ghost().small().label("Clear").on_click(cx.listener(|this, _, _, cx| {
+                        .child(Button::new("schemas-clear").ghost().small().label(t("Clear")).on_click(cx.listener(|this, _, _, cx| {
                             this.schemas.clear();
                             cx.notify();
                         }))),
                 )
                 .child(div().id("schema-list").max_h(px(140.)).overflow_y_scroll().p_1().rounded_md().border_1().border_color(theme.border).child(v_flex().gap_1().children(list)))
             })
-            .child(div().text_xs().text_color(theme.muted_foreground).child("With none selected, every schema is synced."))
+            .child(div().text_xs().text_color(theme.muted_foreground).child(t("With none selected, every schema is synced.")))
     }
 
     fn update_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let hint = match self.dialect {
             Dialect::Sqlite => "C:\\path\\to\\database.db".to_string(),
             Dialect::SqlServer => "host[\\instance][:1433][/database]".to_string(),
-            Dialect::Oracle => "host:1521/service  (e.g. localhost:1521/XEPDB1)".to_string(),
-            Dialect::Odbc => "DSN name, or DRIVER={…};SERVER=…;DATABASE=…  (user and password below)".to_string(),
-            Dialect::MongoDb => "mongodb://host:27017/[database][?authSource=admin]  (user and password below)".to_string(),
+            Dialect::Oracle => t("host:1521/service  (e.g. localhost:1521/XEPDB1)").to_string(),
+            Dialect::Odbc => t("DSN name, or DRIVER=…;SERVER=…;DATABASE=…  (user and password below)").to_string(),
+            Dialect::MongoDb => t("mongodb://host:27017/[database][?authSource=admin]  (user and password below)").to_string(),
             Dialect::S3 => "s3://bucket  s3://another-bucket".to_string(),
             Dialect::Jdbc => "jdbc:vendor://host:port/database".to_string(),
             Dialect::DuckDb => String::new(),
-            d => format!("host:{}/database  or  {}://…", d.default_port().unwrap_or(0), if d == Dialect::Postgres { "postgres" } else { "mysql" }),
+            d => tr!("host:{port}/database  or  {scheme}://…", port = d.default_port().unwrap_or(0), scheme = if d == Dialect::Postgres { "postgres" } else { "mysql" }),
         };
         self.endpoint.update(cx, |s, cx| s.set_placeholder(hint, window, cx));
         let port = self.dialect.default_port().map(|p| p.to_string()).unwrap_or_default();
         self.port.update(cx, |s, cx| s.set_placeholder(port, window, cx));
         let database = match self.dialect {
-            Dialect::Postgres => "e.g. postgres",
-            Dialect::Oracle => "e.g. XEPDB1",
-            Dialect::SqlServer => "e.g. master (optional)",
+            Dialect::Postgres => t("e.g. postgres"),
+            Dialect::Oracle => t("e.g. XEPDB1"),
+            Dialect::SqlServer => t("e.g. master (optional)"),
             _ => "optional",
         };
         self.database.update(cx, |s, cx| s.set_placeholder(database, window, cx));
@@ -588,7 +589,7 @@ impl ConnectionDialog {
             Dialect::S3 => {
                 let buckets: Vec<String> = c.endpoint.split([' ', ',', '\n']).filter(|b| !b.is_empty()).map(|b| b.trim_end_matches('/').to_string()).collect();
                 if let Some(b) = buckets.iter().find(|b| !b.starts_with("s3://") || b.len() <= 5) {
-                    return Err(format!("{b} is not a bucket URI such as s3://bucket."));
+                    return Err(tr!("{bucket} is not a bucket URI such as s3://bucket.", bucket = b));
                 }
                 let drafts: Vec<LakeDraft> = self.ducklake.iter().map(|r| r.draft(cx)).collect();
                 let postgres: Vec<String> = self.postgres_connections().into_iter().map(|(id, _)| id).collect();
@@ -609,11 +610,11 @@ impl ConnectionDialog {
             }
             Dialect::Jdbc => {
                 if !c.endpoint.is_empty() && !c.endpoint.starts_with("jdbc:") {
-                    return Err("A JDBC URL starts with jdbc:".into());
+                    return Err(t("A JDBC URL starts with jdbc:").into());
                 }
                 for (key, input, missing) in [
-                    ("jarPath", &self.jar_path, "Choose the driver .jar file."),
-                    ("driverClassName", &self.driver_class, "Enter the driver class."),
+                    ("jarPath", &self.jar_path, t("Choose the driver .jar file.")),
+                    ("driverClassName", &self.driver_class, t("Enter the driver class.")),
                 ] {
                     let value = input.read(cx).value().trim().to_string();
                     if value.is_empty() {
@@ -632,12 +633,12 @@ impl ConnectionDialog {
         };
         if c.endpoint.is_empty() {
             if self.dialect == Dialect::S3 {
-                return Err("Enter at least one bucket, such as s3://bucket.".into());
+                return Err(t("Enter at least one bucket, such as s3://bucket.").into());
             }
             return Err(match self.dialect {
-                Dialect::Sqlite => "Choose a database file.",
-                Dialect::Jdbc => "Enter the JDBC URL.",
-                _ => "Enter the server address.",
+                Dialect::Sqlite => t("Choose a database file."),
+                Dialect::Jdbc => t("Enter the JDBC URL."),
+                _ => t("Enter the server address."),
             }
             .into());
         }
@@ -671,7 +672,7 @@ impl ConnectionDialog {
         // Editing without retyping the password: test with the stored one.
         let password = self.password(cx).or_else(|| self.stored_password());
         self.busy = true;
-        self.status = Some((true, "Connecting…".into()));
+        self.status = Some((true, t("Connecting…").into()));
         cx.notify();
         let rx = self.engine.test_connection(config, password);
         cx.spawn_in(window, async move |this, cx| {
@@ -681,7 +682,7 @@ impl ConnectionDialog {
                 this.status = Some(match result {
                     Ok(Ok(msg)) => (true, msg),
                     Ok(Err(e)) => (false, format!("{e:#}")),
-                    Err(_) => (false, "Cancelled".into()),
+                    Err(_) => (false, t("Cancelled").into()),
                 });
                 cx.notify();
             })
@@ -711,7 +712,7 @@ impl ConnectionDialog {
     }
 
     fn choose_jar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let paths = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Choose".into()) });
+        let paths = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some(t("Choose").into()) });
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = paths.await else { return };
             let Some(path) = paths.into_iter().next() else { return };
@@ -815,7 +816,7 @@ impl ConnectionDialog {
                 let header = h_flex()
                     .gap_2()
                     .child(div().flex_1().text_xs().font_weight(FontWeight::BOLD).text_color(theme.muted_foreground).child(format!("CATALOG {}", i + 1)))
-                    .child(Button::new("lake-remove").ghost().xsmall().label("Remove").on_click(cx.listener(move |this, _, _, cx| {
+                    .child(Button::new("lake-remove").ghost().xsmall().label(t("Remove")).on_click(cx.listener(move |this, _, _, cx| {
                         this.ducklake.retain(|r| r.uid != uid);
                         cx.notify();
                     })));
@@ -834,12 +835,12 @@ impl ConnectionDialog {
                 let target = h_flex()
                     .gap_3()
                     .items_end()
-                    .child(div().flex_1().child(Self::field("Bucket or lake root", &row.prefix)))
-                    .child(v_flex().gap_1().child(div().text_sm().child("Catalog")).child(kind));
+                    .child(div().flex_1().child(Self::field(t("Bucket or lake root"), &row.prefix)))
+                    .child(v_flex().gap_1().child(div().text_sm().child(t("Catalog"))).child(kind));
                 let source = if row.kind == "postgres" {
                     let chosen = row.connection_id.as_ref().and_then(|id| postgres.iter().find(|(c, _)| c == id));
                     let label = chosen.map_or_else(
-                        || if postgres.is_empty() { "No PostgreSQL connection saved".to_string() } else { "Choose a connection…".to_string() },
+                        || if postgres.is_empty() { t("No PostgreSQL connection saved").to_string() } else { t("Choose a connection…").to_string() },
                         |(_, l)| l.clone(),
                     );
                     let (list, current, view) = (postgres.clone(), row.connection_id.clone(), view.clone());
@@ -865,21 +866,21 @@ impl ConnectionDialog {
                             h_flex()
                                 .gap_3()
                                 .items_end()
-                                .child(v_flex().flex_1().gap_1().child(div().text_sm().child("PostgreSQL connection with the catalog")).child(h_flex().child(pick)))
-                                .child(div().w(px(200.)).child(Self::field("Metadata schema (optional)", &row.metadata_schema))),
+                                .child(v_flex().flex_1().gap_1().child(div().text_sm().child(t("PostgreSQL connection with the catalog"))).child(h_flex().child(pick)))
+                                .child(div().w(px(200.)).child(Self::field(t("Metadata schema (optional)"), &row.metadata_schema))),
                         )
-                        .when(postgres.is_empty(), |el| el.child(muted("Save the PostgreSQL connection that holds the catalog first, then choose it here.".into())))
+                        .when(postgres.is_empty(), |el| el.child(muted(t("Save the PostgreSQL connection that holds the catalog first, then choose it here.").into())))
                         .into_any_element()
                 } else {
-                    let help = if row.kind == "sqlite" { "A SQLite catalog file on this computer." } else { "A .ducklake file on this computer, or in S3 (s3://…, read with this connection's credentials)." };
+                    let help = if row.kind == "sqlite" { t("A SQLite catalog file on this computer.") } else { t("A .ducklake file on this computer, or in S3 (s3://…, read with this connection's credentials).") };
                     v_flex()
                         .gap_1()
-                        .child(div().text_sm().child("Catalog file"))
+                        .child(div().text_sm().child(t("Catalog file")))
                         .child(
                             h_flex()
                                 .gap_2()
                                 .child(div().flex_1().child(Input::new(&row.path)))
-                                .child(Button::new("lake-browse").outline().label("Browse…").on_click(cx.listener(move |this, _, window, cx| this.choose_lake_file(uid, window, cx)))),
+                                .child(Button::new("lake-browse").outline().label(t("Browse…")).on_click(cx.listener(move |this, _, window, cx| this.choose_lake_file(uid, window, cx)))),
                         )
                         .child(muted(help.into()))
                         .into_any_element()
@@ -902,16 +903,16 @@ impl ConnectionDialog {
             .child(
                 h_flex()
                     .gap_2()
-                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("DuckLake catalogs"))
+                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(t("DuckLake catalogs")))
                     .child(div().flex_1().text_xs().text_color(theme.muted_foreground).child("optional"))
-                    .child(Button::new("lake-add").outline().small().label("Add catalog").on_click(cx.listener(|this, _, window, cx| {
+                    .child(Button::new("lake-add").outline().small().label(t("Add catalog")).on_click(cx.listener(|this, _, window, cx| {
                         let bucket = this.endpoint.read(cx).value().split([' ', ',', '\n']).find(|b| !b.is_empty()).unwrap_or("s3://").trim_end_matches('/').to_string();
                         let kind = this.default_lake_kind();
                         this.add_lake(LakeDraft { prefix: bucket, kind, ..Default::default() }, window, cx);
                         cx.notify();
                     }))),
             )
-            .child(muted("Map a bucket or a lake root (the DuckLake data path) to the catalog that names its tables. The most specific prefix wins.".into()))
+            .child(muted(t("Map a bucket or a lake root (the DuckLake data path) to the catalog that names its tables. The most specific prefix wins.").into()))
             .children(rows)
     }
 
@@ -938,7 +939,7 @@ impl ConnectionDialog {
                     cx.notify();
                 }))
         };
-        let mut items = vec![item(0, div().child("Not specified").into_any_element(), None, current.is_none(), cx)];
+        let mut items = vec![item(0, div().child(t("Not specified")).into_any_element(), None, current.is_none(), cx)];
         for (i, e) in list.iter().enumerate() {
             let label = h_flex().gap_1p5().child(crate::environments::dot(e.color)).child(e.name()).into_any_element();
             items.push(item(i + 1, label, Some(e.id.clone()), found.as_deref() == Some(e.id.as_str()), cx));
@@ -949,8 +950,8 @@ impl ConnectionDialog {
             .gap_1()
             .child(
                 h_flex()
-                    .child(div().flex_1().text_sm().font_weight(FontWeight::SEMIBOLD).child("Environment"))
-                    .child(Button::new("manage-env").ghost().xsmall().label("Environments…").on_click(move |_, window, cx| {
+                    .child(div().flex_1().text_sm().font_weight(FontWeight::SEMIBOLD).child(t("Environment")))
+                    .child(Button::new("manage-env").ghost().xsmall().label(t("Environments…")).on_click(move |_, window, cx| {
                         let view = view.clone();
                         let saved: crate::settings::OnSaved = Rc::new(move |window, cx| {
                             view.update(cx, |_, cx| cx.notify()).ok();
@@ -1001,14 +1002,14 @@ impl Render for ConnectionDialog {
         });
         let grid = div().grid().grid_cols(4).gap_2().children(tiles);
         let access_help = match self.mcp_access {
-            "off" => "Hidden from AI agents connected through MCP.",
-            "read" => "MCP clients can read the schema and run SELECT queries; writes are refused.",
-            _ => "MCP clients can run any SQL; each statement still needs your approval unless approval says otherwise.",
+            "off" => t("Hidden from AI agents connected through MCP."),
+            "read" => t("MCP clients can read the schema and run SELECT queries; writes are refused."),
+            _ => t("MCP clients can run any SQL; each statement still needs your approval unless approval says otherwise."),
         };
         let approval_help = match self.mcp_approval {
-            "autoRead" => "SELECT runs without asking, in a read-only transaction. Everything else asks.",
-            "auto" => "Any SQL the access allows runs without asking. Destructive SQL (DROP, TRUNCATE, DELETE or UPDATE without WHERE) always asks.",
-            _ => "Every statement waits for your approval in the window. Every request stays in the MCP history.",
+            "autoRead" => t("SELECT runs without asking, in a read-only transaction. Everything else asks."),
+            "auto" => t("Any SQL the access allows runs without asking. Destructive SQL (DROP, TRUNCATE, DELETE or UPDATE without WHERE) always asks."),
+            _ => t("Every statement waits for your approval in the window. Every request stays in the MCP history."),
         };
         let muted = |text: &'static str| div().text_xs().text_color(theme.muted_foreground).child(text);
         // The test or save result on top, where it is seen without scrolling.
@@ -1021,31 +1022,31 @@ impl Render for ConnectionDialog {
             .children(status)
             .child(Self::section("1 · DATABASE TYPE", cx))
             .child(grid)
-            .child(muted("Local DuckDB holds the datasets of local analysis (results, files, tables copied for joins)."))
+            .child(muted(t("Local DuckDB holds the datasets of local analysis (results, files, tables copied for joins).")))
             .child(Self::section("2 · DETAILS", cx))
             .child(
                 h_flex()
                     .gap_3()
                     .items_start()
-                    .child(div().flex_1().child(Self::field("Name", &self.label)))
+                    .child(div().flex_1().child(Self::field(t("Name"), &self.label)))
                     .child(div().flex_1().child(self.environment_row(cx))),
             )
             .child(
                 v_flex()
                     .gap_1()
-                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("MCP access"))
-                    .child(h_flex().child(self.segmented("mcp-access", self.mcp_access, &[("off", "Off"), ("read", "Read-only"), ("write", "Read and write")], |this, v, _, _| this.mcp_access = v, cx)))
+                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(t("MCP access")))
+                    .child(h_flex().child(self.segmented("mcp-access", self.mcp_access, &[("off", t("Off")), ("read", t("Read-only")), ("write", t("Read and write"))], |this, v, _, _| this.mcp_access = v, cx)))
                     .child(muted(access_help)),
             )
             .when(self.mcp_access != "off", |el| {
                 el.child(
                     v_flex()
                         .gap_1()
-                        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("MCP approval"))
+                        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(t("MCP approval")))
                         .child(h_flex().child(self.segmented(
                             "mcp-approval",
                             self.mcp_approval,
-                            &[("ask", "Always ask"), ("autoRead", "Auto-approve SELECT"), ("auto", "Full permission")],
+                            &[("ask", t("Always ask")), ("autoRead", t("Auto-approve SELECT")), ("auto", t("Full permission"))],
                             |this, v, _, _| this.mcp_approval = v,
                             cx,
                         )))
@@ -1053,26 +1054,26 @@ impl Render for ConnectionDialog {
                 )
             })
             .when(dialect == Dialect::DuckDb, |el| {
-                el.child(muted("The datasets imported on this computer: query results, files and tables copied for joins. They are kept in local.duckdb."))
+                el.child(muted(t("The datasets imported on this computer: query results, files and tables copied for joins. They are kept in local.duckdb.")))
             })
             .when(networked(dialect), |el| {
                 el.child(
                     h_flex()
                         .gap_3()
-                        .child(div().flex_1().child(Self::field("Host", &self.host)))
-                        .child(div().w(px(110.)).child(Self::field("Port", &self.port))),
+                        .child(div().flex_1().child(Self::field(t("Host"), &self.host)))
+                        .child(div().w(px(110.)).child(Self::field(t("Port"), &self.port))),
                 )
-                .child(Self::field(if dialect == Dialect::Oracle { "Service" } else { "Database" }, &self.database))
+                .child(Self::field(if dialect == Dialect::Oracle { t("Service") } else { t("Database") }, &self.database))
             })
             .when(!networked(dialect) && dialect != Dialect::DuckDb, |el| {
                 el.child(Self::field(
                     match dialect {
-                        Dialect::Sqlite => "File",
-                        Dialect::S3 => "Buckets",
-                        Dialect::Jdbc => "JDBC URL",
-                        Dialect::MongoDb => "Connection string",
-                        Dialect::Odbc => "DSN or connection string",
-                        _ => "Server",
+                        Dialect::Sqlite => t("File"),
+                        Dialect::S3 => t("Buckets"),
+                        Dialect::Jdbc => t("JDBC URL"),
+                        Dialect::MongoDb => t("Connection string"),
+                        Dialect::Odbc => t("DSN or connection string"),
+                        _ => t("Server"),
                     },
                     &self.endpoint,
                 ))
@@ -1081,23 +1082,23 @@ impl Render for ConnectionDialog {
                 el.child(
                     h_flex()
                         .gap_3()
-                        .child(div().flex_1().child(Self::field("Region", &self.region)))
-                        .child(div().flex_1().child(Self::field("Endpoint (optional)", &self.s3_endpoint))),
+                        .child(div().flex_1().child(Self::field(t("Region"), &self.region)))
+                        .child(div().flex_1().child(Self::field(t("Endpoint (optional)"), &self.s3_endpoint))),
                 )
             })
             .when(dialect == Dialect::Jdbc, |el| {
                 el.child(
-                    v_flex().gap_1().child(div().text_sm().child("Driver .jar")).child(
+                    v_flex().gap_1().child(div().text_sm().child(t("Driver .jar"))).child(
                         h_flex().gap_2().child(div().flex_1().child(Input::new(&self.jar_path))).child(
-                            Button::new("browse-jar").outline().label("Browse…").on_click(cx.listener(|this, _, window, cx| this.choose_jar(window, cx))),
+                            Button::new("browse-jar").outline().label(t("Browse…")).on_click(cx.listener(|this, _, window, cx| this.choose_jar(window, cx))),
                         ),
                     ),
                 )
-                .child(Self::field("Driver class", &self.driver_class))
-                .child(muted("JDBC runs in Java 21 or later, started when the connection is first used."))
+                .child(Self::field(t("Driver class"), &self.driver_class))
+                .child(muted(t("JDBC runs in Java 21 or later, started when the connection is first used.")))
             })
             .when(!matches!(dialect, Dialect::Sqlite | Dialect::DuckDb), |el| {
-                let (user, password) = if dialect == Dialect::S3 { ("Access key ID", "Secret access key") } else { ("User", "Password") };
+                let (user, password) = if dialect == Dialect::S3 { (t("Access key ID"), t("Secret access key")) } else { (t("User"), t("Password")) };
                 el.child(
                     h_flex()
                         .gap_3()
@@ -1110,11 +1111,11 @@ impl Render for ConnectionDialog {
                 el.child(
                     h_flex()
                         .gap_4()
-                        .child(Checkbox::new("encrypt").label("Encrypt").checked(self.encrypt).on_click(cx.listener(|this, checked: &bool, _, cx| {
+                        .child(Checkbox::new("encrypt").label(t("Encrypt")).checked(self.encrypt).on_click(cx.listener(|this, checked: &bool, _, cx| {
                             this.encrypt = *checked;
                             cx.notify();
                         })))
-                        .child(Checkbox::new("trust").label("Trust server certificate").checked(self.trust_cert).on_click(cx.listener(
+                        .child(Checkbox::new("trust").label(t("Trust server certificate")).checked(self.trust_cert).on_click(cx.listener(
                             |this, checked: &bool, _, cx| {
                                 this.trust_cert = *checked;
                                 cx.notify();

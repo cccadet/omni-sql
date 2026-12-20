@@ -2,6 +2,7 @@
 //! the logo, the icon of each database, the database a connection points
 //! to, and the editor's minimap.
 
+use crate::i18n::{t, tr};
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -114,7 +115,7 @@ pub fn tab_subtitle(c: Option<&ConnectionConfig>) -> String {
             db if db.is_empty() => c.label.clone(),
             db => format!("{} · {db}", c.label),
         },
-        None => "No connection".into(),
+        None => t("No connection").into(),
     }
 }
 
@@ -122,10 +123,10 @@ pub fn tab_subtitle(c: Option<&ConnectionConfig>) -> String {
 pub fn age(ms: i64) -> String {
     let mins = (omni_engine::omni_store::now_ms() - ms).max(0) / 60_000;
     match mins {
-        0 => "just now".into(),
-        m if m < 60 => format!("{m} min ago"),
-        m if m < 60 * 24 => format!("{}h ago", m / 60),
-        m => format!("{}d ago", m / (60 * 24)),
+        0 => t("just now").into(),
+        m if m < 60 => tr!("{minutes} min ago", minutes = m),
+        m if m < 60 * 24 => tr!("{hours}h ago", hours = m / 60),
+        m => tr!("{days}d ago", days = m / (60 * 24)),
     }
 }
 

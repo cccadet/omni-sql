@@ -35,6 +35,9 @@ notify-rust = "4.19"
 reqwest = { version = "0.12", default-features = false, features = ["default-tls", "system-proxy"] }
 minisign-verify = "0.3"
 base64 = "0.22"
+# The system language picks the first language of a new install (i18n.rs);
+# approved 2026-12-19. Already compiled for gpui-kit.
+sys-locale = "0.3"
 uuid.workspace = true
 arrow.workspace = true
 chrono.workspace = true

@@ -1,6 +1,7 @@
 //! One query tab: the SQL editor bound to a connection, and the results of
 //! its last run below it.
 
+use crate::i18n::{t, tr};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -181,7 +182,7 @@ impl QueryTab {
                 cx.emit(QueryTabEvent::Changed);
             }
         });
-        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter data"));
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder(t("Filter data")));
         let filter_sub = cx.subscribe(&filter, |this: &mut Self, input, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change)
                 && let Some((_, table)) = &this.table
@@ -195,7 +196,7 @@ impl QueryTab {
             }
         });
         // The Columns list is drawn with the tab: repaint it as the search changes.
-        let column_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search columns…"));
+        let column_search = cx.new(|cx| InputState::new(window, cx).placeholder(t("Search columns…")));
         let search_sub = cx.subscribe(&column_search, |_: &mut Self, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();
@@ -380,7 +381,7 @@ impl QueryTab {
                     cx.emit(QueryTabEvent::Changed);
                     cx.notify();
                 }
-                Err(e) => window.push_notification(format!("Save failed: {e}"), cx),
+                Err(e) => window.push_notification(tr!("Save failed: {error}", error = e), cx),
             })
             .ok();
         })
@@ -389,7 +390,7 @@ impl QueryTab {
 
     /// Picks a `.sql` file and opens it in a new tab.
     fn open_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Open".into()) });
+        let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some(t("Open").into()) });
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = rx.await else { return };
             let Some(path) = paths.into_iter().next() else { return };
@@ -399,7 +400,7 @@ impl QueryTab {
                     let title = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "SQL".into());
                     cx.emit(QueryTabEvent::OpenFile { title, sql, path: path.display().to_string() });
                 }
-                Err(e) => window.push_notification(format!("Open failed: {e}"), cx),
+                Err(e) => window.push_notification(tr!("Open failed: {error}", error = e), cx),
             })
             .ok();
         })
@@ -530,12 +531,12 @@ impl QueryTab {
         let this = cx.entity().downgrade();
         window.open_dialog(cx, move |dialog, _, _| {
             let (current, all) = (this.clone(), this.clone());
-            dialog.title("This tab contains multiple SQL statements").w(px(460.)).footer(
+            dialog.title(t("This tab contains multiple SQL statements")).w(px(460.)).footer(
                 h_flex()
                     .gap_2()
                     .justify_end()
-                    .child(Button::new("choice-cancel").outline().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
-                    .child(Button::new("choice-all").outline().label(format!("Run all ({count})")).on_click(move |_, window, cx| {
+                    .child(Button::new("choice-cancel").outline().label(t("Cancel")).on_click(|_, window, cx| window.close_dialog(cx)))
+                    .child(Button::new("choice-all").outline().label(tr!("Run all ({count})", count = count)).on_click(move |_, window, cx| {
                         window.close_dialog(cx);
                         all.update(cx, |tab, cx| {
                             let sql = tab.editor.read(cx).value().to_string();
@@ -543,7 +544,7 @@ impl QueryTab {
                         })
                         .ok();
                     }))
-                    .child(Button::new("choice-current").primary().label("Run current SQL statement").on_click(move |_, window, cx| {
+                    .child(Button::new("choice-current").primary().label(t("Run current SQL statement")).on_click(move |_, window, cx| {
                         window.close_dialog(cx);
                         current.update(cx, |tab, cx| {
                             let sql = tab.current_sql(cx);
@@ -564,7 +565,7 @@ impl QueryTab {
     fn preview_cte_at(&mut self, cursor: usize, window: &mut Window, cx: &mut Context<Self>) {
         let dialect = self.dialect();
         if dialect == Dialect::MongoDb {
-            window.push_notification("CTE preview is not available for MongoDB.", cx);
+            window.push_notification(t("CTE preview is not available for MongoDB."), cx);
             return;
         }
         if self.running() {
@@ -608,7 +609,7 @@ impl QueryTab {
 
     pub fn explain(&mut self, _: &Explain, window: &mut Window, cx: &mut Context<Self>) {
         let Some(conn) = self.connection() else {
-            window.push_notification("Choose a connection first.", cx);
+            window.push_notification(t("Choose a connection first."), cx);
             return;
         };
         let sql = self.current_sql(cx);
@@ -626,7 +627,7 @@ impl QueryTab {
                 this.plan_loading = false;
                 match result {
                     Ok(Ok(plan)) => this.plan = Some(Ok(plan.text)),
-                    Ok(Err(e)) => this.plan = Some(Err(format!("Explain failed: {e:#}"))),
+                    Ok(Err(e)) => this.plan = Some(Err(tr!("Explain failed: {error}", error = format!("{e:#}")))),
                     Err(_) => {}
                 }
                 cx.notify();
@@ -655,7 +656,7 @@ impl QueryTab {
             return;
         }
         if self.connection().is_none() {
-            window.push_notification("Choose a connection for this tab first.", cx);
+            window.push_notification(t("Choose a connection for this tab first."), cx);
             return;
         }
         let names = if self.mongo_sql { vec![] } else { omni_sql::variables(&sql, self.dialect()) };
@@ -673,7 +674,7 @@ impl QueryTab {
             .into_iter()
             .map(|name| {
                 let value = self.var_values.get(&name).cloned().unwrap_or_default();
-                let input = cx.new(|cx| InputState::new(window, cx).placeholder(format!("Value for :{name}")).default_value(value));
+                let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr!("Value for :{name}", name = name)).default_value(value));
                 (name, input)
             })
             .collect();
@@ -688,24 +689,24 @@ impl QueryTab {
                 v_flex().gap_1().child(div().text_sm().child(format!(":{name}"))).child(Input::new(input))
             });
             dialog
-                .title("Run")
+                .title(t("Run"))
                 .w(px(420.))
                 .child(
                     v_flex()
                         .gap_3()
                         .children(fields)
-                        .child(div().text_xs().child("Each value is sent as a quoted text literal; the database converts it to the column type.")),
+                        .child(div().text_xs().child(t("Each value is sent as a quoted text literal; the database converts it to the column type."))),
                 )
                 .footer(
                     h_flex()
                         .gap_2()
                         .justify_end()
-                        .child(Button::new("vars-cancel").outline().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
-                        .child(Button::new("vars-run").primary().label("Run").on_click(move |_, window, cx| {
+                        .child(Button::new("vars-cancel").outline().label(t("Cancel")).on_click(|_, window, cx| window.close_dialog(cx)))
+                        .child(Button::new("vars-run").primary().label(t("Run")).on_click(move |_, window, cx| {
                             let values: std::collections::HashMap<String, String> =
                                 inputs.iter().map(|(n, i)| (n.clone(), i.read(cx).value().to_string())).collect();
                             if values.values().any(|v| v.trim().is_empty()) {
-                                window.push_notification("Fill in every variable.", cx);
+                                window.push_notification(t("Fill in every variable."), cx);
                                 return;
                             }
                             window.close_dialog(cx);
@@ -779,8 +780,8 @@ impl QueryTab {
                         announced = true;
                         let failed = results.iter().any(|r| matches!(r.state(), ResultState::Failed(_)));
                         let secs = started.elapsed().as_secs();
-                        let body = format!("{} {} after {secs} s.", this.title, if failed { "failed" } else { "finished" });
-                        crate::notify::desktop("Query finished", &body, window, cx);
+                        let body = if failed { tr!("{tab} failed after {seconds} s.", tab = this.title, seconds = secs) } else { tr!("{tab} finished after {seconds} s.", tab = this.title, seconds = secs) };
+                        crate::notify::desktop(t("Query finished"), &body, window, cx);
                     }
                 });
                 if updated.is_err() {
@@ -874,7 +875,7 @@ impl QueryTab {
         let Some(conn) = self.connection() else { return };
         // A preview is generated SQL, not what the user wrote.
         if self.cte_preview.is_some() {
-            self.editable = Some(Err("CTE preview".into()));
+            self.editable = Some(Err(t("CTE preview").into()));
             cx.notify();
             return;
         }
@@ -933,7 +934,7 @@ impl QueryTab {
                 Ok(Ok((sql, rs))) => {
                     let tab = cx.entity().downgrade();
                     let open: crate::related::OpenSql = Rc::new(move |sql, _, cx| {
-                        tab.update(cx, |_, cx| cx.emit(QueryTabEvent::Open { title: "Related".into(), text: sql })).ok();
+                        tab.update(cx, |_, cx| cx.emit(QueryTabEvent::Open { title: t("Related").into(), text: sql })).ok();
                     });
                     crate::related::show(title, sql, rs, open, window, cx)
                 }
@@ -952,7 +953,7 @@ impl QueryTab {
             t.selected_cell().and_then(|(r, _)| t.delegate().source_row(r))
         });
         if row.is_none() {
-            window.push_notification("Select a cell of the row first.", cx);
+            window.push_notification(t("Select a cell of the row first."), cx);
         }
         row
     }
@@ -962,7 +963,7 @@ impl QueryTab {
         match &self.editable {
             Some(Ok(t)) => Some((self.connection()?, t.clone(), rs.clone())),
             Some(Err(reason)) => {
-                window.push_notification(format!("This result cannot be edited: {reason}"), cx);
+                window.push_notification(tr!("This result cannot be edited: {reason}", reason = reason), cx);
                 None
             }
             None => None,
@@ -990,16 +991,16 @@ impl QueryTab {
         let Some((conn, target, rs)) = self.edit_target(window, cx) else { return };
         let key = target.row_key(&rs, row);
         let described = key.iter().map(|(k, v)| format!("{k} = {}", v.to_display())).collect::<Vec<_>>().join(", ");
-        let description = format!("Delete the row of {} where {described}?", target.table);
+        let description = tr!("Delete the row of {table} where {key}?", table = target.table, key = described);
         let (this, engine) = (cx.entity().downgrade(), self.engine.clone());
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (this, engine, conn, target, key) = (this.clone(), engine.clone(), conn.clone(), target.clone(), key.clone());
-            alert.title("Delete row?").description(description.clone()).footer(
+            alert.title(t("Delete row?")).description(description.clone()).footer(
                 h_flex()
                     .gap_2()
                     .justify_end()
-                    .child(Button::new("delete-cancel").outline().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
-                    .child(Button::new("delete-run").danger().label("Delete").on_click(move |_, window, cx| {
+                    .child(Button::new("delete-cancel").outline().label(t("Cancel")).on_click(|_, window, cx| window.close_dialog(cx)))
+                    .child(Button::new("delete-run").danger().label(t("Delete")).on_click(move |_, window, cx| {
                         window.close_dialog(cx);
                         let rx = engine.apply_edit(&conn, &target, RowEdit::Delete { key: key.clone() });
                         let this = this.clone();
@@ -1010,7 +1011,7 @@ impl QueryTab {
                                     Ok(Ok(_)) => {
                                         this.update(cx, |tab, cx| tab.rerun_shown(window, cx)).ok();
                                     }
-                                    Ok(Err(e)) => window.push_notification(format!("Delete failed: {e:#}"), cx),
+                                    Ok(Err(e)) => window.push_notification(tr!("Delete failed: {error}", error = format!("{e:#}")), cx),
                                     Err(_) => {}
                                 })
                                 .ok();
@@ -1049,7 +1050,7 @@ impl QueryTab {
                 this.applying = false;
                 match result {
                     Ok(Ok(_)) => this.rerun_shown(window, cx),
-                    Ok(Err(e)) => window.push_notification(format!("Apply failed, nothing was changed: {e:#}"), cx),
+                    Ok(Err(e)) => window.push_notification(tr!("Apply failed, nothing was changed: {error}", error = format!("{e:#}")), cx),
                     Err(_) => {}
                 }
                 cx.notify();
@@ -1160,10 +1161,10 @@ impl QueryTab {
         v_flex()
             .w(px(280.))
             .gap_2()
-            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("Columns"))
+            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(t("Columns")))
             .child(Input::new(&self.column_search).small().cleanable(true))
             .child(div().id("columns-list").max_h(px(280.)).overflow_y_scroll().child(v_flex().children(rows)))
-            .child(div().text_xs().text_color(theme.muted_foreground).child("Click a column name to focus it"))
+            .child(div().text_xs().text_color(theme.muted_foreground).child(t("Click a column name to focus it")))
     }
 
     /// Runs the shown statement again to show the table after an edit.
@@ -1201,8 +1202,8 @@ impl QueryTab {
                 Ok(n)
             })();
             cx.update(|window, cx| match res {
-                Ok(n) => crate::notify::file_written(format!("Exported {n} rows to {}", path.display()), path.clone(), window, cx),
-                Err(e) => window.push_notification(format!("Export failed: {e:#}"), cx),
+                Ok(n) => crate::notify::file_written(tr!("Exported {count} rows to {path}", count = n, path = path.display()), path.clone(), window, cx),
+                Err(e) => window.push_notification(tr!("Export failed: {error}", error = format!("{e:#}")), cx),
             })
             .ok();
         })
@@ -1216,9 +1217,9 @@ impl QueryTab {
         let suggested: String = self.title.chars().map(|c| if c.is_alphanumeric() { c.to_ascii_lowercase() } else { '_' }).collect();
         let name = cx.new(|cx| InputState::new(window, cx).default_value(suggested.trim_matches('_').to_string()));
         let (title, note) = match to {
-            Destination::Local => ("Copy into DuckDB", "Every row of this result becomes a table of the DuckDB connection. A result cut short by the memory limit is read again from its connection, in full."),
-            Destination::JoinCopy => ("Copy for S3 joins", "The statement runs again on its connection and its rows are copied, for this session, as local.<name> in S3 queries."),
-            Destination::JoinLink => ("Link for S3 joins", "Only its columns are read now. Each S3 query that uses local.<name> reads the rows it needs from the connection, with its filters and join keys."),
+            Destination::Local => (t("Copy into DuckDB"), t("Every row of this result becomes a table of the DuckDB connection. A result cut short by the memory limit is read again from its connection, in full.")),
+            Destination::JoinCopy => (t("Copy for S3 joins"), t("The statement runs again on its connection and its rows are copied, for this session, as local.<name> in S3 queries.")),
+            Destination::JoinLink => (t("Link for S3 joins"), t("Only its columns are read now. Each S3 query that uses local.<name> reads the rows it needs from the connection, with its filters and join keys.")),
         };
         let engine = self.engine.clone();
         let this = cx.entity().downgrade();
@@ -1232,7 +1233,7 @@ impl QueryTab {
                     h_flex()
                         .gap_2()
                         .justify_end()
-                        .child(Button::new("to-cancel").outline().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
+                        .child(Button::new("to-cancel").outline().label(t("Cancel")).on_click(|_, window, cx| window.close_dialog(cx)))
                         .child(Button::new("to-ok").primary().label(title).on_click(move |_, window, cx| {
                             let name = name.read(cx).value().trim().to_string();
                             if name.is_empty() {
@@ -1250,11 +1251,11 @@ impl QueryTab {
                                     let result = rx.await;
                                     this.update_in(cx, |_, window, cx| match result {
                                         Ok(Ok(d)) => {
-                                            let what = if d.linked { "linked".to_string() } else { format!("{} rows", d.row_count) };
-                                            window.push_notification(format!("{} ready: {what}", d.relation_name), cx);
+                                            let what = if d.linked { t("linked").to_string() } else { tr!("{count} rows", count = d.row_count) };
+                                            window.push_notification(tr!("{name} ready: {what}", name = d.relation_name, what = what), cx);
                                             cx.emit(QueryTabEvent::DatasetsChanged);
                                         }
-                                        Ok(Err(e)) => window.push_notification(format!("{title} failed: {e:#}"), cx),
+                                        Ok(Err(e)) => window.push_notification(tr!("{action} failed: {error}", action = title, error = format!("{e:#}")), cx),
                                         Err(_) => {}
                                     })
                                     .ok();
@@ -1298,8 +1299,8 @@ impl QueryTab {
                 .danger()
                 .small()
                 .icon(IconName::Square)
-                .label("Cancel")
-                .tooltip("Cancel (Ctrl+Shift+C)")
+                .label(t("Cancel"))
+                .tooltip(t("Cancel (Ctrl+Shift+C)"))
                 .on_click(cx.listener(|this, _, window, cx| this.cancel(&Cancel, window, cx)))
                 .into_any_element()
         } else {
@@ -1318,9 +1319,9 @@ impl QueryTab {
                 .when(has_conn, |d| d.cursor_pointer().hover(|s| s.bg(rgb(0xffc94d))))
                 .when(!has_conn, |d| d.opacity(0.5))
                 .child(Icon::new(IconName::Play).xsmall())
-                .child("Run")
-                .child(div().text_xs().font_weight(FontWeight::NORMAL).opacity(0.7).child("Ctrl+↵"))
-                .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Run statement or selection (Ctrl+Enter)").build(window, cx))
+                .child(t("Run"))
+                .child(div().text_xs().font_weight(FontWeight::NORMAL).opacity(0.7).child(t("Ctrl+↵")))
+                .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new(t("Run statement or selection (Ctrl+Enter)")).build(window, cx))
                 .on_click(cx.listener(|this, _, window, cx| this.run_statement(&RunStatement, window, cx)))
                 .into_any_element()
         };
@@ -1339,7 +1340,7 @@ impl QueryTab {
                     .small()
                     .icon(Icon::new(Lucide::Wrench))
                     .label("EXPLAIN")
-                    .tooltip("Show the plan of the statement (Ctrl+E)")
+                    .tooltip(t("Show the plan of the statement (Ctrl+E)"))
                     .disabled(!has_conn || running)
                     .on_click(cx.listener(|this, _, window, cx| this.explain(&Explain, window, cx))),
             )
@@ -1348,9 +1349,9 @@ impl QueryTab {
                     Button::new("mongo-sql")
                         .ghost()
                         .small()
-                        .label("SQL mode")
+                        .label(t("SQL mode"))
                         .selected(self.mongo_sql)
-                        .tooltip("Run read-only SQL over the collections (DuckDB). Off: SQL is converted to a MongoDB query.")
+                        .tooltip(t("Run read-only SQL over the collections (DuckDB). Off: SQL is converted to a MongoDB query."))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.mongo_sql = !this.mongo_sql;
                             cx.notify();
@@ -1364,18 +1365,18 @@ impl QueryTab {
                     .gap_1()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
-                    .child("Row limit")
+                    .child(t("Row limit"))
                     .child(
                         Button::new("row-limit")
                             .outline()
                             .xsmall()
-                            .label(format!("{current} rows"))
+                            .label(tr!("{count} rows", count = current))
                             .dropdown_caret(true)
-                            .tooltip("Rows kept per statement")
+                            .tooltip(t("Rows kept per statement"))
                             .dropdown_menu(move |mut menu, _, _| {
                                 for limit in omni_engine::omni_store::QUERY_LIMITS {
                                     let view = view.clone();
-                                    menu = menu.item(PopupMenuItem::new(format!("{limit} rows")).checked(limit == current).on_click(move |_, _, cx| {
+                                    menu = menu.item(PopupMenuItem::new(tr!("{count} rows", count = limit)).checked(limit == current).on_click(move |_, _, cx| {
                                         view.update(cx, |this, cx| this.set_query_limit(limit, cx)).ok();
                                     }));
                                 }
@@ -1394,8 +1395,8 @@ impl QueryTab {
                         .outline()
                         .small()
                         .icon(crate::chrome::dialect_icon(Dialect::DuckDb))
-                        .label("Analyze locally")
-                        .tooltip(if ready { "Send this result to local analysis (DuckDB)" } else { "Run a query first" })
+                        .label(t("Analyze locally"))
+                        .tooltip(if ready { t("Send this result to local analysis (DuckDB)") } else { t("Run a query first") })
                         .disabled(!ready || running)
                         .dropdown_menu(move |menu, _, _| {
                             let item = |label: &'static str, to: Destination| {
@@ -1404,10 +1405,10 @@ impl QueryTab {
                                     view.update(cx, |this, cx| this.send_to_analysis(to, window, cx)).ok();
                                 })
                             };
-                            menu.item(item("Copy into DuckDB…", Destination::Local)).when(rerunnable, |menu| {
+                            menu.item(item(t("Copy into DuckDB…"), Destination::Local)).when(rerunnable, |menu| {
                                 menu.separator()
-                                    .item(item("Copy for S3 joins…", Destination::JoinCopy))
-                                    .when(linked, |menu| menu.item(item("Link for S3 joins…", Destination::JoinLink)))
+                                    .item(item(t("Copy for S3 joins…"), Destination::JoinCopy))
+                                    .when(linked, |menu| menu.item(item(t("Link for S3 joins…"), Destination::JoinLink)))
                             })
                         }),
                 )
@@ -1418,8 +1419,8 @@ impl QueryTab {
                     .small()
                     .icon(Icon::new(Lucide::Save))
                     .tooltip(match &self.file_path {
-                        Some(path) => format!("Save to {path} (Ctrl+S)"),
-                        None => "Save tab as a .sql file (Ctrl+S)".to_string(),
+                        Some(path) => tr!("Save to {path} (Ctrl+S)", path = path),
+                        None => t("Save tab as a .sql file (Ctrl+S)").to_string(),
                     })
                     .on_click(cx.listener(|this, _, window, cx| this.save_file(&crate::workspace::SaveTab, window, cx))),
             )
@@ -1429,34 +1430,34 @@ impl QueryTab {
                     .ghost()
                     .small()
                     .icon(Icon::new(Lucide::EllipsisVertical))
-                    .tooltip("More actions")
+                    .tooltip(t("More actions"))
                     .dropdown_menu(move |menu, _, cx| {
-                        let format_label = format!("Format SQL ({})", crate::settings::Settings::get(cx).format_shortcut);
+                        let format_label = tr!("Format SQL ({shortcut})", shortcut = crate::settings::Settings::get(cx).format_shortcut);
                         let item = |label: SharedString, f: fn(&mut QueryTab, &mut Window, &mut Context<QueryTab>)| {
                             let view = view.clone();
                             PopupMenuItem::new(label).on_click(move |_, window, cx| {
                                 view.update(cx, |this, cx| f(this, window, cx)).ok();
                             })
                         };
-                        menu.item(item("New SQL tab (Ctrl+T)".into(), Self::new_tab_menu))
-                            .item(item("Open saved tab…".into(), Self::open_file))
+                        menu.item(item(t("New SQL tab (Ctrl+T)").into(), Self::new_tab_menu))
+                            .item(item(t("Open saved tab…").into(), Self::open_file))
                             .separator()
-                            .item(item("Run script (F5)".into(), Self::run_script))
+                            .item(item(t("Run script (F5)").into(), Self::run_script))
                             .item(item(format_label.into(), Self::format_menu))
                             .separator()
-                            .item(item("Command library…".into(), Self::open_commands))
-                            .item(item("History…".into(), Self::open_history))
+                            .item(item(t("Command library…").into(), Self::open_commands))
+                            .item(item(t("History…").into(), Self::open_history))
                     })
             })
     }
 
     fn result_label(i: usize, r: &ResultSet) -> String {
         match r.state() {
-            ResultState::Failed(_) => format!("Statement {} · failed", i + 1),
-            ResultState::Running => format!("Statement {} · running", i + 1),
-            ResultState::Cancelled => format!("Statement {} · cancelled", i + 1),
-            _ if r.has_columns() => format!("Statement {} · {} rows", i + 1, r.row_count()),
-            _ => format!("Statement {} · {} affected", i + 1, r.rows_affected().unwrap_or(0)),
+            ResultState::Failed(_) => tr!("Statement {number} · failed", number = i + 1),
+            ResultState::Running => tr!("Statement {number} · running", number = i + 1),
+            ResultState::Cancelled => tr!("Statement {number} · cancelled", number = i + 1),
+            _ if r.has_columns() => tr!("Statement {number} · {count} rows", number = i + 1, count = r.row_count()),
+            _ => tr!("Statement {number} · {count} affected", number = i + 1, count = r.rows_affected().unwrap_or(0)),
         }
     }
 
@@ -1495,19 +1496,19 @@ impl QueryTab {
         };
         let (status_icon, status_color, status) = match rs.as_ref().map(|r| r.state()) {
             None => (None, theme.muted_foreground, String::new()),
-            Some(ResultState::Running) => (Some(Lucide::LoaderCircle), theme.muted_foreground, format!("Running… {} rows", rs.as_ref().map_or(0, |r| r.row_count()))),
-            Some(ResultState::Failed(_)) => (Some(Lucide::CircleX), theme.danger, "Failed".into()),
-            Some(ResultState::Cancelled) => (Some(Lucide::CircleX), theme.muted_foreground, format!("Cancelled after {} rows", rs.as_ref().map_or(0, |r| r.row_count()))),
+            Some(ResultState::Running) => (Some(Lucide::LoaderCircle), theme.muted_foreground, tr!("Running… {count} rows", count = rs.as_ref().map_or(0, |r| r.row_count()))),
+            Some(ResultState::Failed(_)) => (Some(Lucide::CircleX), theme.danger, t("Failed").into()),
+            Some(ResultState::Cancelled) => (Some(Lucide::CircleX), theme.muted_foreground, tr!("Cancelled after {count} rows", count = rs.as_ref().map_or(0, |r| r.row_count()))),
             Some(state) => {
                 let r = rs.as_ref().expect("result");
                 let ms = r.elapsed().as_millis();
-                let count = if r.has_columns() { format!("{} rows", r.row_count()) } else { format!("{} rows affected", r.rows_affected().unwrap_or(0)) };
+                let count = if r.has_columns() { tr!("{count} rows", count = r.row_count()) } else { tr!("{count} rows affected", count = r.rows_affected().unwrap_or(0)) };
                 let note = match state {
-                    ResultState::Truncated if r.row_count() >= self.query_limit as usize => " (row limit reached)",
-                    ResultState::Truncated => " (memory limit reached; more rows on the server)",
+                    ResultState::Truncated if r.row_count() >= self.query_limit as usize => t(" (row limit reached)"),
+                    ResultState::Truncated => t(" (memory limit reached; more rows on the server)"),
                     _ => "",
                 };
-                (Some(Lucide::CircleCheck), theme.success, format!("Completed · {ms} ms · {count}{note}"))
+                (Some(Lucide::CircleCheck), theme.success, format!("{}{note}", tr!("Completed · {ms} ms · {count}", ms = ms, count = count)))
             }
         };
         let statements = (results.len() > 1).then(|| {
@@ -1516,7 +1517,7 @@ impl QueryTab {
             Button::new("statement")
                 .ghost()
                 .xsmall()
-                .label(format!("Statement {} of {}", selected + 1, results.len()))
+                .label(tr!("Statement {number} of {total}", number = selected + 1, total = results.len()))
                 .icon(IconName::ChevronDown)
                 .dropdown_menu(move |mut menu, _, _| {
                     for (i, label) in labels.iter().enumerate() {
@@ -1540,8 +1541,8 @@ impl QueryTab {
                         .outline()
                         .small()
                         .icon(IconName::Plus)
-                        .label("Add row")
-                        .tooltip(format!("Insert a row into {table}"))
+                        .label(t("Add row"))
+                        .tooltip(tr!("Insert a row into {table}", table = table))
                         .on_click(cx.listener(|this, _, window, cx| this.insert_row(window, cx))),
                 )
                 .child(
@@ -1549,7 +1550,7 @@ impl QueryTab {
                         .ghost()
                         .small()
                         .icon(Icon::new(Lucide::Pencil))
-                        .tooltip("Edit the selected row (or double-click a cell)")
+                        .tooltip(t("Edit the selected row (or double-click a cell)"))
                         .on_click(cx.listener(|this, _, window, cx| {
                             if let Some(row) = this.selected_row(window, cx) {
                                 this.edit_row(row, None, window, cx);
@@ -1561,7 +1562,7 @@ impl QueryTab {
                         .ghost()
                         .small()
                         .icon(Icon::new(Lucide::Trash))
-                        .tooltip("Delete the selected row")
+                        .tooltip(t("Delete the selected row"))
                         .on_click(cx.listener(|this, _, window, cx| {
                             if let Some(row) = this.selected_row(window, cx) {
                                 this.delete_row(row, window, cx);
@@ -1574,7 +1575,7 @@ impl QueryTab {
                     .ghost()
                     .small()
                     .icon(Icon::new(Lucide::Download))
-                    .tooltip("Export CSV")
+                    .tooltip(t("Export CSV"))
                     .disabled(!has_rows)
                     .on_click(cx.listener(|this, _, window, cx| this.export_csv(window, cx))),
             );
@@ -1585,9 +1586,9 @@ impl QueryTab {
             .gap_3()
             .border_b_1()
             .border_color(theme.border)
-            .child(view_tab("view-data", ResultView::Data, "Data", Lucide::Table, cx))
-            .child(view_tab("view-messages", ResultView::Messages, "Messages", Lucide::MessageSquare, cx))
-            .child(view_tab("view-plan", ResultView::Plan, "Plan", Lucide::Network, cx))
+            .child(view_tab("view-data", ResultView::Data, t("Data"), Lucide::Table, cx))
+            .child(view_tab("view-messages", ResultView::Messages, t("Messages"), Lucide::MessageSquare, cx))
+            .child(view_tab("view-plan", ResultView::Plan, t("Plan"), Lucide::Network, cx))
             .children(statements)
             .child(
                 h_flex()
@@ -1648,8 +1649,8 @@ impl QueryTab {
         h_flex()
             .gap_0p5()
             .flex_shrink_0()
-            .child(item("view-table", "Table", Lucide::Table, false, cx))
-            .child(item("view-documents", "Documents", Lucide::FileText, true, cx))
+            .child(item("view-table", t("Table"), Lucide::Table, false, cx))
+            .child(item("view-documents", t("Documents"), Lucide::FileText, true, cx))
             .into_any_element()
     }
 
@@ -1668,14 +1669,14 @@ impl QueryTab {
                 .items_center()
                 .justify_center()
                 .text_color(theme.muted_foreground)
-                .child("Run a query with Ctrl+Enter")
+                .child(t("Run a query with Ctrl+Enter"))
                 .into_any_element();
         };
         match (rs.state(), &self.table) {
             (ResultState::Failed(msg), _) => div().p_3().text_color(theme.danger).child(msg).into_any_element(),
             (_, Some((_, table))) if rs.has_columns() => {
                 let theme = theme.clone();
-                let shortcuts = "Arrow keys, Home/End and Page Up/Down move between cells. Double-click an editable cell to change it (Enter keeps the value, Escape drops it); changes wait until Apply. The pencil edits the whole row. Escape clears the selection.";
+                let shortcuts = t("Arrow keys, Home/End and Page Up/Down move between cells. Double-click an editable cell to change it (Enter keeps the value, Escape drops it); changes wait until Apply. The pencil edits the whole row. Escape clears the selection.");
                 let columns_list = self.render_columns_list(cx);
                 let grid = table.read(cx).delegate();
                 let pending = grid.pending().len();
@@ -1689,7 +1690,7 @@ impl QueryTab {
                             .ghost()
                             .xsmall()
                             .icon(Icon::new(Lucide::Columns3))
-                            .label(if hidden > 0 { format!("Columns ({hidden} hidden)") } else { "Columns".to_string() }),
+                            .label(if hidden > 0 { tr!("Columns ({count} hidden)", count = hidden) } else { t("Columns").to_string() }),
                     )
                     .child(columns_list);
                 let editable_grid = matches!(self.editable, Some(Ok(_)));
@@ -1697,9 +1698,9 @@ impl QueryTab {
                     Button::new("quick-edit")
                         .xsmall()
                         .icon(Icon::new(Lucide::Pencil))
-                        .label("Quick edit")
+                        .label(t("Quick edit"))
                         .map(|b| if self.quick_edit { b.primary() } else { b.ghost() })
-                        .tooltip("Quick edit: one click on an editable cell edits it (otherwise double-click)")
+                        .tooltip(t("Quick edit: one click on an editable cell edits it (otherwise double-click)"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.quick_edit = !this.quick_edit;
                             cx.notify();
@@ -1708,12 +1709,12 @@ impl QueryTab {
                 let pending_bar = (pending > 0 || self.applying).then(|| {
                     h_flex()
                         .gap_1()
-                        .child(div().text_color(crate::chrome::amber()).child(format!("Pending changes: {pending}")))
+                        .child(div().text_color(crate::chrome::amber()).child(tr!("Pending changes: {count}", count = pending)))
                         .child(
                             Button::new("discard")
                                 .ghost()
                                 .xsmall()
-                                .label("Discard")
+                                .label(t("Discard"))
                                 .disabled(self.applying)
                                 .on_click(cx.listener(|this, _, _, cx| this.discard_pending(cx))),
                         )
@@ -1721,7 +1722,7 @@ impl QueryTab {
                             Button::new("apply")
                                 .primary()
                                 .xsmall()
-                                .label(if self.applying { "Applying…".to_string() } else { format!("Apply {pending}") })
+                                .label(if self.applying { t("Applying…").to_string() } else { tr!("Apply {count}", count = pending) })
                                 .loading(self.applying)
                                 .disabled(self.applying)
                                 .on_click(cx.listener(|this, _, window, cx| this.apply_pending(window, cx))),
@@ -1736,13 +1737,13 @@ impl QueryTab {
                     .text_color(theme.muted_foreground)
                     .border_t_1()
                     .border_color(theme.border)
-                    .child(div().flex_1().child(format!("{shown} of {total} {}", if doc_lines.is_some() { "documents" } else { "rows" })))
+                    .child(div().flex_1().child(if doc_lines.is_some() { tr!("{shown} of {total} documents", shown = shown, total = total) } else { tr!("{shown} of {total} rows", shown = shown, total = total) }))
                     .child(
                         Button::new("page-prev")
                             .ghost()
                             .xsmall()
                             .icon(Icon::new(Lucide::ChevronLeft))
-                            .tooltip("Previous page")
+                            .tooltip(t("Previous page"))
                             .disabled(page == 0)
                             .on_click(cx.listener(move |this, _, _, cx| this.set_page(page.saturating_sub(1), cx))),
                     )
@@ -1752,18 +1753,18 @@ impl QueryTab {
                             .ghost()
                             .xsmall()
                             .icon(Icon::new(Lucide::ChevronRight))
-                            .tooltip("Next page")
+                            .tooltip(t("Next page"))
                             .disabled(page + 1 >= pages)
                             .on_click(cx.listener(move |this, _, _, cx| this.set_page(page + 1, cx))),
                     );
                 let editable: Option<AnyElement> = match &self.editable {
-                    Some(Ok(t)) => Some(div().child(format!("Editable: {}.{}", t.schema, t.table)).into_any_element()),
+                    Some(Ok(t)) => Some(div().child(tr!("Editable: {table}", table = format!("{}.{}", t.schema, t.table))).into_any_element()),
                     Some(Err(reason)) => Some(
                         div()
                             .id("read-only")
                             .max_w(px(520.))
                             .truncate()
-                            .child(format!("Read-only: {reason}"))
+                            .child(tr!("Read-only: {reason}", reason = reason))
                             .tooltip({
                                 let reason = reason.clone();
                                 move |window, cx| gpui_kit::component::tooltip::Tooltip::new(reason.clone()).build(window, cx)
@@ -1786,13 +1787,13 @@ impl QueryTab {
                             .border_color(theme.border)
                             .children(switch)
                             .when_some(self.cte_preview.clone(), |el, name| {
-                                el.child(div().flex_shrink_0().text_color(theme.foreground).child(format!("Preview of CTE {name}")))
+                                el.child(div().flex_shrink_0().text_color(theme.foreground).child(tr!("Preview of CTE {name}", name = name)))
                             })
                             .child(div().flex_1().min_w_0().children(editable))
                             .children(pending_bar)
                             // The documents use the grid's sort, set from its headers.
                             .when_some(sort_label.filter(|_| doc_lines.is_some()), |el, label| {
-                                el.child(div().flex_shrink_0().child(format!("Sorted by {label}")))
+                                el.child(div().flex_shrink_0().child(tr!("Sorted by {column}", column = label)))
                             })
                             .child(
                                 div().w(px(200.)).child(
@@ -1808,7 +1809,7 @@ impl QueryTab {
                                         .gap_1()
                                         .cursor_default()
                                         .child(Icon::new(Lucide::Info).xsmall())
-                                        .child("Shortcuts")
+                                        .child(t("Shortcuts"))
                                         .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(shortcuts).build(window, cx)),
                                 )
                             }),
@@ -1849,7 +1850,7 @@ impl QueryTab {
     fn render_messages(&self, results: &[ResultSet], cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         if results.is_empty() {
-            return div().p_3().text_color(theme.muted_foreground).child("No messages yet.").into_any_element();
+            return div().p_3().text_color(theme.muted_foreground).child(t("No messages yet.")).into_any_element();
         }
         div()
             .id("messages")
@@ -1877,10 +1878,10 @@ impl QueryTab {
         let theme = cx.theme();
         let muted = |text: &'static str| div().p_3().text_color(theme.muted_foreground).child(text).into_any_element();
         if self.plan_loading {
-            return muted("Running EXPLAIN…");
+            return muted(t("Running EXPLAIN…"));
         }
         match &self.plan {
-            None => muted("EXPLAIN (Ctrl+E) shows here the plan of the statement under the cursor."),
+            None => muted(t("EXPLAIN (Ctrl+E) shows here the plan of the statement under the cursor.")),
             Some(Err(e)) => div().p_3().text_color(theme.danger).child(e.clone()).into_any_element(),
             Some(Ok(text)) => {
                 let lines: Vec<String> = text.lines().map(str::to_string).collect();
@@ -1892,8 +1893,8 @@ impl QueryTab {
                             Button::new("plan-open")
                                 .ghost()
                                 .xsmall()
-                                .label("Open in a tab")
-                                .on_click(cx.listener(move |_, _, _, cx| cx.emit(QueryTabEvent::Open { title: "Plan".into(), text: open.clone() }))),
+                                .label(t("Open in a tab"))
+                                .on_click(cx.listener(move |_, _, _, cx| cx.emit(QueryTabEvent::Open { title: t("Plan").into(), text: open.clone() }))),
                         ),
                     )
                     .child(
@@ -1958,7 +1959,7 @@ impl QueryTab {
                         .text_color(cx.theme().muted_foreground)
                         .cursor_pointer()
                         .hover(|s| s.text_color(cx.theme().link).underline())
-                        .child(format!("▶ Preview {name}"))
+                        .child(tr!("▶ Preview {name}", name = name))
                         .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
                             this.preview_cte_at(at, window, cx);

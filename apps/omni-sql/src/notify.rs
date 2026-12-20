@@ -2,6 +2,7 @@
 //! window is in the background, a notification and a flashing taskbar
 //! entry when an MCP client asks for approval or a long query finishes.
 
+use crate::i18n::t;
 use std::time::Duration;
 
 use gpui_kit::*;
@@ -40,8 +41,8 @@ pub fn file_written(message: String, path: std::path::PathBuf, window: &mut Wind
             .child(
                 h_flex()
                     .gap_2()
-                    .child(Button::new("file-open").xsmall().primary().label("Open").on_click(move |_, _, cx| cx.open_with_system(&open)))
-                    .child(Button::new("file-reveal").xsmall().outline().label("Show in folder").on_click(move |_, _, cx| cx.reveal_path(&reveal))),
+                    .child(Button::new("file-open").xsmall().primary().label(t("Open")).on_click(move |_, _, cx| cx.open_with_system(&open)))
+                    .child(Button::new("file-reveal").xsmall().outline().label(t("Show in folder")).on_click(move |_, _, cx| cx.reveal_path(&reveal))),
             )
             .into_any_element()
     });

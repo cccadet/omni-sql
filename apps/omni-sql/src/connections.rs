@@ -3,6 +3,7 @@
 //! host, type, folder or environment) and Manage connections (folders, and
 //! moving or removing several connections at once).
 
+use crate::i18n::{t, tr};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -99,7 +100,7 @@ pub(crate) fn sections(
         let ids: Vec<String> = conns.iter().map(|c| c.id.clone()).collect();
         let recent: Vec<ConnectionConfig> = recent_ids(usage, &ids, 3).iter().filter_map(|id| conns.iter().find(|c| &c.id == id).cloned()).collect();
         if !recent.is_empty() && conns.len() > recent.len() {
-            out.push(Section { title: "Recent".into(), folder: None, collapsed: false, items: recent });
+            out.push(Section { title: t("Recent").into(), folder: None, collapsed: false, items: recent });
         }
     }
     for g in groups {
@@ -112,7 +113,7 @@ pub(crate) fn sections(
     }
     let loose: Vec<ConnectionConfig> = conns.iter().filter(|c| folder_of(c).is_none() && hit(c)).cloned().collect();
     if !loose.is_empty() {
-        let title = if groups.is_empty() { "Connections" } else { "No folder" };
+        let title = if groups.is_empty() { t("Connections") } else { t("No folder") };
         let shut = needle.is_empty() && !groups.is_empty() && collapsed.contains(ROOT);
         out.push(Section { title: title.into(), folder: (!groups.is_empty()).then(|| ROOT.to_string()), collapsed: shut, items: loose });
     }
@@ -162,14 +163,14 @@ pub struct ManageConnections {
 impl ManageConnections {
     pub fn open(engine: Engine, on_action: OnAction, window: &mut Window, cx: &mut App) {
         let view = cx.new(|cx| {
-            let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter connections"));
+            let filter = cx.new(|cx| InputState::new(window, cx).placeholder(t("Filter connections")));
             let subs = vec![cx.observe(&filter, |_, _, cx| cx.notify())];
             Self { engine, on_action, folder: Folder::All, filter, selected: Vec::new(), new_folder: None, renaming: None, error: None, _subs: subs }
         });
         window.open_dialog(cx, move |dialog, _, _| {
             let v = view.clone();
             dialog
-                .title("Manage connections")
+                .title(t("Manage connections"))
                 .w(px(900.))
                 // Escape first leaves a folder name being typed.
                 .on_cancel(move |_, _, cx| {
@@ -203,7 +204,7 @@ impl ManageConnections {
     }
 
     fn start_new_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Folder name"));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(t("Folder name")));
         input.update(cx, |s, cx| s.focus(window, cx));
         self._subs.push(cx.subscribe_in(&input, window, |this: &mut Self, input, e: &InputEvent, _, cx| {
             if matches!(e, InputEvent::PressEnter { .. }) {
@@ -238,7 +239,7 @@ impl ManageConnections {
         }
         let groups = self.engine.store().groups().unwrap_or_default();
         if groups.iter().any(|g| g.name.eq_ignore_ascii_case(&name) && Some(&g.id) != id.as_ref()) {
-            self.error = Some(format!("A folder named “{name}” already exists."));
+            self.error = Some(tr!("A folder named “{name}” already exists.", name = name));
             cx.notify();
             return;
         }
@@ -260,14 +261,14 @@ impl ManageConnections {
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (this, group, on_action) = (this.clone(), group.clone(), on_action.clone());
             alert
-                .title(format!("Delete folder “{}”?", group.name))
-                .description("Its connections move to No folder.")
+                .title(tr!("Delete folder “{name}”?", name = group.name))
+                .description(t("Its connections move to No folder."))
                 .footer(
                     h_flex()
                         .gap_2()
                         .justify_end()
-                        .child(Button::new("folder-del-cancel").outline().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
-                        .child(Button::new("folder-del-ok").danger().label("Delete").on_click(move |_, window, cx| {
+                        .child(Button::new("folder-del-cancel").outline().label(t("Cancel")).on_click(|_, window, cx| window.close_dialog(cx)))
+                        .child(Button::new("folder-del-ok").danger().label(t("Delete")).on_click(move |_, window, cx| {
                             window.close_dialog(cx);
                             this.update(cx, |this, cx| {
                                 match this.engine.delete_group(&group.id) {
@@ -306,14 +307,14 @@ impl ManageConnections {
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (this, ids, on_action) = (this.clone(), ids.clone(), on_action.clone());
             alert
-                .title(format!("Remove {} connections?", ids.len()))
-                .description("Their saved passwords and cached metadata are removed too. Your databases are not touched.")
+                .title(tr!("Remove {count} connections?", count = ids.len()))
+                .description(t("Their saved passwords and cached metadata are removed too. Your databases are not touched."))
                 .footer(
                     h_flex()
                         .gap_2()
                         .justify_end()
-                        .child(Button::new("conns-del-cancel").outline().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
-                        .child(Button::new("conns-del-ok").danger().label("Remove").on_click(move |_, window, cx| {
+                        .child(Button::new("conns-del-cancel").outline().label(t("Cancel")).on_click(|_, window, cx| window.close_dialog(cx)))
+                        .child(Button::new("conns-del-ok").danger().label(t("Remove")).on_click(move |_, window, cx| {
                             window.close_dialog(cx);
                             this.update(cx, |this, cx| {
                                 for id in &ids {
@@ -356,7 +357,7 @@ impl ManageConnections {
                     cx.notify();
                 }))
         };
-        let mut col = v_flex().w(px(230.)).flex_shrink_0().gap_1().child(entry("f-all".into(), "All connections".into(), conns.len(), Folder::All, &self.folder, cx));
+        let mut col = v_flex().w(px(230.)).flex_shrink_0().gap_1().child(entry("f-all".into(), t("All connections").into(), conns.len(), Folder::All, &self.folder, cx));
         for g in &groups {
             let count = conns.iter().filter(|c| c.group_id.as_deref() == Some(g.id.as_str())).count();
             let editing = self.renaming.as_ref().filter(|(id, _)| id == &g.id).map(|(_, i)| i.clone());
@@ -372,7 +373,7 @@ impl ManageConnections {
                                 .ghost()
                                 .xsmall()
                                 .icon(Icon::new(gpui_kit::assets::IconName::Pencil))
-                                .tooltip(format!("Rename folder {}", g.name))
+                                .tooltip(tr!("Rename folder {name}", name = g.name))
                                 .on_click(cx.listener(move |this, _, window, cx| this.start_rename(rename.clone(), window, cx))),
                         )
                         .child(
@@ -380,7 +381,7 @@ impl ManageConnections {
                                 .ghost()
                                 .xsmall()
                                 .icon(IconName::Delete)
-                                .tooltip(format!("Delete folder {}", g.name))
+                                .tooltip(tr!("Delete folder {name}", name = g.name))
                                 .on_click(cx.listener(move |this, _, window, cx| this.delete_folder(delete.clone(), window, cx))),
                         )
                         .into_any_element()
@@ -388,7 +389,7 @@ impl ManageConnections {
             };
             col = col.child(row);
         }
-        col = col.child(entry("f-none".into(), "No folder".into(), loose, Folder::None, &self.folder, cx));
+        col = col.child(entry("f-none".into(), t("No folder").into(), loose, Folder::None, &self.folder, cx));
         match &self.new_folder {
             Some(input) => col.child(Input::new(input).small()),
             None => col.child(
@@ -396,7 +397,7 @@ impl ManageConnections {
                     .ghost()
                     .small()
                     .icon(IconName::Plus)
-                    .label("New folder")
+                    .label(t("New folder"))
                     .on_click(cx.listener(|this, _, window, cx| this.start_new_folder(window, cx))),
             ),
         }
@@ -423,7 +424,7 @@ impl Render for ManageConnections {
             .text_color(theme.muted_foreground)
             .border_b_1()
             .border_color(theme.border)
-            .child(Checkbox::new("sel-all").checked(all_selected).tooltip("Select all").on_click(cx.listener(move |this, v: &bool, _, cx| {
+            .child(Checkbox::new("sel-all").checked(all_selected).tooltip(t("Select all")).on_click(cx.listener(move |this, v: &bool, _, cx| {
                 if *v {
                     for id in &visible {
                         if !this.selected.contains(id) {
@@ -435,16 +436,16 @@ impl Render for ManageConnections {
                 }
                 cx.notify();
             })))
-            .child(div().flex_1().child("Name"))
-            .child(cell(110.).child("Type"))
-            .child(cell(170.).child("Host"))
-            .child(cell(110.).child("Folder"))
-            .child(cell(60.).child("Used"));
+            .child(div().flex_1().child(t("Name")))
+            .child(cell(110.).child(t("Type")))
+            .child(cell(170.).child(t("Host")))
+            .child(cell(110.).child(t("Folder")))
+            .child(cell(60.).child(t("Used")));
         let list = rows.iter().enumerate().map(|(i, c)| {
             let checked = self.selected.contains(&c.id);
             let id = c.id.clone();
             let folder = c.group_id.as_ref().and_then(|g| groups.iter().find(|x| &x.id == g)).map_or("—".to_string(), |g| g.name.clone());
-            let age = format_age(usage.get(&c.id).copied(), now).map_or("—".to_string(), |a| if a == "now" { a } else { format!("{a} ago") });
+            let age = format_age(usage.get(&c.id).copied(), now).map_or("—".to_string(), |a| if a == "now" { t("now").to_string() } else { tr!("{age} ago", age = a) });
             let edit = c.id.clone();
             let on_action = self.on_action.clone();
             h_flex()
@@ -477,7 +478,7 @@ impl Render for ManageConnections {
                     }
                 })
         }).collect::<Vec<_>>();
-        let targets: Vec<(Option<String>, String)> = groups.iter().map(|g| (Some(g.id.clone()), g.name.clone())).chain([(None, "No folder".to_string())]).collect();
+        let targets: Vec<(Option<String>, String)> = groups.iter().map(|g| (Some(g.id.clone()), g.name.clone())).chain([(None, t("No folder").to_string())]).collect();
         let view = cx.entity().downgrade();
         let (export_ids, export_action) = (self.selected.clone(), self.on_action.clone());
         let new_action = self.on_action.clone();
@@ -495,17 +496,17 @@ impl Render for ManageConnections {
                         h_flex()
                             .gap_2()
                             .child(div().flex_1().child(Input::new(&self.filter).small()))
-                            .child(Button::new("m-new").outline().small().icon(IconName::Plus).label("New connection").on_click(move |_, window, cx| new_action(ConnectionAction::New, window, cx)))
-                            .child(Button::new("m-import").outline().small().label("Import…").on_click(move |_, window, cx| import_action(ConnectionAction::Import, window, cx))),
+                            .child(Button::new("m-new").outline().small().icon(IconName::Plus).label(t("New connection")).on_click(move |_, window, cx| new_action(ConnectionAction::New, window, cx)))
+                            .child(Button::new("m-import").outline().small().label(t("Import…")).on_click(move |_, window, cx| import_action(ConnectionAction::Import, window, cx))),
                     )
                     .child(
                         h_flex()
                             .gap_2()
                             .h(px(28.))
-                            .child(div().text_sm().text_color(theme.muted_foreground).child(if count == 0 { "Select connections to move, export or remove them.".to_string() } else { format!("{count} selected") }))
+                            .child(div().text_sm().text_color(theme.muted_foreground).child(if count == 0 { t("Select connections to move, export or remove them.").to_string() } else { tr!("{count} selected", count = count) }))
                             .child(div().flex_1())
                             .when(count > 0, |el| {
-                                el.child(Button::new("m-move").outline().small().label("Move to…").icon(IconName::ChevronDown).dropdown_menu(move |mut menu, _, _| {
+                                el.child(Button::new("m-move").outline().small().label(t("Move to…")).icon(IconName::ChevronDown).dropdown_menu(move |mut menu, _, _| {
                                     for (target, name) in &targets {
                                         let (view, target) = (view.clone(), target.clone());
                                         menu = menu.item(PopupMenuItem::new(name.clone()).on_click(move |_, window, cx| {
@@ -514,10 +515,10 @@ impl Render for ManageConnections {
                                     }
                                     menu
                                 }))
-                                .child(Button::new("m-export").outline().small().label("Export").on_click(move |_, window, cx| {
+                                .child(Button::new("m-export").outline().small().label(t("Export")).on_click(move |_, window, cx| {
                                     export_action(ConnectionAction::Export(Some(export_ids.clone())), window, cx)
                                 }))
-                                .child(Button::new("m-remove").danger().small().label("Remove").on_click(cx.listener(|this, _, window, cx| this.remove_selected(window, cx))))
+                                .child(Button::new("m-remove").danger().small().label(t("Remove")).on_click(cx.listener(|this, _, window, cx| this.remove_selected(window, cx))))
                             }),
                     )
                     .when_some(self.error.clone(), |el, e| el.child(div().text_sm().text_color(theme.danger).child(e)))
@@ -532,7 +533,7 @@ impl Render for ManageConnections {
                                     .id("conn-rows")
                                     .h(px(380.))
                                     .overflow_y_scroll()
-                                    .when(rows.is_empty(), |el| el.child(div().p_3().text_sm().text_color(theme.muted_foreground).child("No connections here.")))
+                                    .when(rows.is_empty(), |el| el.child(div().p_3().text_sm().text_color(theme.muted_foreground).child(t("No connections here."))))
                                     .children(list),
                             ),
                     ),
