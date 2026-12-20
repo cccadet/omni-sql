@@ -12,7 +12,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState, RopeExt as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::table::{DataTable, TableEvent, TableState};
+use gpui_kit::component::table::{DataTable, TableDelegate as _, TableEvent, TableState};
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _};
 use gpui_kit::*;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -1306,6 +1306,9 @@ impl QueryTab {
         } else {
             div()
                 .id("run")
+                // Drawn by hand, so it names itself to screen readers; the click is their "invoke".
+                .role(Role::Button)
+                .aria_label(t("Run statement or selection (Ctrl+Enter)"))
                 .flex()
                 .items_center()
                 .gap_2()
@@ -1833,6 +1836,11 @@ impl QueryTab {
                             .child(
                                 div().flex_1().min_h_0().child(
                                     DataTable::new(table)
+                                        // The grid's own row count covers one page; the name carries the total.
+                                        .accessibility_label({
+                                            let d = table.read(cx).delegate();
+                                            tr!("Query results, {rows} rows, {columns} columns", rows = d.shown_rows(), columns = d.columns_count(cx))
+                                        })
                                         .stripe(true)
                                         .with_size(if crate::settings::Settings::get(cx).compact { gpui_kit::component::Size::XSmall } else { gpui_kit::component::Size::Small }),
                                 ),
@@ -2004,7 +2012,7 @@ impl QueryTab {
                             .flex_1()
                             .min_w_0()
                             .h_full()
-                            .child(Editor::new(&self.editor).bordered(false).h_full())
+                            .child(Editor::new(&self.editor).aria_label(tr!("SQL editor, {tab}", tab = self.title)).bordered(false).h_full())
                             .children(self.render_cte_lenses(cx)),
                     )
                     .child(minimap),
