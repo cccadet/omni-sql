@@ -84,7 +84,7 @@ impl RiskDialog {
             let _sub = cx.observe(&typed, |_, _, cx| cx.notify());
             Self { engine, connection, environment, risk, object, typed, trust: false, on_confirm, _sub }
         });
-        window.open_dialog(cx, move |dialog, _, _| dialog.title(t("Review destructive SQL")).w(px(560.)).child(view.clone()));
+        window.open_dialog(cx, move |dialog, _, _| dialog.centered().title(t("Review destructive SQL")).w(px(560.)).child(view.clone()));
     }
 
     fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {

@@ -192,6 +192,7 @@ impl ConnectionDialog {
             Mode::Duplicate => t("Duplicate connection"),
         };
         window.open_dialog(cx, move |dialog, _, cx| {
+            let dialog = dialog.centered();
             let busy = form.read(cx).busy;
             let (f1, f2, f3, f4) = (form.clone(), form.clone(), form.clone(), form.clone());
             let on_saved = on_saved.clone();
@@ -416,6 +417,7 @@ fn ask_discard(form: &Entity<ConnectionDialog>, window: &mut Window, cx: &mut Ap
     }
     {
         window.open_alert_dialog(cx, |alert, _, _| {
+            let alert = alert.centered();
             alert.title(t("Discard unsaved changes?")).description(t("The connection details typed here are lost.")).footer(
                 h_flex()
                     .gap_2()

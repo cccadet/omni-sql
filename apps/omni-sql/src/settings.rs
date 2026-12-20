@@ -171,7 +171,7 @@ impl SettingsDialog {
             let _sub = cx.observe(&shortcut, |_, _, cx| cx.notify());
             Self { engine, draft, section: Section::General, dialect, on_saved, shortcut, _sub }
         });
-        window.open_dialog(cx, move |dialog, _, _| dialog.title(t("Settings")).w(px(760.)).child(view.clone()));
+        window.open_dialog(cx, move |dialog, _, _| dialog.centered().title(t("Settings")).w(px(760.)).child(view.clone()));
     }
 
     fn case_picker(id: &'static str, label: &'static str, value: Case, preserve: &'static str, set: fn(&mut FormatOptions, Case), cx: &mut Context<Self>) -> impl IntoElement {

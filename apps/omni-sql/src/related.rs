@@ -15,6 +15,7 @@ pub type OpenSql = Rc<dyn Fn(String, &mut Window, &mut App)>;
 
 pub fn show(title: String, sql: String, rs: ResultSet, open: OpenSql, window: &mut Window, cx: &mut App) {
     window.open_dialog(cx, move |dialog, _, cx| {
+        let dialog = dialog.centered();
         let columns = rs.columns();
         let rows = rs.row_count();
         let muted = cx.theme().muted_foreground;

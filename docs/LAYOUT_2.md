@@ -100,6 +100,14 @@ barra de cima). Junto: "COLUMNS (n)" do explorer traduzido.
 
 ### C. Acabamento
 
+**Feito (2026-12-20)**, conferido no app nos temas claro e escuro: C1 com
+fundo escurecido e todos os diálogos e avisos centralizados; C2 com o
+`primary` do tema em âmbar e texto preto (botões principais, caixas,
+interruptores); C3 com o botão de perigo em vermelho cheio; C5 com os
+motivos de somente leitura como tipos (`omni_sql::NotEditableReason`,
+`omni_engine::NotEditable`) traduzidos na tela. **Recusado pelo usuário:**
+C4 (a faixa vazia à direita da grade não incomoda). **C6:** fica "Online".
+
 | # | O que | Proposta |
 | --- | --- | --- |
 | C1 | Diálogos sem fundo escurecido e abrindo no topo da janela (o de SQL destrutivo fica colado na toolbar); o antigo escurecia e centralizava | Fundo escurecido e diálogos centralizados (`gpui-kit` já tem as duas opções) |

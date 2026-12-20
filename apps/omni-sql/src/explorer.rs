@@ -354,6 +354,7 @@ impl Explorer {
         }
         let this = cx.entity().downgrade();
         window.open_alert_dialog(cx, move |alert, _, _| {
+            let alert = alert.centered();
             let (this, conn) = (this.clone(), conn.clone());
             alert
                 .title(t("Refresh metadata"))
@@ -377,6 +378,7 @@ impl Explorer {
         let roots: Vec<String> = groups.iter().map(|(_, root, _)| root.clone()).collect();
         let this = cx.entity().downgrade();
         window.open_dialog(cx, move |dialog, _, cx| {
+            let dialog = dialog.centered();
             let muted = cx.theme().muted_foreground;
             let (this, conn, roots) = (this.clone(), conn.clone(), roots.clone());
             dialog
@@ -548,6 +550,7 @@ impl Explorer {
         let this = cx.entity().downgrade();
         let engine = self.engine.clone();
         window.open_alert_dialog(cx, move |alert, _, _| {
+            let alert = alert.centered();
             let (this, relation, engine) = (this.clone(), relation.clone(), engine.clone());
             alert
                 .title(tr!("Delete dataset “{name}”?", name = relation))
@@ -610,6 +613,7 @@ impl Explorer {
         let label = self.engine.connection(&conn).map(|c| c.label).unwrap_or_default();
         let this = cx.entity().downgrade();
         window.open_alert_dialog(cx, move |alert, _, _| {
+            let alert = alert.centered();
             let (this, conn) = (this.clone(), conn.clone());
             alert
                 .title(tr!("Delete connection “{name}”?", name = label))

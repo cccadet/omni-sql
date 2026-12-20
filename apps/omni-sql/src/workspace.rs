@@ -93,6 +93,7 @@ impl Workspace {
             Theme::change(if mode == "dark" { ThemeMode::Dark } else { ThemeMode::Light }, Some(window), cx);
         }
         crate::chrome::apply_editor_theme(cx);
+        crate::chrome::apply_brand_colors(cx);
         let explorer = cx.new(|cx| Explorer::new(engine.clone(), window, cx));
         let sub = cx.subscribe_in(&explorer, window, Self::on_explorer);
         let dock = crate::dock::Dock::new(&engine, explorer.clone(), window, cx);
@@ -287,6 +288,7 @@ impl Workspace {
         let (mcp, engine) = (self.mcp.clone(), self.engine.clone());
         let config = McpService::client_config("mcpServers");
         window.open_alert_dialog(cx, move |alert, _, cx| {
+            let alert = alert.centered();
             let (mcp, engine) = (mcp.clone(), engine.clone());
             alert
                 .title(t("Reconfigure your MCP clients"))
@@ -555,6 +557,7 @@ impl Workspace {
         let dark = !cx.theme().mode.is_dark();
         Theme::change(if dark { ThemeMode::Dark } else { ThemeMode::Light }, Some(window), cx);
         crate::chrome::apply_editor_theme(cx);
+        crate::chrome::apply_brand_colors(cx);
         let _ = self.engine.store().set_setting("theme", &if dark { "dark" } else { "light" });
         cx.notify();
     }

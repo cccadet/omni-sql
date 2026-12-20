@@ -51,7 +51,7 @@ impl DumpDialog {
             busy: None,
             message: None,
         });
-        window.open_dialog(cx, move |dialog, _, _| dialog.title(title.clone()).w(px(460.)).child(view.clone()));
+        window.open_dialog(cx, move |dialog, _, _| dialog.centered().title(title.clone()).w(px(460.)).child(view.clone()));
     }
 
     fn run(&mut self, window: &mut Window, cx: &mut Context<Self>) {

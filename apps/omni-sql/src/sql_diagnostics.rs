@@ -98,6 +98,7 @@ impl CodeActionProvider for ConvertAction {
         let original = state.read(cx).text().to_string().get(p.statement.clone()).unwrap_or_default().trim().to_string();
         let title = action.title.clone();
         window.open_dialog(cx, move |dialog, _, cx| {
+            let dialog = dialog.centered();
             let (state, converted, statement) = (state.clone(), converted.clone(), p.statement.clone());
             let block = |label: &str, text: &str, cx: &App| {
                 v_flex()

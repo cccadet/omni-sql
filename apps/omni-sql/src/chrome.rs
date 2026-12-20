@@ -44,6 +44,29 @@ pub fn dialect_icon(dialect: Dialect) -> Icon {
     Icon::new(Lucide::Database).small().text_color(rgb(color))
 }
 
+/// The old app's colors over gpui-kit's theme, after each light/dark change:
+/// an amber primary (black text), a solid red for destructive buttons and a
+/// dim backdrop behind dialogs (the default barely shows on the light theme).
+pub fn apply_brand_colors(cx: &mut App) {
+    let dark = cx.theme().mode.is_dark();
+    gpui_kit::component::Theme::update(cx, |t| {
+        let c = &mut t.colors;
+        c.primary = amber();
+        c.primary_hover = rgb(0xffc94d).into();
+        c.primary_active = rgb(0xe0a21f).into();
+        c.primary_foreground = black();
+        c.button_primary = c.primary;
+        c.button_primary_hover = c.primary_hover;
+        c.button_primary_active = c.primary_active;
+        c.button_primary_foreground = black();
+        c.button_danger = rgb(0xdc2626).into();
+        c.button_danger_hover = rgb(0xef4444).into();
+        c.button_danger_active = rgb(0xb91c1c).into();
+        c.button_danger_foreground = white();
+        c.overlay = black().opacity(if dark { 0.55 } else { 0.4 });
+    });
+}
+
 /// The keywords (SELECT, FROM…) in the old editor's bold amber instead of
 /// the default blue; every other color stays the editor's default. Call
 /// after every theme change.

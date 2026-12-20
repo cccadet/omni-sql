@@ -168,6 +168,7 @@ impl ManageConnections {
             Self { engine, on_action, folder: Folder::All, filter, selected: Vec::new(), new_folder: None, renaming: None, error: None, _subs: subs }
         });
         window.open_dialog(cx, move |dialog, _, _| {
+            let dialog = dialog.centered();
             let v = view.clone();
             dialog
                 .title(t("Manage connections"))
@@ -259,6 +260,7 @@ impl ManageConnections {
         let this = cx.entity().downgrade();
         let on_action = self.on_action.clone();
         window.open_alert_dialog(cx, move |alert, _, _| {
+            let alert = alert.centered();
             let (this, group, on_action) = (this.clone(), group.clone(), on_action.clone());
             alert
                 .title(tr!("Delete folder “{name}”?", name = group.name))
@@ -305,6 +307,7 @@ impl ManageConnections {
         let this = cx.entity().downgrade();
         let on_action = self.on_action.clone();
         window.open_alert_dialog(cx, move |alert, _, _| {
+            let alert = alert.centered();
             let (this, ids, on_action) = (this.clone(), ids.clone(), on_action.clone());
             alert
                 .title(tr!("Remove {count} connections?", count = ids.len()))

@@ -213,6 +213,7 @@ impl ConnectionSwitcher {
             })
             .detach();
         window.open_dialog(cx, move |dialog, _, _| {
+            let dialog = dialog.centered();
             let save = save.clone();
             dialog
                 .title(title)
