@@ -48,9 +48,11 @@ real keyring (Credential Manager, Keychain), not the development file. It is
 opt-in with `OMNI_SQL_OS_KEYRING=1` (and `OMNI_SQL_DEV_KEYRING_FILE` unset),
 because it writes to the user's keyring. On macOS it also reads a password
 written with `security add-generic-password`, as the previous app stored it.
-CI runs it on Windows. The macOS job was taken out on 2026-12-20: it hung on
-the hosted runner (see `docs/NATIVE_ARCHITECTURE.md`, item 25). Linux runners
-have no Secret Service, so it does not run there.
+That item is written with `-T` for the test binary: otherwise reading it opens
+a Keychain access dialog, which nobody answers on a runner. Every keyring call
+in the test fails after 60 s instead of hanging. CI runs it on Windows and on
+macOS (a throwaway unlocked keychain, 5-minute step limit). Linux runners have
+no Secret Service, so it does not run there.
 
 ## Coverage
 

@@ -443,9 +443,11 @@ Para o fim:
     `minisign-verify`; o CLI do Tauri só no workflow, para assinar.
     `.github/workflows/release.yml`, separado do CI: gate de CI no `main`
     (estável), teste do instalador por cima da v0.28.0, assinatura conferida
-    com a chave do app, release, canal beta e WinGet. Não rodou no GitHub
-    ainda; o primeiro release estável depende de `rust-version` estar no
-    `main`.
+    com a chave do app, release, canal beta e WinGet. Rodou no GitHub no PR
+    #84 (2026-12-20, execuções 50559773665 e 50568849336): validação da
+    versão e build/teste do instalador passaram; gate do `main`, publicação e
+    WinGet ficam de fora em PR (não assina nem publica). Falta o primeiro
+    release de verdade, que depende de `rust-version` estar no `main`.
 24. SonarQube (ou outro gate de qualidade/cobertura para Rust).
     **Feito (2026-12-19):** `cargo-llvm-cov` no job Linux do CI (decidido
     pelo usuário), mínimo de 65% de linhas nos crates de núcleo (68% medido),
@@ -456,14 +458,40 @@ Para o fim:
     **Feito em parte (2026-12-19):** MariaDB ao vivo (`live.rs` e
     `live_edit.rs`, fixture na porta 3307, passou contra o MariaDB 11.4);
     keyring real em `omni-store/tests/os_keyring.rs` (opt-in
-    `OMNI_SQL_OS_KEYRING=1`), no CI do Windows. Faltam a autenticação
-    integrada do Windows e a acessibilidade.
-    **Pendente: keyring no macOS.** O job do CI no macOS (Keychain
-    temporário destravado, mais uma senha gravada como o app antigo gravava)
-    travou mais de 1h30 na etapa dos testes na primeira execução (PR #84) e
-    saiu do CI em 2026-12-20, a pedido do usuário. O teste continua em
-    `os_keyring.rs`; falta descobrir o que espera (provável diálogo do
-    Keychain) e voltar com o job e um `timeout-minutes` curto. O app ainda
+    `OMNI_SQL_OS_KEYRING=1`), no CI do Windows.
+    **Autenticação integrada do Windows: fora (decidido pelo usuário em
+    2026-12-20).** O app antigo não tinha; o que ele tinha para SQL Server
+    está no nativo: "Encrypt" (padrão ligado), "Trust server certificate"
+    (certificado autoassinado), `serverName` (nome no certificado, nas
+    opções), e a dica no erro de certificado. O nativo ainda aceita
+    `host\instância`. A integrada existe no driver (usuário e senha vazios ou
+    `integratedSecurity`), mas sem teste ao vivo.
+    **Acessibilidade (2026-12-20), medida com `spikes/gpui/uia-dump.ps1`
+    no app rodando:** a janela já se chama "omni-sql" (título do
+    `TitlebarOptions`); o editor agora tem nome ("SQL editor, Query 1",
+    traduzido); a grade se chama "Query results, N rows, M columns", com o
+    total de linhas carregadas (o `DataTable` só expõe a contagem da página).
+    Achado no caminho: o botão Executar era um `div` sem papel e não aparecia
+    para leitores de tela; agora é `Role::Button` com nome e responde ao
+    Invoke (testado: a consulta roda pela UI Automation). **`GridPattern`
+    não tem solução no app:** o `accesskit_windows` (0.34, usado pelo GPUI
+    0.3, e a 0.35.3 mais recente no registro) não implementa
+    `IGridProvider`; a grade aparece como `DataGrid` só com
+    `SelectionPattern`. Depende do AccessKit.
+    **Keyring no macOS (2026-12-20):** o job travou mais de 1h30 no PR #84
+    e saiu do CI. Causa provável: o item gravado pelo `security` pertence ao
+    `security`, e o binário de teste, ao lê-lo, abre o diálogo de acesso do
+    Keychain, que ninguém responde no runner. O teste agora grava com `-T`
+    (o binário de teste como app confiável, como o "Sempre permitir" de quem
+    vem do app antigo) e cada chamada ao keyring falha após 60 s em vez de
+    travar; o job voltou com `timeout-minutes: 25` (5 nos testes) e o build
+    numa etapa separada. Primeira execução no PR #85: gravar, ler e apagar
+    passou no macOS; ler o item do `security` ainda esperava o diálogo mesmo
+    com `-T`, porque desde o macOS 10.12 o item também tem uma lista de
+    partições (`apple-tool:` só). O teste agora acrescenta o `cdhash` do
+    binário com `set-generic-password-partition-list`, usando a senha do
+    keychain temporário (`OMNI_SQL_KEYCHAIN_PASSWORD`, só no CI). **Passou no
+    PR #85 (2026-12-20, execução 50636640017): os dois testes.** O app ainda
     não é compilado nem lançado para macOS.
 ## Ordem das etapas pendentes
 
@@ -507,6 +535,31 @@ IME/NVDA não será feito.
 11. ~~Testes manuais de IME e NVDA~~: não serão feitos (decidido pelo usuário
     em 2026-12-16).
 12. Itens 19 a 25 de "Lacunas de paridade".
+
+### Até o primeiro release nativo (decidido pelo usuário em 2026-12-20)
+
+O `main` está na v0.28.0 (app Tauri); a `rust-version` contém o `main` inteiro
+(66 commits à frente, nenhum atrás). Ordem:
+
+1. **Feito (2026-12-20):** keyring do macOS verde no CI (item 25).
+2. Layout, item 2: revisão visual contra o app antigo.
+3. README e páginas de usuário (instalação, atalhos, editor) descrevendo o
+   app nativo. Antes do merge: o `pages.yml` publica o site a cada push no
+   `main` que toque `docs/`.
+4. **Beta primeiro:** versão do workspace `0.29.0-beta.1`, tag
+   `v0.29.0-beta.1` na `rust-version` (betas não passam pelo gate do `main`).
+   Vai só para quem marcou "Receive beta versions"; serve para ver uma v0.28
+   instalada se atualizar sozinha para o app nativo.
+5. Versão `0.29.0` e `docs/releases/v0.29.0.md` (link de comparação
+   `v0.28.0...v0.29.0`).
+6. PR `rust-version` → `main` com **merge commit** (não squash, para manter
+   o histórico). Esperar o CI do `main` (integração com bancos reais) verde.
+7. Tag `v0.29.0` no merge commit, no mesmo dia do merge (entre os dois, o
+   site já descreve o app nativo e o download ainda é o Tauri).
+8. Depois: Glama no novo Dockerfile (item 20) e conferir a atualização
+   automática a partir da v0.28.
+
+`GridPattern` (item 25) fica como lacuna do AccessKit, fora desta lista.
 
 ## Executar
 
