@@ -64,6 +64,11 @@ antigo tinha e sumiram) e **acabamento** (diálogos, botões, grade).
 
 ### A. Defeitos (correção direta)
 
+**Feito (2026-12-20)**, conferido no app: A1 com `⋯` (Gerenciar, Importar,
+Exportar) no rodapé; A2 e A3 traduzidos ("1 · TIPO DE BANCO", "2 resultados",
+"1 linha"); A4 com o selo do ambiente; A5 com 260 px no layout padrão e em
+"Restaurar layout" (um layout já salvo mantém a largura dele).
+
 | # | Onde | O que acontece | Correção proposta |
 | --- | --- | --- | --- |
 | A1 | Menu de conexões | O botão "Exportar…" sai do popup e fica por cima do editor (são quatro botões numa linha que cabia dois) | Quebrar a linha ou passar Importar/Exportar para o menu `…` do rodapé |

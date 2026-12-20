@@ -1020,10 +1020,10 @@ impl Render for ConnectionDialog {
         v_flex()
             .gap_3()
             .children(status)
-            .child(Self::section("1 · DATABASE TYPE", cx))
+            .child(Self::section(t("1 · DATABASE TYPE"), cx))
             .child(grid)
             .child(muted(t("Local DuckDB holds the datasets of local analysis (results, files, tables copied for joins).")))
-            .child(Self::section("2 · DETAILS", cx))
+            .child(Self::section(t("2 · DETAILS"), cx))
             .child(
                 h_flex()
                     .gap_3()

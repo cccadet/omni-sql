@@ -491,9 +491,23 @@ impl Render for ConnectionSwitcher {
                             .label(t("New folder"))
                             .on_click(cx.listener(|this, _, window, cx| this.new_folder(window, cx))),
                     )
-                    .child(Button::new("switcher-manage").outline().small().label(t("Manage…")).tooltip(t("Folders, and moving or removing several connections")).on_click(cx.listener(|_, _, _, cx| cx.emit(SwitcherEvent::Manage))))
-                    .child(Button::new("switcher-import").outline().small().label(t("Import…")).on_click(cx.listener(|_, _, _, cx| cx.emit(SwitcherEvent::Import))))
-                    .child(Button::new("switcher-export").ghost().small().label(t("Export…")).on_click(cx.listener(|_, _, _, cx| cx.emit(SwitcherEvent::Export)))),
+                    .child(div().flex_1())
+                    // The rest in a menu: six buttons did not fit the popup.
+                    .child({
+                        let view = cx.entity().downgrade();
+                        Button::new("switcher-more").ghost().small().icon(Icon::new(IconName::Ellipsis)).tooltip(t("More actions")).dropdown_menu(move |menu, _, _| {
+                            let (v1, v2, v3) = (view.clone(), view.clone(), view.clone());
+                            menu.item(PopupMenuItem::new(t("Manage…")).on_click(move |_, _, cx| {
+                                v1.update(cx, |_, cx| cx.emit(SwitcherEvent::Manage)).ok();
+                            }))
+                            .item(PopupMenuItem::new(t("Import…")).on_click(move |_, _, cx| {
+                                v2.update(cx, |_, cx| cx.emit(SwitcherEvent::Import)).ok();
+                            }))
+                            .item(PopupMenuItem::new(t("Export…")).on_click(move |_, _, cx| {
+                                v3.update(cx, |_, cx| cx.emit(SwitcherEvent::Export)).ok();
+                            }))
+                        })
+                    }),
             )
             .child(div().pt_1p5().text_xs().text_color(theme.muted_foreground).child(t("↑↓ move · Enter switch · Esc close")))
     }

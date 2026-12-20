@@ -61,7 +61,7 @@ impl HistoryPanel {
     fn header(&self, e: &HistoryEntry) -> String {
         let when = chrono::DateTime::from_timestamp_millis(e.executed_at)
             .map(|t| t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string())
-            .unwrap_or_else(|| "time unknown".into());
+            .unwrap_or_else(|| t("time unknown").into());
         let conn = e.connection_id.as_ref().and_then(|id| self.engine.connection(id)).map(|c| format!(" · {}", c.label)).unwrap_or_default();
         let outcome = match (&e.error, e.rows) {
             (Some(_), _) => format!("✗ {}", t("failed")),
@@ -69,7 +69,8 @@ impl HistoryPanel {
             (None, None) => "✓".to_string(),
         };
         let lines = e.sql.lines().count().max(1);
-        format!("{when}{conn} · {outcome} · {} ms · {lines} line{}", e.elapsed_ms, if lines == 1 { "" } else { "s" })
+        let lines = if lines == 1 { t("1 line").to_string() } else { tr!("{count} lines", count = lines) };
+        format!("{when}{conn} · {outcome} · {} ms · {lines}", e.elapsed_ms)
     }
 }
 
@@ -146,7 +147,7 @@ impl Render for HistoryPanel {
                             .on_click(cx.listener(|this, _, window, cx| this.clear(window, cx))),
                     ),
             )
-            .child(div().text_xs().text_color(cx.theme().muted_foreground).child(format!("{total} results")))
+            .child(div().text_xs().text_color(cx.theme().muted_foreground).child(if total == 1 { t("1 result").to_string() } else { tr!("{count} results", count = total) }))
             .child(
                 div()
                     .id("history-list")

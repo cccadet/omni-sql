@@ -197,6 +197,8 @@ impl Dock {
         let (explorer, editor, results) = (self.explorer.clone(), self.editor.clone(), self.results.clone());
         self.area.update(cx, |a, cx| {
             a.set_dock(DockPlacement::Left, DockLayout::tabs().panel_view(panel_handle(explorer), cx), window, cx);
+            // The old app's sidebar width: narrower cuts the sync status and the search hint.
+            a.set_dock_size(DockPlacement::Left, px(260.), window, cx);
             a.set_center(
                 DockLayout::v_split()
                     .child(DockLayout::tabs().panel_view(panel_handle(editor), cx), Some(px(400.)))
