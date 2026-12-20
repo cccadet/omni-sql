@@ -86,36 +86,6 @@ jobs:
           path: lcov.info
           if-no-files-found: warn
 
-  # The real macOS Keychain, including a password written as the previous app did.
-  macos-keyring:
-    name: OS keyring (macOS)
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Setup Rust
-        run: rustup show active-toolchain
-      - name: Cache cargo
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: cargo-macos-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
-          restore-keys: cargo-macos-
-      - name: Unlocked keychain
-        # A throwaway default keychain, so no dialog can ask for the login one.
-        run: |
-          security create-keychain -p ci omni-ci.keychain
-          security list-keychains -d user -s omni-ci.keychain
-          security default-keychain -s omni-ci.keychain
-          security unlock-keychain -p ci omni-ci.keychain
-          security set-keychain-settings omni-ci.keychain
-      - name: Keyring tests
-        env:
-          OMNI_SQL_OS_KEYRING: "1"
-        run: cargo test --locked -p omni-store --test os_keyring
-
   jvm:
     name: JDBC bridge (Kotlin)
     runs-on: ubuntu-latest

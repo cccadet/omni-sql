@@ -456,9 +456,15 @@ Para o fim:
     **Feito em parte (2026-12-19):** MariaDB ao vivo (`live.rs` e
     `live_edit.rs`, fixture na porta 3307, passou contra o MariaDB 11.4);
     keyring real em `omni-store/tests/os_keyring.rs` (opt-in
-    `OMNI_SQL_OS_KEYRING=1`), no CI do Windows e num job macOS que também lê
-    uma senha gravada como o app antigo gravava. Faltam a autenticação
+    `OMNI_SQL_OS_KEYRING=1`), no CI do Windows. Faltam a autenticação
     integrada do Windows e a acessibilidade.
+    **Pendente: keyring no macOS.** O job do CI no macOS (Keychain
+    temporário destravado, mais uma senha gravada como o app antigo gravava)
+    travou mais de 1h30 na etapa dos testes na primeira execução (PR #84) e
+    saiu do CI em 2026-12-20, a pedido do usuário. O teste continua em
+    `os_keyring.rs`; falta descobrir o que espera (provável diálogo do
+    Keychain) e voltar com o job e um `timeout-minutes` curto. O app ainda
+    não é compilado nem lançado para macOS.
 ## Ordem das etapas pendentes
 
 Decidida pelo usuário em 2026-12-16: o layout fica por último; o teste de

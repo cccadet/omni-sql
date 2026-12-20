@@ -10,7 +10,7 @@ choosing tests live in [CLAUDE.md](../CLAUDE.md).
 | Commit (optional hooks, `git config core.hooksPath .githooks`) | `git diff --cached --check` (whitespace in what is staged) |
 | Push of a branch (pre-push hook) | `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` |
 | Push of a `v*` tag (pre-push hook) | Only checks that `docs/releases/vX.Y.Z.md` exists in the tagged commit |
-| PR CI | Clippy and tests of the whole workspace on Windows (with the real Credential Manager), core crate tests on Linux with the coverage gate, the macOS Keychain, JDBC bridge tests and jar (Kotlin) |
+| PR CI | Clippy and tests of the whole workspace on Windows (with the real Credential Manager), core crate tests on Linux with the coverage gate, JDBC bridge tests and jar (Kotlin) |
 | CI on `main` | The PR checks plus real database integration |
 
 ## Unit and in-process tests
@@ -48,8 +48,9 @@ real keyring (Credential Manager, Keychain), not the development file. It is
 opt-in with `OMNI_SQL_OS_KEYRING=1` (and `OMNI_SQL_DEV_KEYRING_FILE` unset),
 because it writes to the user's keyring. On macOS it also reads a password
 written with `security add-generic-password`, as the previous app stored it.
-CI runs it on Windows and on macOS (in a throwaway unlocked keychain). Linux
-runners have no Secret Service, so it does not run there.
+CI runs it on Windows. The macOS job was taken out on 2026-12-20: it hung on
+the hosted runner (see `docs/NATIVE_ARCHITECTURE.md`, item 25). Linux runners
+have no Secret Service, so it does not run there.
 
 ## Coverage
 

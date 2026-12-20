@@ -108,8 +108,8 @@ Read [docs/TESTING.md](docs/TESTING.md) before push validation or changing CI.
 
 - The pre-push hook runs clippy (`-D warnings`) and the workspace tests on
   branches; PR CI runs them on Windows, the core crates on Linux (with a
-  `cargo llvm-cov` line-coverage floor), the OS keyring on Windows and macOS
-  and the Kotlin tests. CI on `main` adds real database integration; evidence in
+  `cargo llvm-cov` line-coverage floor), the OS keyring on Windows and the
+  Kotlin tests. CI on `main` adds real database integration; evidence in
   `artifacts/integration` is uploaded even on failure.
 - Releases are Windows only, by `.github/workflows/release.yml` (separate from
   CI) on a `vX.Y.Z` or `vX.Y.Z-beta.N` tag: NSIS installer, portable zip,
