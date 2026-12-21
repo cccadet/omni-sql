@@ -51,8 +51,6 @@ index in `docs/README.md`. The migration plan is `docs/RUST_MIGRATION.md`.
 
 ## Commands
 
-PowerShell setup on this machine: `$env:Path="$env:USERPROFILE\.cargo\bin;$env:Path"`.
-
 - Build/run: `cargo run -p omni-sql-app` (window), `cargo run -p omni-sql-app -- mcp`
 - Lint and tests: `cargo clippy --workspace --all-targets` and `cargo test --workspace`
 - Live database tests: `OMNI_SQL_LIVE=1 cargo test --workspace --test live` (also
@@ -99,7 +97,8 @@ To run the app without touching the user's data, set `OMNI_SQL_DB`,
   state, tool/fixture versions, results/skips and logs. Exclude production secrets/data.
 - In-process tests (engine on SQLite, MCP over its local pipe) are not window →
   engine → database coverage; check UI changes in the running app.
-- Limit local Rust builds to `CARGO_BUILD_JOBS=2` unless the machine allows more.
+- Limit local Rust builds to `CARGO_BUILD_JOBS=2` unless `CLAUDE.local.md` sets a
+  machine-specific value.
   Keep precommit lightweight; when hooks are enabled, let the hook run it.
 
 ## Push and release gates

@@ -43,7 +43,9 @@ layout2.png
 docs/images/tela_settings_formater.png
 .windsurf/
 skills-lock.json
-.claude/
+.claude/worktrees/
+.claude/settings.local.json
+CLAUDE.local.md
 .playwright/
 security-scan-results/
 
