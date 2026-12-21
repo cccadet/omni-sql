@@ -1,7 +1,6 @@
 # SQL editor
 
-The editor is built on Monaco and knows the active connection's dialect and
-metadata. Each tab is bound to one connection, shown in the tab title.
+The editor knows the active connection's dialect and metadata. Each tab is bound to one connection, shown in the tab title.
 
 ![SQL editor walkthrough: schemas, autocomplete, results, and PostgreSQL execution plans](images/release-visuals/omni-sql-demo.gif)
 
@@ -14,9 +13,10 @@ metadata. Each tab is bound to one connection, shown in the tab title.
 | Preview the CTE under the cursor | **Ctrl+Alt+Enter** |
 | Format the SQL | **Ctrl+Alt+L** (configurable) |
 | Save the tab to a `.sql` file | **Ctrl+S** |
+| Show the execution plan | **Ctrl+E** |
+| Cancel the running query | **Ctrl+Shift+C** |
 
-On macOS, use **Cmd** instead of **Ctrl**. Long-running queries can be
-cancelled where the driver supports it, and while omni-sql is in the background
+Long-running queries can be cancelled where the driver supports it, and while omni-sql is in the background
 a query that takes 10 seconds or more shows a desktop notification when it ends.
 
 **Variables:** write `:name` in a statement and omni-sql asks for its value
@@ -30,8 +30,8 @@ omni-sql shows the statements and asks you to confirm. Dropping an object
 requires typing its name. For warning-level statements you can stop the warning
 for one connection.
 
-**History:** every execution is kept in the history panel, where you can search
-it and reopen past SQL.
+**History:** every execution is kept in the history (**History** in the tab's
+toolbar), where you can search it, copy past SQL or open it in a new tab.
 
 ## Completion
 
@@ -45,8 +45,8 @@ writing:
 
 ![Completion listing the columns projected by a CTE](images/CTE_columns.png)
 
-CTE columns are resolved by the bundled JVM sidecar. If it is unavailable,
-completion still works with metadata alone.
+Completion runs inside the app on every keystroke, CTE columns included; it
+needs no extra process.
 
 Refresh a connection's metadata from the sidebar after schema changes.
 
@@ -54,7 +54,8 @@ Refresh a connection's metadata from the sidebar after schema changes.
 
 A **Preview** lens appears above each common table expression. It runs that CTE
 together with the CTEs before it and shows its rows in the results grid, without
-changing the editor text or the history. The usual row limit, cancellation,
+changing the editor text or the history (**Ctrl+Alt+Enter** previews the CTE
+under the cursor). The usual row limit, cancellation,
 variables and safety checks apply. Previews are refused for data-modifying CTEs
 (`INSERT`, `UPDATE`, `DELETE`, `MERGE`) and on MongoDB.
 
@@ -71,9 +72,9 @@ fix that rewrites it for the active database.
 
 ## Formatting
 
-Formatting uses `sql-formatter` with the language of the active dialect. Change
-the shortcut, keyword case, indentation and other options in
-**Settings → SQL formatting**.
+Formatting follows the active dialect. Change keyword, function, type and
+identifier case and the indentation (2 or 4 spaces, or tabs) in
+**Settings → Formatting**.
 
 ## Results
 
@@ -81,19 +82,20 @@ the shortcut, keyword case, indentation and other options in
   the column's type and description.
 - **Export CSV** writes the displayed rows with the delimiter you choose. To
   export every row of a large result, use [local analysis](LOCAL-ANALYSIS.md).
-- Navigate cells with the arrow keys, **Home**/**End** and **Ctrl+Home**/**Ctrl+End**.
+- Navigate cells with the arrow keys, **Home**/**End** and **Page Up**/**Page Down**.
 
 ### Editing rows
 
 When a result comes from a single table with a primary key, cells become
-editable: press **Enter** or **F2** to edit and **Escape** to cancel, or use
-**Add row** to insert one. Edits are held as pending changes until you choose
+editable: double-click a cell to change it (**Enter** keeps the value,
+**Escape** drops it), use the pencil to edit the whole row, or **Add row** to
+insert one. With quick edit on, one click edits a cell. Edits are held as pending changes until you choose
 **Apply** (or **Discard**), and each update must affect exactly one row or it is
 rolled back. Generic JDBC and ODBC results are read-only.
 
 ## Execution plans
 
-**Explain SQL** shows the plan without running the query, where supported:
+**Explain** (**Ctrl+E**) shows the plan without running the query, where supported:
 
 | Database | Plan source |
 | --- | --- |
@@ -105,5 +107,5 @@ rolled back. Generic JDBC and ODBC results are read-only.
 
 ## Appearance
 
-**Settings** offers light and dark themes, a compact density for the grid and
-sidebar, and the interface language (English, Portuguese or Simplified Chinese).
+The header button switches between light and dark themes. **Settings** offers
+the grid density and the interface language (English, Portuguese or Simplified Chinese).

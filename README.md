@@ -11,7 +11,7 @@
   <a href="https://glama.ai/mcp/servers/cccadet/omni-sql"><img src="https://glama.ai/mcp/servers/cccadet/omni-sql/badges/score.svg" alt="cccadet/omni-sql MCP server on Glama" /></a>
 </p>
 
-<p align="center"><sub>Early-stage software · Windows x64, Linux amd64 and macOS Apple Silicon / Intel</sub></p>
+<p align="center"><sub>Early-stage software · Windows 10/11 x64</sub></p>
 
 ## Features
 
@@ -87,32 +87,24 @@ limitations: [Database support](docs/DATABASE-SUPPORT.md).
 
 ## Install
 
-Download your package from the **[latest release](https://github.com/cccadet/omni-sql/releases/latest)**.
-
-The published releases are the previous app (Tauri, React and Node). This branch
-holds its native rewrite in Rust, which has no installer yet; to try it, build it
-from source ([Building](docs/BUILDING.md)).
-
-| Platform | Package |
-| --- | --- |
-| Windows 10/11 x64 | `.exe` installer or `x64-portable.zip` |
-| Debian/Ubuntu amd64 | `.deb` |
-| macOS 15+ Apple Silicon / Intel | `aarch64.dmg` / `x64.dmg` |
-
-On Windows you can also install with [WinGet](https://learn.microsoft.com/windows/package-manager/winget/):
+Download omni-sql for **Windows 10/11 x64** from the **[latest release](https://github.com/cccadet/omni-sql/releases/latest)**:
+the `.exe` installer or the `x64-portable.zip` archive. You can also install it
+with [WinGet](https://learn.microsoft.com/windows/package-manager/winget/):
 
 ```powershell
 winget install cccadet.omni-sql
 ```
 
-Node.js, Java and the ODBC driver manager are bundled; native connections need
-no database client. Release assets include `SHA256SUMS`. Linux ARM, AppImage and
-RPM are not packaged yet.
+omni-sql is a native app written in Rust. Java (for JDBC) is bundled; native
+connections need no database client. Installed copies update themselves, and
+release assets include `SHA256SUMS`. Linux and macOS are not packaged; build
+from source instead ([Building](docs/BUILDING.md)).
 
-macOS builds are ad-hoc signed and not notarized: on first launch use
-**System Settings → Privacy & Security → Open Anyway**. The
-[installation guide](docs/INSTALL.md) covers this, the Windows portable archive,
-where data is stored, and updates.
+Upgrading from v0.28 or earlier replaces the previous app in place and imports
+its connections, tabs, history and settings. MCP clients must be reconfigured
+to run `omni-sql mcp`; the app shows the entry on first start. The
+[installation guide](docs/INSTALL.md) covers the portable archive, beta
+versions, where data is stored, and updates.
 
 > omni-sql is early-stage software. Try it with development data before using it
 > against important environments, and please report unexpected behavior.

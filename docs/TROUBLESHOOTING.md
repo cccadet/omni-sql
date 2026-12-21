@@ -14,7 +14,7 @@
   name and a compatible JDBC URL. `driver-missing`, credential, network and
   SQL-state errors identify the usual causes.
 - ODBC needs a 64-bit driver for the target database; the driver manager alone
-  is not enough. On Linux install `libodbc2` (or `unixodbc`).
+  is not enough.
 
 ### JDBC: Java or the bridge jar is not found
 

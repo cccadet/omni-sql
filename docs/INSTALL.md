@@ -1,11 +1,14 @@
 # Installation
 
-Download the package for your platform from the
+omni-sql is packaged for **Windows 10/11 x64**. Download it from the
 [latest release](https://github.com/cccadet/omni-sql/releases/latest) and verify
-it against the release's `SHA256SUMS` if you want. Node.js, Java and the ODBC
-driver manager are bundled; you do not need a database client. Generic JDBC and
-ODBC connections still need their database drivers
+it against the release's `SHA256SUMS` if you want. Java (for JDBC) is bundled
+and the ODBC driver manager is part of Windows; you do not need a database
+client. Generic JDBC and ODBC connections still need their database drivers
 (see [Database support](DATABASE-SUPPORT.md)).
+
+Linux and macOS are not packaged; you can build the app from source
+([Building](BUILDING.md)). macOS installs of v0.28 stay on that version.
 
 ## Windows
 
@@ -15,35 +18,29 @@ Install from [WinGet](https://learn.microsoft.com/windows/package-manager/winget
 winget install cccadet.omni-sql
 ```
 
-or download the `.exe` installer from the release; WinGet runs the same
-installer. It installs for the current user and provisions the WebView2 runtime
-when it is missing. Installed copies update themselves. Each release is
-submitted to WinGet automatically and usually appears there within a day.
+or download `omni-sql_<version>_x64-setup.exe` from the release; WinGet runs
+the same installer. It installs for the current user in
+`%LOCALAPPDATA%\omni-sql`. Installed copies update themselves: when a new
+version is out, a button in the status bar downloads it, checks its signature
+and installs it. Each release is submitted to WinGet automatically and usually
+appears there within a day.
+
+To try beta versions, turn on **Settings → Receive beta versions**.
 
 The `x64-portable.zip` archive runs without an installer or administrator
 rights. Extract the whole `omni-sql` folder (running it from inside the ZIP does
-not work) and start `omni-sql.exe`. It needs the Microsoft Edge WebView2
-runtime, which Windows 11 and current Windows 10 already include. When an update
-is available, the portable copy opens the release page: close omni-sql, extract
-the new archive and replace the old folder.
+not work) and start `omni-sql.exe`. When an update is available, the portable
+copy opens the release page: close omni-sql, extract the new archive and replace
+the old folder.
 
-## Linux (Debian/Ubuntu amd64)
+## Coming from v0.28 or earlier
 
-Install the `.deb` with `sudo apt install ./omni-sql_<version>_amd64.deb`; `apt`
-pulls in dependencies such as `libodbc2`. Desktop notifications need a
-notification service (GNOME, KDE, Xfce and Cinnamon include one; minimal window
-managers need one such as `dunst` or `mako`).
-
-## macOS 15+
-
-Choose `aarch64.dmg` for Apple Silicon or `x64.dmg` for Intel. Open the disk
-image, drag **omni-sql** to **Applications**, and launch it from there.
-
-The builds use a free ad-hoc signature and are not notarized by Apple. If macOS
-blocks the first launch, open **System Settings → Privacy & Security → Open
-Anyway** and confirm, following
-[Apple's instructions](https://support.apple.com/102445). No Apple account is
-needed.
+The native app replaces the previous one (Tauri) in place: the installer, or
+the automatic update from v0.28, keeps the same folder, shortcut and uninstall
+entry. On first start it imports connections, folders, environments, tabs,
+history, settings and local DuckDB datasets; passwords stay in Windows
+Credential Manager. MCP clients must point to the new command: a dialog on
+first start shows the `mcpServers` entry to use (see [MCP](MCP.md)).
 
 ## Where data is stored
 
@@ -52,14 +49,13 @@ on the same account. On Windows:
 
 | Data | Location |
 | --- | --- |
-| Tabs, history, theme, environments and editor settings | `%LOCALAPPDATA%\dev.omnisql` (WebView storage) |
-| Logs | `%LOCALAPPDATA%\dev.omnisql\logs` |
-| Local DuckDB datasets and runtime cache | `%APPDATA%\dev.omnisql` |
-| Connections and metadata cache | `%USERPROFILE%\.local\share\omni-sql` |
-| Passwords | Windows Credential Manager |
+| Connections, tabs, history, settings and metadata cache | `%APPDATA%\omni-sql\omni-sql.db` |
+| Local DuckDB datasets | `%APPDATA%\omni-sql\analysis` |
+| Passwords | Windows Credential Manager (`dev.omnisql`) |
 
-On Linux and macOS, passwords use the system keyring and the other data lives
-in the platform's application data directories for `dev.omnisql`.
+The previous app's folders (`%LOCALAPPDATA%\dev.omnisql`, `%APPDATA%\dev.omnisql`
+and `%USERPROFILE%\.local\share\omni-sql`) are only read during that first
+import. The app logs to stderr; see [Troubleshooting](TROUBLESHOOTING.md).
 
 Copying the program folder to another machine does not move connections or
 passwords; use **Manage connections → Export** instead (passwords are not

@@ -352,8 +352,8 @@ Desvios e pendências:
   `OMNI_SQL_ODBC_CONNECTION` (item 22). Fora dele, no Linux, o teste ODBC
   continua pulando com aviso sem a variável. Os workflows novos ainda não
   rodaram no GitHub.
-- O README e as páginas de usuário (instalação, atalhos, editor) ainda
-  descrevem o app publicado (Tauri); serão revistas depois do layout.
+- O README e as páginas de usuário descrevem o app nativo desde 2026-12-21
+  (passo 3 de "Até o primeiro release nativo").
 ## Lacunas de paridade com o app antigo (conferência de 2026-12-16)
 
 A lista de etapas acima veio do mapeamento de pacotes do `RUST_MIGRATION.md`,
@@ -546,19 +546,26 @@ O `main` está na v0.28.0 (app Tauri); a `rust-version` contém o `main` inteiro
 (66 commits à frente, nenhum atrás). Ordem:
 
 1. **Feito (2026-12-20):** keyring do macOS verde no CI (item 25).
-2. Layout, item 2: revisão visual contra o app antigo.
-3. README e páginas de usuário (instalação, atalhos, editor) descrevendo o
-   app nativo. Antes do merge: o `pages.yml` publica o site a cada push no
+2. **Feito (2026-12-20):** layout, item 2: revisão visual contra o app
+   antigo ([LAYOUT_2.md](LAYOUT_2.md), PR #86).
+3. **Feito (2026-12-21):** README, páginas de usuário (instalação,
+   atalhos, editor, primeiros passos) e o site descrevendo o app nativo, só
+   Windows. Antes do merge: o `pages.yml` publica o site a cada push no
    `main` que toque `docs/`.
-4. **Beta primeiro:** versão do workspace `0.29.0-beta.1`, tag
-   `v0.29.0-beta.1` na `rust-version` (betas não passam pelo gate do `main`).
+4. **Beta primeiro:** versão do workspace `0.30.0-beta.1`, tag
+   `v0.30.0-beta.1` na `rust-version` (betas não passam pelo gate do `main`).
    Vai só para quem marcou "Receive beta versions"; serve para ver uma v0.28
-   instalada se atualizar sozinha para o app nativo.
-5. Versão `0.29.0` e `docs/releases/v0.29.0.md` (link de comparação
-   `v0.28.0...v0.29.0`).
+   instalada se atualizar sozinha para o app nativo. A versão é 0.30, não
+   0.29 (decidido pelo usuário em 2026-12-21): a tag `v0.29.0-beta.1` já
+   existia, publicada a partir do PR #80 (Arrow Flight SQL por um addon
+   napi-rs no app Tauri), e tags publicadas não se reescrevem. O beta do
+   Flight foi abandonado e o PR #80 fechado; o app nativo não tem Flight,
+   então quem estava nesse beta perde o recurso ao atualizar.
+5. Versão `0.30.0` e `docs/releases/v0.30.0.md` (link de comparação
+   `v0.28.0...v0.30.0`).
 6. PR `rust-version` → `main` com **merge commit** (não squash, para manter
    o histórico). Esperar o CI do `main` (integração com bancos reais) verde.
-7. Tag `v0.29.0` no merge commit, no mesmo dia do merge (entre os dois, o
+7. Tag `v0.30.0` no merge commit, no mesmo dia do merge (entre os dois, o
    site já descreve o app nativo e o download ainda é o Tauri).
 8. Depois: Glama no novo Dockerfile (item 20) e conferir a atualização
    automática a partir da v0.28.

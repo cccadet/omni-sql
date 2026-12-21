@@ -1,28 +1,29 @@
 # Keyboard shortcuts
 
-On macOS, use **Cmd** wherever **Ctrl** appears.
-
 ## Editor
 
 | Shortcut | Action |
 | --- | --- |
-| **Ctrl+Enter** | Run the selection or the statement under the cursor (MongoDB native mode: the command under the cursor; with `/mongo`, convert SQL to native JSON) |
-| **Ctrl+Shift+Enter** | Run every statement in the tab |
+| **Ctrl+Enter** | Run the selection or the statement under the cursor (MongoDB native mode: the command under the cursor) |
+| **Ctrl+Shift+Enter** or **F5** | Run every statement in the tab |
+| **Ctrl+Shift+C** | Cancel the running query |
+| **Ctrl+E** | Show the execution plan of the statement under the cursor |
 | **Ctrl+Alt+Enter** | Preview the CTE under the cursor |
-| **Ctrl+Alt+L** | Format SQL (change it in **Settings → SQL formatting**) |
+| **Ctrl+Alt+L** | Format SQL (options in **Settings → Formatting**) |
+| **Ctrl+.** | Show the dialect quick fix for the statement |
 | **Ctrl+S** | Save the tab to a `.sql` file |
 | **Ctrl+Space** | Show completions |
-| **Ctrl+F** / **Ctrl+H** | Find / replace |
-
-Other Monaco editor shortcuts (multi-cursor, line moves, comments) work as in
-VS Code.
 
 ## Workspace
 
 | Shortcut | Action |
 | --- | --- |
+| **Ctrl+T** | New query tab |
+| **Ctrl+W** | Close the tab |
+| **Ctrl+Tab** | Next tab |
 | **Ctrl+Alt+O** | Open or close the connection switcher |
-| **Ctrl+P** | Search database objects (while the sidebar is open) |
+| **Ctrl+P** | Search database objects |
+| **Ctrl+Q** | Quit |
 
 ## Results grid
 
@@ -30,6 +31,7 @@ VS Code.
 | --- | --- |
 | Arrow keys | Move between cells |
 | **Home** / **End** | First / last column |
-| **Ctrl+Home** / **Ctrl+End** | First / last row |
-| **Enter** or **F2** | Edit the cell (editable results only) |
-| **Escape** | Cancel the edit |
+| **Page Up** / **Page Down** | Move a screen up / down |
+| Double-click | Edit the cell (editable results only) |
+| **Enter** / **Escape** | Keep / drop the cell's new value |
+| **Escape** | Clear the selection |

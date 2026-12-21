@@ -11,8 +11,7 @@ You do not need a database to start.
    the preview and the delimiter, then confirm.
 2. The file becomes a table in the **Local DuckDB** workspace, listed in the
    sidebar.
-3. In the **Local DuckDB** SQL tab, write a query and press **Ctrl+Enter**
-   (**Cmd+Enter** on macOS):
+3. In the **Local DuckDB** SQL tab, write a query and press **Ctrl+Enter**:
 
    ```sql
    SELECT region, count(*) AS orders, sum(total) AS revenue
@@ -45,7 +44,7 @@ completion knows your tables and columns. Connection options are covered in
   **Ctrl+Shift+Enter** runs every statement in the tab.
 - Results appear below the editor. Filter, sort, page and export them, and
   raise the **Row limit** in the toolbar when you need more rows.
-- **Explain SQL** shows the execution plan where the database supports it.
+- **Explain** (**Ctrl+E**) shows the execution plan where the database supports it.
 - Statements that can remove data (`DROP`, `TRUNCATE`, `DELETE` without
   `WHERE`, …) ask for confirmation first.
 
