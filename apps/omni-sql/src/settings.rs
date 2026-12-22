@@ -59,6 +59,15 @@ pub(crate) fn legacy<T: DeserializeOwned>(engine: &Engine, key: &str) -> Option<
     serde_json::from_str(&raw).ok().or_else(|| serde_json::from_value(serde_json::Value::String(raw)).ok())
 }
 
+/// Whether betas are offered: the saved choice, or else whether the running
+/// app is a beta, so whoever installs one keeps receiving the next.
+fn receives_betas(saved: Option<&str>, version: &str) -> bool {
+    match saved {
+        Some(channel) => channel == "beta",
+        None => crate::update::Version::parse(version).is_some_and(|v| v.is_beta()),
+    }
+}
+
 impl Settings {
     pub fn load(engine: &Engine) -> Self {
         let s = engine.store();
@@ -78,9 +87,13 @@ impl Settings {
                 .or_else(|| Some(legacy::<serde_json::Value>(engine, "formatterSettings")?.get("keybinding")?.as_str()?.to_string()))
                 .filter(|k| shortcut_keystrokes(k).is_some())
                 .unwrap_or_else(|| DEFAULT_FORMAT_SHORTCUT.to_string()),
-            beta_updates: s.setting::<String>(UPDATE_CHANNEL).or_else(|| legacy(engine, "updateChannel")).is_some_and(|c| c == "beta"),
+            beta_updates: receives_betas(Self::saved_channel(engine).as_deref(), crate::update::CURRENT),
             language: crate::i18n::load(engine),
         }
+    }
+
+    fn saved_channel(engine: &Engine) -> Option<String> {
+        engine.store().setting::<String>(UPDATE_CHANNEL).or_else(|| legacy(engine, "updateChannel"))
     }
 
     fn save(&self, engine: &Engine) -> anyhow::Result<()> {
@@ -92,7 +105,11 @@ impl Settings {
         s.set_setting(DESKTOP_NOTIFICATIONS, &self.desktop_notifications)?;
         s.set_setting(WORD_SUGGESTIONS, &self.word_suggestions)?;
         s.set_setting(FORMAT_SHORTCUT, &self.format_shortcut)?;
-        s.set_setting(UPDATE_CHANNEL, &if self.beta_updates { "beta" } else { "stable" })?;
+        // Only a choice is kept: the default of a beta must not follow the
+        // user to the stable version.
+        if self.beta_updates != receives_betas(Self::saved_channel(engine).as_deref(), crate::update::CURRENT) {
+            s.set_setting(UPDATE_CHANNEL, &if self.beta_updates { "beta" } else { "stable" })?;
+        }
         s.set_setting(crate::i18n::SETTING, &self.language.tag())?;
         Ok(())
     }
@@ -407,5 +424,18 @@ impl Render for SettingsDialog {
                         (this.on_saved)(window, cx);
                     }))),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::receives_betas;
+
+    #[test]
+    fn betas_are_offered_to_beta_users_unless_they_chose_otherwise() {
+        assert!(receives_betas(None, "0.30.0-beta.2"));
+        assert!(!receives_betas(None, "0.30.0"));
+        assert!(!receives_betas(Some("stable"), "0.30.0-beta.2"));
+        assert!(receives_betas(Some("beta"), "0.30.0"));
     }
 }
