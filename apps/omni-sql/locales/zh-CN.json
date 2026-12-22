@@ -1,4 +1,11 @@
 {
+  " (Ctrl+. to convert)": "（按 Ctrl+. 转换）",
+  "{function} does not exist in {to}. Possible conversion {from} → {to}: {portable}.": "{to} 中不存在 {function}。可转换 {from} → {to}：{portable}。",
+  "The database rejected the syntax; possible conversion {from} → {to}.": "数据库拒绝了该语法；可转换 {from} → {to}。",
+  "key": "主键",
+  "Discard pending changes?": "放弃待应用的更改？",
+  "Changes in the grid not applied yet: {count}. They will be lost.": "网格中尚未应用的更改：{count} 项。这些更改将会丢失。",
+  "the edit would change {affected} rows instead of {expected}; nothing was changed (is the result out of date?)": "此编辑将更改 {affected} 行，而不是 {expected} 行；未做任何更改（结果是否已过期？）",
   " (beta)": "（测试版）",
   " (memory limit reached; more rows on the server)": "（已达内存上限；服务器上还有更多行）",
   " (row limit reached)": "（已达行数限制）",

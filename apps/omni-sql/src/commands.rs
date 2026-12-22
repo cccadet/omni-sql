@@ -103,7 +103,7 @@ impl CommandLibrary {
             });
             CommandLibrary { dialect, search, category: None, insert, _sub: sub }
         });
-        window.open_dialog(cx, move |dialog, _, _| dialog.centered().title(t("Command library")).w(px(820.)).child(view.clone()));
+        window.open_dialog(cx, move |dialog, _, _| dialog.centered().on_ok(crate::chrome::enter_keeps_open).title(t("Command library")).w(px(820.)).child(view.clone()));
     }
 }
 

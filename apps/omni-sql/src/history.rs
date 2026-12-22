@@ -39,7 +39,7 @@ impl HistoryPanel {
             panel.reload(cx);
             panel
         });
-        window.open_dialog(cx, move |dialog, _, _| dialog.centered().title(t("History")).w(px(760.)).child(panel.clone()));
+        window.open_dialog(cx, move |dialog, _, _| dialog.centered().on_ok(crate::chrome::enter_keeps_open).title(t("History")).w(px(760.)).child(panel.clone()));
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {

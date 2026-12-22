@@ -84,7 +84,27 @@ impl RiskDialog {
             let _sub = cx.observe(&typed, |_, _, cx| cx.notify());
             Self { engine, connection, environment, risk, object, typed, trust: false, on_confirm, _sub }
         });
-        window.open_dialog(cx, move |dialog, _, _| dialog.centered().title(t("Review destructive SQL")).w(px(560.)).child(view.clone()));
+        window.open_dialog(cx, move |dialog, _, _| {
+            let form = view.clone();
+            dialog
+                .centered()
+                .title(t("Review destructive SQL"))
+                .w(px(560.))
+                // Enter runs only what was confirmed by typing the object's name.
+                .on_ok(move |_, window, cx| {
+                    form.update(cx, |f, cx| {
+                        if f.object.is_some() && f.can_run(cx) {
+                            f.confirm(window, cx);
+                        }
+                    });
+                    false
+                })
+                .child(view.clone())
+        });
+    }
+
+    fn can_run(&self, cx: &App) -> bool {
+        self.object.as_ref().is_none_or(|o| *self.typed.read(cx).value() == *o.as_str())
     }
 
     fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -105,8 +125,7 @@ impl RiskDialog {
 impl Render for RiskDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let critical = self.risk.level() == RiskLevel::Critical;
-        let typed = self.typed.read(cx).value().to_string();
-        let can_run = self.object.as_ref().is_none_or(|o| typed == *o);
+        let can_run = self.can_run(cx);
         let theme = cx.theme();
         let findings = self.risk.findings.iter().map(|f| {
             let color = if f.level == RiskLevel::Critical { theme.danger } else { theme.warning };

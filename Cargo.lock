@@ -6611,6 +6611,7 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "chrono",
+ "dirs 6.0.0",
  "embed-resource",
  "futures",
  "gpui-kit",

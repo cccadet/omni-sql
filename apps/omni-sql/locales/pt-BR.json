@@ -1,4 +1,11 @@
 {
+  " (Ctrl+. to convert)": " (Ctrl+. para converter)",
+  "{function} does not exist in {to}. Possible conversion {from} → {to}: {portable}.": "{function} não existe no {to}. Conversão possível {from} → {to}: {portable}.",
+  "The database rejected the syntax; possible conversion {from} → {to}.": "O banco recusou a sintaxe; conversão possível {from} → {to}.",
+  "key": "chave",
+  "Discard pending changes?": "Descartar alterações pendentes?",
+  "Changes in the grid not applied yet: {count}. They will be lost.": "Alterações da grade ainda não aplicadas: {count}. Elas serão perdidas.",
+  "the edit would change {affected} rows instead of {expected}; nothing was changed (is the result out of date?)": "a edição mudaria {affected} linhas em vez de {expected}; nada foi alterado (o resultado está desatualizado?)",
   " (beta)": " (beta)",
   " (memory limit reached; more rows on the server)": " (limite de memória atingido; há mais linhas no servidor)",
   " (row limit reached)": " (limite de linhas atingido)",

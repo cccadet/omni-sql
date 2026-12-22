@@ -52,7 +52,7 @@ impl CsvOptions {
             this.reload(window, cx);
             this
         });
-        window.open_dialog(cx, move |dialog, _, _| dialog.centered().title(title).w(px(760.)).child(view.clone()));
+        window.open_dialog(cx, move |dialog, _, _| dialog.centered().on_ok(crate::chrome::enter_keeps_open).title(title).w(px(760.)).child(view.clone()));
     }
 
     fn delimiter(&self, cx: &App) -> String {

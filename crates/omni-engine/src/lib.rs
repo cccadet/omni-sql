@@ -90,6 +90,21 @@ impl std::fmt::Display for NotEditable {
     }
 }
 
+/// An edit matched another number of rows than it should; nothing was kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditConflict {
+    pub affected: u64,
+    pub expected: u64,
+}
+
+impl std::fmt::Display for EditConflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the edit would change {} rows instead of {}; nothing was changed (is the result out of date?)", self.affected, self.expected)
+    }
+}
+
+impl std::error::Error for EditConflict {}
+
 /// How an editable result maps to its table.
 #[derive(Debug, Clone)]
 pub struct EditableResult {
@@ -800,7 +815,7 @@ impl Engine {
                         Ok(()) => {
                             let affected = rs.rows_affected().unwrap_or(0);
                             if affected != *expected {
-                                failure = Some(anyhow!("the edit would change {affected} rows instead of {expected}; nothing was changed (is the result out of date?)"));
+                                failure = Some(EditConflict { affected, expected: *expected }.into());
                             }
                         }
                     }

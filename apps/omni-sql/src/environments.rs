@@ -172,7 +172,7 @@ impl EnvironmentsDialog {
             let rows = list.iter().map(|e| Row { id: e.id.clone(), name: cx.new(|cx| InputState::new(window, cx).default_value(e.name())), color: e.color }).collect();
             Self { engine, rows, on_saved }
         });
-        window.open_dialog(cx, move |dialog, _, _| dialog.centered().title(t("Environments")).w(px(560.)).child(view.clone()));
+        window.open_dialog(cx, move |dialog, _, _| dialog.centered().on_ok(crate::chrome::enter_keeps_open).title(t("Environments")).w(px(560.)).child(view.clone()));
     }
 
     fn usage(&self, id: &str, cx: &App) -> usize {

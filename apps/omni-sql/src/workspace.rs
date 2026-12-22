@@ -53,6 +53,9 @@ pub struct Workspace {
     dock: crate::dock::Dock,
     tabs: Vec<Entity<QueryTab>>,
     active: usize,
+    tab_scroll: ScrollHandle,
+    /// The active tab and the number of tabs last brought into view.
+    revealed: std::cell::Cell<Option<(usize, usize)>>,
     focus: FocusHandle,
     save_pending: bool,
     mcp: Entity<McpService>,
@@ -100,12 +103,21 @@ impl Workspace {
         let bounds = crate::dock::keep_window_bounds(engine.clone(), window, cx);
         let switcher = cx.new(|cx| crate::connection_switcher::ConnectionSwitcher::new(engine.clone(), window, cx));
         let switcher_sub = cx.subscribe_in(&switcher, window, Self::on_switcher);
+        // What had the focus is gone (a menu, a dialog opened from one): without
+        // a focused element no shortcut would work.
+        let focus_lost = cx.on_focus_lost(window, |this, window, cx| {
+            if !window.has_active_dialog(cx) {
+                this.focus_active(window, cx);
+            }
+        });
         let mut this = Self {
             engine: engine.clone(),
             explorer,
             dock,
             tabs: vec![],
             active: 0,
+            tab_scroll: ScrollHandle::new(),
+            revealed: Default::default(),
             focus: cx.focus_handle(),
             save_pending: false,
             mcp: Self::start_mcp(&engine, window, cx),
@@ -115,10 +127,14 @@ impl Workspace {
             switcher,
             switcher_open: false,
             update: UpdateState::None,
-            _subs: vec![sub, bounds, switcher_sub],
+            _subs: vec![sub, bounds, switcher_sub, focus_lost],
         };
         this.start_update_checks(cx);
-        cx.defer_in(window, |this, window, cx| this.mcp_reconfigure_notice(window, cx));
+        cx.defer_in(window, |this, window, cx| {
+            // Typing and shortcuts work right after opening.
+            this.focus_active(window, cx);
+            this.mcp_reconfigure_notice(window, cx);
+        });
         cx.defer_in(window, |this, _, cx| {
             let workspace = cx.entity();
             this.dock.follow(&workspace, cx);
@@ -481,6 +497,22 @@ impl Workspace {
         if ix >= self.tabs.len() {
             return;
         }
+        let asked = {
+            let (this, tab) = (cx.entity().downgrade(), self.tabs[ix].clone());
+            let closing = tab.entity_id();
+            let go = std::rc::Rc::new(move |window: &mut Window, cx: &mut App| {
+                this.update(cx, |this, cx| {
+                    if let Some(ix) = this.tabs.iter().position(|t| t.entity_id() == closing) {
+                        this.close_tab_at(ix, window, cx);
+                    }
+                })
+                .ok();
+            });
+            tab.update(cx, |t, cx| t.ask_discard(go, window, cx))
+        };
+        if asked {
+            return;
+        }
         let tab = self.tabs.remove(ix);
         let (id, conn) = {
             let t = tab.read(cx);
@@ -818,6 +850,7 @@ impl Workspace {
         gpui_kit::component::popover::Popover::new("connection-switcher")
             .anchor(Anchor::TopLeft)
             .open(self.switcher_open)
+            .track_focus(&self.switcher.read(cx).search_focus(cx))
             .on_open_change(move |open, window, cx| {
                 let open = *open;
                 view.update(cx, |this, cx| this.set_switcher_open(open, window, cx)).ok();
@@ -910,6 +943,10 @@ impl Workspace {
     fn render_tabs(&self, active: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let amber = crate::chrome::amber();
+        let shown = Some((active, self.tabs.len()));
+        if self.revealed.replace(shown) != shown {
+            self.tab_scroll.scroll_to_item(active);
+        }
         let renaming = self.renaming.as_ref().map(|(i, input, _)| (*i, input.clone()));
         let tabs = self.tabs.iter().enumerate().map(|(i, t)| {
             let t = t.read(cx);
@@ -978,7 +1015,7 @@ impl Workspace {
             .bg(theme.title_bar)
             .border_b_1()
             .border_color(theme.border)
-            .child(h_flex().id("query-tabs").h_full().min_w_0().overflow_x_scroll().children(tabs))
+            .child(h_flex().id("query-tabs").h_full().min_w_0().overflow_x_scroll().track_scroll(&self.tab_scroll).children(tabs))
             .child(
                 div().px_1().child(
                     Button::new("new-tab")

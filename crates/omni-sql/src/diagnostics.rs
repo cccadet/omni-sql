@@ -23,6 +23,8 @@ pub struct SqlDiagnostic {
     /// Byte range in the text that was checked.
     pub range: Range<usize>,
     pub message: String,
+    /// The function to use instead, when a function is missing.
+    pub portable: Option<&'static str>,
     pub severity: Severity,
     pub source_dialect: Dialect,
     /// The checked text converted to the connection's dialect.
@@ -99,6 +101,7 @@ pub fn function_diagnostics(sql: &str, target: Dialect) -> Vec<SqlDiagnostic> {
         out.push(SqlDiagnostic {
             range: t.start..t.end,
             message: format!("{} does not exist in {}. Possible conversion {} → {}: {portable}.", &sql[t.start..t.end], target.label(), source.label(), target.label()),
+            portable: Some(portable),
             severity: Severity::Error,
             source_dialect: source,
             converted,
@@ -139,6 +142,7 @@ pub fn syntax_error_diagnostic(sql: &str, target: Dialect, error: &str) -> Optio
     Some(SqlDiagnostic {
         range: 0..sql.len(),
         message: format!("The database rejected the syntax; possible conversion {} → {}.", source.label(), target.label()),
+        portable: None,
         severity: Severity::Info,
         source_dialect: source,
         converted: Some(converted),
