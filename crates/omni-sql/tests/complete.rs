@@ -171,6 +171,32 @@ fn oracle_cte_columns_are_not_quoted() {
 }
 
 #[test]
+fn dialect_functions_complete() {
+    assert!(labels("SELECT date_tr| FROM orders").contains(&"DATE_TRUNC".to_string()));
+    let mssql = complete("SELECT datep", 12, Dialect::SqlServer, &catalog());
+    assert!(mssql.items.iter().any(|i| i.label == "DATEPART"));
+    assert!(!labels("SELECT datep|").contains(&"DATEPART".to_string()));
+}
+
+#[test]
+fn strings_and_comments_offer_nothing() {
+    for sql in ["SELECT * FROM users WHERE name = 'na|'", "SELECT * FROM users WHERE name = 'na|", "SELECT * FROM users -- na|", "SELECT /* na| */ id FROM users"] {
+        assert_eq!(labels(sql), Vec::<String>::new(), "{sql}");
+    }
+    assert!(!labels("SELECT * FROM users WHERE name = 'it''s' AND |").is_empty());
+    assert!(!labels("/* note */|").is_empty());
+}
+
+#[test]
+fn insert_lists_the_columns_left() {
+    assert_eq!(labels("INSERT INTO users (|) VALUES (1)"), ["id", "name", "email", "created_at"]);
+    assert_eq!(labels("INSERT INTO public.users (id, email, |"), ["name", "created_at"]);
+    assert_eq!(labels("INSERT INTO users (id, em|)"), ["email"]);
+    assert_eq!(inserts("INSERT INTO \"Mixed\" (|)"), ["\"Value\""]);
+    assert!(!labels("INSERT INTO users (id) SELECT | FROM orders").contains(&"email".to_string()));
+}
+
+#[test]
 fn statement_boundaries_isolate_scope() {
     let l = labels("SELECT * FROM orders;\nSELECT u.| FROM users u");
     assert_eq!(l, vec!["created_at", "email", "id", "name"]);

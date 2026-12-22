@@ -136,6 +136,10 @@ services/jvm-sidecar        só JDBC, por stdio
   O caminho combinado do app antigo (filtro empurrado para o Mongo por
   `mongoSqlSourcePlan` e só os documentos filtrados no DuckDB) não foi
   portado: `Sources::mongo_source` devolve `None` e a extensão lê a coleção.
+  A extensão devolve 0 para Decimal128 dentro de listas: as coleções lidas
+  viram views no catálogo em memória `mongo`, e essas listas são lidas como
+  VARIANT e convertidas (`create_mongo_views`). A extensão só existe para
+  certas versões do DuckDB: conferir antes de subir a versão.
   Visão de documentos (árvore) fica para o layout.
 
 ## Análise local (DuckDB e S3)

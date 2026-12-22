@@ -131,6 +131,19 @@ fn analysis_through_the_engine() {
         "mongo sql",
     );
     assert_eq!(texts(&rs), [["first"]]);
+    // Decimal128 inside lists, optional fields and nested documents.
+    query(&engine, &mongo, r#"{"database": "omni_test", "collection": "analysis_decimals", "operation": "deleteMany", "filter": {}}"#);
+    for document in [
+        r#"{"_id": 1, "buyer": {"home": {"city": "Recife"}}, "buyer_id": 7, "items": [{"price": {"$numberDecimal": "29.99"}, "note": "x"}, {"price": {"$numberDecimal": "0.01"}}], "rates": [{"$numberDecimal": "1.5"}]}"#,
+        r#"{"_id": 2, "buyer_id": 8, "items": [], "rates": null}"#,
+    ] {
+        query(&engine, &mongo, &format!(r#"{{"database": "omni_test", "collection": "analysis_decimals", "operation": "insertOne", "document": {document}}}"#));
+    }
+    let sql = "WITH d AS (SELECT * FROM omni_test.analysis_decimals WHERE _id = 1) SELECT buyer_id, buyer_home_city, list_sum([i.price FOR i IN items])::DECIMAL(9, 2)::VARCHAR, items[2].note, rates[1]::VARCHAR FROM d";
+    let rs = wait(engine.run_mongo_sql(&mongo, sql, Arc::new(|| {})), "mongo decimals");
+    assert_eq!(texts(&rs), [["7", "Recife", "30.00", "", "1.5"]]);
+    let rs = wait(engine.run_mongo_sql(&mongo, "SELECT count(*) FROM omni_test.analysis_decimals", Arc::new(|| {})), "mongo count");
+    assert_eq!(texts(&rs), [["2"]]);
     let refused = engine.run_mongo_sql(&mongo, "DELETE FROM omni_test.analysis_items", Arc::new(|| {}));
     let deadline = Instant::now() + Duration::from_secs(30);
     while !refused.results.lock().last().is_some_and(|r| r.state().is_finished()) {

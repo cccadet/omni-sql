@@ -58,6 +58,12 @@ async fn postgres() {
     exercise(config(Dialect::Postgres, "127.0.0.1:5432/omni_test", "omni"), "omni", &sql, "public").await;
 }
 
+async fn error_of(config: ConnectionConfig, password: &str, sql: &str) -> String {
+    let driver = omni_drivers::driver_for(config.dialect).unwrap();
+    let mut c = driver.connect(&ConnectParams { config, password: Some(password.into()) }).await.unwrap();
+    format!("{:#}", c.execute(sql, &ResultSet::new(sql), &CancellationToken::new()).await.unwrap_err())
+}
+
 #[tokio::test]
 async fn mysql() {
     if !live() {
@@ -67,6 +73,9 @@ async fn mysql() {
                select 2, 'dois', cast(12345678901234.56 as decimal(20,2)), null union all \
                select 3, 'três', cast(0 as decimal(20,2)), null order by n";
     exercise(config(Dialect::MySql, "127.0.0.1:3306/omni_test", "omni"), "omni", sql, "omni_test").await;
+    // The server's message, once.
+    let e = error_of(config(Dialect::MySql, "127.0.0.1:3306/omni_test", "omni"), "omni", "selec 1").await;
+    assert_eq!(e.matches("You have an error").count(), 1, "{e}");
 }
 
 /// The same mysql_async driver against the MariaDB fixture (port 3307).
@@ -102,6 +111,8 @@ async fn oracle() {
                select 3, 'três', 0, null from dual) order by n";
     let config = config(Dialect::Oracle, "127.0.0.1:1521/XEPDB1", "omni");
     exercise(config.clone(), "omni", sql, "OMNI").await;
+    let e = error_of(config.clone(), "omni", "select dummy\nfrom dual where dummy = 'X' and").await;
+    assert!(e.contains("ORA-00936") && e.contains("line 2"), "{e}");
 
     // Cancel interrupts the call on the same session (break marker, as
     // node-oracledb's break()): the fixture user lacks ALTER SYSTEM, so a

@@ -741,6 +741,100 @@ const BUILTIN_FUNCTIONS: &[&str] = &[
     "RTRIM", "SUBSTRING", "SUM", "TRIM", "UPPER",
 ];
 
+/// Functions of one database (or a few) that people write often.
+fn dialect_functions(d: Dialect) -> &'static [&'static str] {
+    match d {
+        Dialect::Postgres => &[
+            "AGE", "ARRAY_AGG", "ARRAY_LENGTH", "CEILING", "DATE_BIN", "DATE_PART", "DATE_TRUNC", "FIRST_VALUE", "FORMAT", "GENERATE_SERIES",
+            "GEN_RANDOM_UUID", "GREATEST", "INITCAP", "JSONB_AGG", "JSONB_BUILD_OBJECT", "JSONB_ARRAY_ELEMENTS", "JSON_AGG", "JSON_BUILD_OBJECT",
+            "LAST_VALUE", "LEAST", "LPAD", "MAKE_DATE", "MD5", "MOD", "NOW", "NTILE", "PERCENTILE_CONT", "POSITION", "POWER", "RANDOM",
+            "REGEXP_MATCHES", "REGEXP_REPLACE", "RPAD", "SPLIT_PART", "SQRT", "STRING_AGG", "STRPOS", "TO_CHAR", "TO_DATE", "TO_NUMBER",
+            "TO_TIMESTAMP", "TRUNC", "UNNEST",
+        ],
+        Dialect::MySql | Dialect::MariaDb => &[
+            "CHAR_LENGTH", "CONCAT_WS", "CONVERT", "CURDATE", "CURTIME", "DATE", "DATEDIFF", "DATE_ADD", "DATE_FORMAT", "DATE_SUB", "DAY",
+            "DAYOFWEEK", "FIELD", "FIND_IN_SET", "FIRST_VALUE", "FORMAT", "FROM_UNIXTIME", "GREATEST", "GROUP_CONCAT", "HOUR", "IF", "IFNULL",
+            "INSTR", "JSON_ARRAY", "JSON_ARRAYAGG", "JSON_EXTRACT", "JSON_OBJECT", "JSON_UNQUOTE", "LAST_DAY", "LAST_INSERT_ID", "LAST_VALUE",
+            "LEAST", "LEFT", "LOCATE", "LPAD", "MD5", "MINUTE", "MOD", "MONTH", "NOW", "NTILE", "POWER", "QUARTER", "RAND", "REGEXP_REPLACE",
+            "RIGHT", "RPAD", "SQRT", "STR_TO_DATE", "SUBSTRING_INDEX", "TIMESTAMPDIFF", "TRUNCATE", "UNIX_TIMESTAMP", "UUID", "WEEK", "YEAR",
+        ],
+        Dialect::SqlServer => &[
+            "CEILING", "CHARINDEX", "CHOOSE", "CONCAT_WS", "CONVERT", "COUNT_BIG", "DATALENGTH", "DATEADD", "DATEDIFF", "DATEFROMPARTS", "DATENAME",
+            "DATEPART", "DATETRUNC", "DAY", "DB_NAME", "EOMONTH", "FIRST_VALUE", "FORMAT", "GETDATE", "GETUTCDATE", "IIF", "ISDATE", "ISNULL",
+            "ISNUMERIC", "JSON_QUERY", "JSON_VALUE", "LAST_VALUE", "LEFT", "LEN", "MONTH", "NEWID", "NTILE", "OBJECT_ID", "OPENJSON", "PARSENAME",
+            "PATINDEX", "POWER", "RAND", "REPLICATE", "REVERSE", "RIGHT", "SCOPE_IDENTITY", "SQRT", "STRING_AGG", "STRING_SPLIT", "STUFF",
+            "SYSDATETIME", "TRY_CAST", "TRY_CONVERT", "YEAR",
+        ],
+        Dialect::Oracle => &[
+            "ADD_MONTHS", "DECODE", "FIRST_VALUE", "GREATEST", "INITCAP", "INSTR", "JSON_OBJECT", "JSON_VALUE", "LAST_DAY", "LAST_VALUE", "LEAST",
+            "LISTAGG", "LPAD", "MOD", "MONTHS_BETWEEN", "NEXT_DAY", "NTILE", "NVL", "NVL2", "POWER", "RATIO_TO_REPORT", "REGEXP_LIKE",
+            "REGEXP_REPLACE", "REGEXP_SUBSTR", "RPAD", "SQRT", "SUBSTR", "SYSTIMESTAMP", "SYS_CONTEXT", "SYS_GUID", "TO_CHAR", "TO_CLOB",
+            "TO_DATE", "TO_NUMBER", "TO_TIMESTAMP", "TRUNC",
+        ],
+        Dialect::Sqlite => &[
+            "CHANGES", "DATE", "DATETIME", "FIRST_VALUE", "GROUP_CONCAT", "HEX", "IFNULL", "IIF", "INSTR", "JSON_ARRAY", "JSON_EACH",
+            "JSON_EXTRACT", "JSON_OBJECT", "JULIANDAY", "LAST_INSERT_ROWID", "LAST_VALUE", "NTILE", "PRINTF", "RANDOM", "STRFTIME", "SUBSTR",
+            "TIME", "TOTAL", "TYPEOF", "UNIXEPOCH",
+        ],
+        Dialect::DuckDb | Dialect::S3 | Dialect::MongoDb => &[
+            "APPROX_COUNT_DISTINCT", "ARG_MAX", "ARG_MIN", "ARRAY_AGG", "DATE_DIFF", "DATE_PART", "DATE_TRUNC", "EPOCH", "FIRST", "GREATEST",
+            "HASH", "JSON_EXTRACT", "LAST", "LEAST", "LEN", "LIST", "LIST_CONTAINS", "LIST_FILTER", "LIST_SUM", "LIST_TRANSFORM", "MEDIAN",
+            "MOD", "NOW", "QUANTILE_CONT", "RANGE", "REGEXP_EXTRACT", "REGEXP_MATCHES", "REGEXP_REPLACE", "SPLIT_PART", "STRFTIME",
+            "STRING_AGG", "STRPTIME", "STRUCT_PACK", "TODAY", "TRY_CAST", "TYPEOF", "UNNEST",
+        ],
+        _ => &[],
+    }
+}
+
+/// Whether the cursor is inside a comment or a string, where names mean
+/// nothing. Dollar-quoted strings hold code, so they do not count.
+fn inside_text(t: &Token, cursor: usize) -> bool {
+    let closed = match t.kind {
+        TokenKind::Comment => t.text.starts_with("/*") && t.text.len() > 3 && t.text.ends_with("*/"),
+        TokenKind::String if !t.text.starts_with('$') => {
+            // An odd number of quotes means the closing one is still missing.
+            let Some(quote) = t.text.chars().find(|c| matches!(c, '\'' | '"')) else { return false };
+            t.text.ends_with(quote) && t.text.matches(quote).count() % 2 == 0
+        }
+        _ => return false,
+    };
+    t.start < cursor && (cursor < t.end || cursor == t.end && !closed)
+}
+
+/// Inside the column list of `INSERT INTO table (…)`: the table's columns
+/// not listed yet.
+fn insert_columns(tree: &Tree, at: usize, partial: &str, cat: &Catalog) -> Option<Vec<CompletionItem>> {
+    let (t, d) = (tree.t, tree.d);
+    let open = (0..at).rev().find(|i| t[*i].is_punct("(") && tree.close[*i].is_none_or(|c| c >= at))?;
+    let mut start = open;
+    while start > 0 && (t[start - 1].is_name() && !t[start - 1].is_kw("INTO") || t[start - 1].is_punct(".")) {
+        start -= 1;
+    }
+    if start < 2 || !t[start - 1].is_kw("INTO") || !t[..start - 1].iter().rev().take(2).any(|x| x.is_kw("INSERT") || x.is_kw("REPLACE")) {
+        return None;
+    }
+    let names: Vec<Name> = t[start..open].iter().filter(|x| x.is_name()).map(Name::of).collect();
+    let (name, path) = names.split_last()?;
+    let (_, relation) = cat.find(d, path.last(), name)?;
+    let end = tree.close[open].unwrap_or(t.len());
+    let listed = |c: &ColumnMeta| t[open + 1..end].iter().enumerate().any(|(i, x)| open + 1 + i != at && x.is_name() && d.same(&x.text, x.quoted(), &c.name));
+    let mut items: Vec<CompletionItem> = relation
+        .columns
+        .iter()
+        .filter(|c| !listed(c))
+        .filter_map(|c| {
+            let rank = match_rank(&c.name, partial)?;
+            let column = OutCol { name: c.name.clone(), data_type: Some(c.data_type.clone()), meta: Some(c.clone()) };
+            let mut item = column_item(d, &column, &None);
+            item.relevance = 100 + rank * 100;
+            Some(item)
+        })
+        .collect();
+    // In the table's own order, which is how the values are written.
+    items.sort_by_key(|i| std::cmp::Reverse(i.relevance));
+    Some(items)
+}
+
 pub fn complete(input: &str, cursor: usize, dialect: Dialect, cat: &Catalog) -> Completion {
     let d = SqlDialect::get(dialect);
     let cursor = cursor.min(input.len());
@@ -756,7 +850,11 @@ pub fn complete(input: &str, cursor: usize, dialect: Dialect, cat: &Catalog) -> 
         }
         return c;
     }
-    let tokens: Vec<Token> = tokenize(local, d).into_iter().filter(|t| !t.is_trivia()).collect();
+    let all = tokenize(local, d);
+    if all.iter().any(|t| inside_text(t, lc)) {
+        return Completion { items: vec![], replace: cursor..cursor };
+    }
+    let tokens: Vec<Token> = all.into_iter().filter(|t| !t.is_trivia()).collect();
     let tree = Tree::build(&tokens, d);
     let r = Resolver { tree: &tree, input: local, dialect, cat, d };
 
@@ -772,6 +870,9 @@ pub fn complete(input: &str, cursor: usize, dialect: Dialect, cat: &Catalog) -> 
 
     // Innermost block and SELECT containing the cursor.
     let first_after = tokens.iter().position(|t| t.start >= word_start).unwrap_or(tokens.len());
+    if let Some(items) = insert_columns(&tree, first_after, partial.map_or("", |t| t.text.as_str()), cat) {
+        return Completion { items, replace };
+    }
     let mut block = 0;
     for (i, b) in tree.blocks.iter().enumerate().skip(1) {
         let opened = b.range.start <= first_after;
@@ -1276,7 +1377,7 @@ fn function_items(cat: &Catalog, d: &SqlDialect, partial: &str, relevance: i32) 
             function_item(f, insert, relevance)
         })
         .collect();
-    for f in BUILTIN_FUNCTIONS.iter().filter(|f| starts_with_ci(f, partial)) {
+    for f in BUILTIN_FUNCTIONS.iter().chain(dialect_functions(d.dialect)).filter(|f| starts_with_ci(f, partial)) {
         out.push(CompletionItem::new(ItemKind::Function, *f, *f, relevance - 5));
     }
     out

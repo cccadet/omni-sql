@@ -1338,11 +1338,13 @@ impl DataEngine {
             let uri = mongo_connection_uri(&credentials)?;
             let remote = Connection::open_in_memory().map_err(|_| "Unable to open MongoDB SQL engine")?;
             let _guard = self.arm_remote_interrupt(&remote)?;
-            remote.execute_batch(&format!("SET memory_limit = '{}'; SET threads = {DEFAULT_THREADS}; SET allow_unsigned_extensions = false; INSTALL mongo FROM community; LOAD mongo;", self.memory_limit()))
+            remote.execute_batch(&format!("SET memory_limit = '{}'; SET threads = {DEFAULT_THREADS}; SET allow_unsigned_extensions = false; INSTALL json; LOAD json; INSTALL mongo FROM community; LOAD mongo;", self.memory_limit()))
                 .map_err(|_| "Unable to load MongoDB SQL extension. Check network access and DuckDB extension compatibility.")?;
             // The catalog itself is read-only, independently of the SQL guard and UI mode.
-            remote.execute_batch(&format!("ATTACH '{}' AS mongo (TYPE MONGO, READ_ONLY); USE mongo;", uri.replace('\'', "''")))
+            remote.execute_batch(&format!("ATTACH '{}' AS {MONGO_SOURCE} (TYPE MONGO, READ_ONLY); USE {MONGO_SOURCE};", uri.replace('\'', "''")))
                 .map_err(|_| "Unable to connect MongoDB SQL engine. Check URI, credentials, TLS and database permissions.")?;
+            // The text of a failure here may name the URI: never show it.
+            create_mongo_views(&remote, sql, &uri).map_err(|_| "Unable to read the collections of the MongoDB SQL query")?;
             remote.execute_batch("SET mongo_enable_direct_scan = false; SET autoload_known_extensions = false; SET autoinstall_known_extensions = false; SET disabled_filesystems = 'LocalFileSystem'; SET lock_configuration = true;")
                 .map_err(|_| "Unable to enforce MongoDB SQL read-only restrictions")?;
             query(&remote, sql, None)
@@ -2944,10 +2946,87 @@ fn analytical_result_type(logical_type: &duckdb::core::LogicalTypeHandle) -> Str
 fn validate_mongo_sql(sql: &str) -> Result<&str, String> {
     let sql = validate_read_only_sql(sql)?;
     let tokens = sql_tokens_with_identifiers(sql, true)?;
-    if tokens.iter().any(|token| matches!(token.as_str(), "query" | "query_table" | "mongo_scan" | "mongo_clear_cache" | "duckdb_secrets" | "duckdb_views")) {
+    if tokens.iter().any(|token| matches!(token.as_str(), "query" | "query_table" | "mongo_scan" | "mongo_clear_cache" | "duckdb_secrets" | "duckdb_views"
+        // These show the connection URI, password included.
+        | "duckdb_databases" | "pragma_database_list" | "information_schema" | "pg_catalog" | "pg_views" | "pg_get_viewdef"
+        | "sqlite_master" | "sqlite_schema" | "sqlite_temp_master" | "sqlite_temp_schema")) {
         return Err("MongoDB SQL must query registered collections using SELECT or WITH".to_string());
     }
     Ok(sql)
+}
+
+/// The attached MongoDB; queries see `mongo`, an in-memory catalog with one
+/// view for each collection they read.
+const MONGO_SOURCE: &str = "__omni_mongo";
+
+/// Creates the views a MongoDB SQL query reads. The extension returns 0 for a
+/// Decimal128 inside a list, so lists with numbers are read as VARIANT, which
+/// keeps the value, and converted here to the type the extension inferred.
+fn create_mongo_views(remote: &Connection, sql: &str, uri: &str) -> duckdb::Result<()> {
+    let text = |value: &str| format!("'{}'", value.replace('\'', "''"));
+    let ident = |value: &str| format!("\"{}\"", value.replace('"', "\"\""));
+    let default_schema: String = remote.query_row("SELECT current_schema()", [], |row| row.get(0))?;
+    remote.execute_batch(&format!("ATTACH ':memory:' AS mongo; CREATE SCHEMA IF NOT EXISTS mongo.{0}; USE mongo.{0};", ident(&default_schema)))?;
+    // Tables named in the statement, CTE names included; the parser's own tree.
+    let tree: String = remote.query_row("SELECT json_serialize_sql(?)::VARCHAR", [sql], |row| row.get(0))?;
+    let mut tables = std::collections::BTreeSet::new();
+    collect_base_tables(&serde_json::from_str(&tree).unwrap_or_default(), &mut tables);
+    for (schema, table) in tables {
+        let schema = if schema.is_empty() { default_schema.clone() } else { schema };
+        let source = format!("{MONGO_SOURCE}.{}.{}", ident(&schema), ident(&table));
+        // Not a collection: a CTE, or a name the query itself will report.
+        let Ok(mut described) = remote.prepare(&format!("DESCRIBE {source}")) else { continue };
+        let Ok(rows) = described.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))) else { continue };
+        let Ok(columns) = rows.collect::<duckdb::Result<Vec<_>>>() else { continue };
+        let lossy = |data_type: &str| data_type.ends_with("[]") && data_type.contains("DOUBLE");
+        let body = if columns.iter().any(|(_, data_type)| lossy(data_type)) {
+            let scan = format!("mongo_scan({}, {}, {}", text(uri), text(&schema), text(&table));
+            // The extension names nested fields `parent_child`; documents give the path back.
+            let mut paths = HashMap::new();
+            let mut sample = remote.prepare(&format!("SELECT CAST(doc AS JSON)::VARCHAR FROM {scan}, raw := true) LIMIT 1000"))?;
+            for document in sample.query_map([], |row| row.get::<_, String>(0))? {
+                collect_document_paths(&serde_json::from_str(&document?).unwrap_or_default(), "", "", &mut paths);
+            }
+            let specs: Vec<String> = columns.iter().map(|(name, data_type)| {
+                let read = if lossy(data_type) { "VARIANT" } else { data_type };
+                format!("{}: {{'type': {}, 'path': {}}}", text(name), text(read), text(paths.get(name).unwrap_or(name)))
+            }).collect();
+            let fields: Vec<String> = columns.iter().map(|(name, data_type)| {
+                let name = ident(name);
+                if lossy(data_type) { format!("TRY_CAST(CAST({name} AS JSON) AS {data_type}) AS {name}") } else { name }
+            }).collect();
+            format!("SELECT {} FROM {scan}, columns := {{{}}})", fields.join(", "), specs.join(", "))
+        } else {
+            format!("SELECT * FROM {source}")
+        };
+        remote.execute_batch(&format!("CREATE SCHEMA IF NOT EXISTS mongo.{0}; CREATE VIEW mongo.{0}.{1} AS {body};", ident(&schema), ident(&table)))?;
+    }
+    Ok(())
+}
+
+fn collect_base_tables(node: &JsonValue, out: &mut std::collections::BTreeSet<(String, String)>) {
+    match node {
+        JsonValue::Object(fields) => {
+            if fields.get("type").and_then(JsonValue::as_str) == Some("BASE_TABLE") {
+                let name = |key: &str| fields.get(key).and_then(JsonValue::as_str).unwrap_or_default().to_string();
+                out.insert((name("schema_name"), name("table_name")));
+            }
+            fields.values().for_each(|child| collect_base_tables(child, out));
+        }
+        JsonValue::Array(items) => items.iter().for_each(|child| collect_base_tables(child, out)),
+        _ => {}
+    }
+}
+
+/// `a_b` → `a.b` for every field of a document outside its lists.
+fn collect_document_paths(node: &JsonValue, name: &str, path: &str, out: &mut HashMap<String, String>) {
+    let JsonValue::Object(fields) = node else { return };
+    for (key, child) in fields {
+        let (name, path) = if name.is_empty() { (key.clone(), key.clone()) } else { (format!("{name}_{key}"), format!("{path}.{key}")) };
+        collect_document_paths(child, &name, &path, out);
+        // A top-level field wins over a nested one with the same joined name.
+        if !path.contains('.') { out.insert(name, path); } else { out.entry(name).or_insert(path); }
+    }
 }
 
 fn query_mongo_snapshot(connection: &Connection, source: MongoSqlSource, limit: usize, explain: bool) -> Result<AnalysisQueryResult, String> {
