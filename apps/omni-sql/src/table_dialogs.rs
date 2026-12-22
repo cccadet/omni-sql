@@ -79,7 +79,7 @@ impl TableDialog {
             this.add_column(Some(("id", first, false, true)), window, cx);
             this
         });
-        window.open_dialog(cx, move |dialog, _, _| dialog.centered().title(t("Create table")).w(px(920.)).child(view.clone()));
+        window.open_dialog(cx, move |dialog, _, _| dialog.centered().on_ok(crate::chrome::enter_keeps_open).title(t("Create table")).w(px(920.)).child(view.clone()));
     }
 
     pub fn structure(engine: Engine, conn: String, schema: String, table: String, open_sql: OpenSql, window: &mut Window, cx: &mut App) {
@@ -114,7 +114,7 @@ impl TableDialog {
                 .ok();
             })
             .detach();
-        window.open_dialog(cx, move |dialog, _, _| dialog.centered().title(tr!("Table structure: {table}", table = format!("{schema}.{table}"))).w(px(920.)).child(view.clone()));
+        window.open_dialog(cx, move |dialog, _, _| dialog.centered().on_ok(crate::chrome::enter_keeps_open).title(tr!("Table structure: {table}", table = format!("{schema}.{table}"))).w(px(920.)).child(view.clone()));
     }
 
     fn new(dialect: Dialect, existing: Option<Existing>, schema: &str, table: &str, open_sql: OpenSql, window: &mut Window, cx: &mut Context<Self>) -> Self {

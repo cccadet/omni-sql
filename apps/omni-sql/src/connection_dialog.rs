@@ -201,6 +201,7 @@ impl ConnectionDialog {
                 .w(px(680.))
                 // Escape, the backdrop and × ask first when something was typed.
                 .on_cancel(move |_, window, cx| !ask_discard(&f3, window, cx))
+                .on_ok(crate::chrome::enter_keeps_open)
                 .child(form.clone())
                 .footer(
                     h_flex()

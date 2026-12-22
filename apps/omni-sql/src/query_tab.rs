@@ -37,6 +37,9 @@ impl gpui_kit::component::input::SpacerProvider for CteSpacers {
     }
 }
 
+/// What was asked for while the grid had pending changes.
+type AfterDiscard = Rc<dyn Fn(&mut Window, &mut App)>;
+
 pub enum QueryTabEvent {
     /// Title, connection or text changed: persist the session.
     Changed,
@@ -265,7 +268,8 @@ impl QueryTab {
         let mut placed = if self.connection().is_some() && !self.mongo_sql { crate::sql_diagnostics::check(&text, self.dialect()) } else { vec![] };
         placed.extend(extra);
         *self.diags.borrow_mut() = placed.clone();
-        self.editor.update(cx, |e, cx| crate::sql_diagnostics::show(e, &placed, cx));
+        let target = self.dialect();
+        self.editor.update(cx, |e, cx| crate::sql_diagnostics::show(e, &placed, target, cx));
         let (danger, warning) = (cx.theme().danger, cx.theme().warning);
         let rope = self.editor.read(cx).text().clone();
         self.marks = placed
@@ -359,7 +363,7 @@ impl QueryTab {
         let picked = match &known {
             Some(_) => None,
             None => {
-                let dir = crate::dump_dialog::dirs_home();
+                let dir = crate::dump_dialog::documents_dir();
                 Some(cx.prompt_for_new_path(&dir, Some(&format!("{}.sql", self.title))))
             }
         };
@@ -537,7 +541,7 @@ impl QueryTab {
         window.open_dialog(cx, move |dialog, _, _| {
             let dialog = dialog.centered();
             let (current, all) = (this.clone(), this.clone());
-            dialog.title(t("This tab contains multiple SQL statements")).w(px(460.)).footer(
+            dialog.title(t("This tab contains multiple SQL statements")).w(px(460.)).on_ok(crate::chrome::enter_keeps_open).footer(
                 h_flex()
                     .gap_2()
                     .justify_end()
@@ -657,6 +661,15 @@ impl QueryTab {
     }
 
     fn confirm_and_run(&mut self, sql: String, window: &mut Window, cx: &mut Context<Self>) {
+        {
+            let (tab, sql) = (cx.entity().downgrade(), sql.clone());
+            let go = Rc::new(move |window: &mut Window, cx: &mut App| {
+                tab.update(cx, |tab, cx| tab.confirm_and_run(sql.clone(), window, cx)).ok();
+            });
+            if self.ask_discard(go, window, cx) {
+                return;
+            }
+        }
         // A confirmation is already waiting: shortcuts must not stack another.
         if sql.trim().is_empty() || window.has_active_dialog(cx) {
             return;
@@ -691,13 +704,34 @@ impl QueryTab {
         let dialect = self.dialect();
         window.open_dialog(cx, move |dialog, _, _| {
             let dialog = dialog.centered();
-            let (this, inputs, sql) = (this.clone(), inputs.clone(), sql.clone());
+            let run = {
+                let (this, inputs, sql) = (this.clone(), inputs.clone(), sql.clone());
+                Rc::new(move |window: &mut Window, cx: &mut App| {
+                    let values: std::collections::HashMap<String, String> = inputs.iter().map(|(n, i)| (n.clone(), i.read(cx).value().to_string())).collect();
+                    if values.values().any(|v| v.trim().is_empty()) {
+                        window.push_notification(t("Fill in every variable."), cx);
+                        return;
+                    }
+                    window.close_dialog(cx);
+                    let sql = omni_sql::substitute_variables(&sql, dialect, &values);
+                    this.update(cx, |tab, cx| {
+                        tab.var_values.extend(values);
+                        tab.confirm_risk(sql, window, cx);
+                    })
+                    .ok();
+                })
+            };
+            let entered = run.clone();
             let fields = inputs.iter().map(|(name, input)| {
                 v_flex().gap_1().child(div().text_sm().child(format!(":{name}"))).child(Input::new(input))
             });
             dialog
                 .title(t("Run"))
                 .w(px(420.))
+                .on_ok(move |_, window, cx| {
+                    entered(window, cx);
+                    false
+                })
                 .child(
                     v_flex()
                         .gap_3()
@@ -709,21 +743,7 @@ impl QueryTab {
                         .gap_2()
                         .justify_end()
                         .child(Button::new("vars-cancel").outline().label(t("Cancel")).on_click(|_, window, cx| window.close_dialog(cx)))
-                        .child(Button::new("vars-run").primary().label(t("Run")).on_click(move |_, window, cx| {
-                            let values: std::collections::HashMap<String, String> =
-                                inputs.iter().map(|(n, i)| (n.clone(), i.read(cx).value().to_string())).collect();
-                            if values.values().any(|v| v.trim().is_empty()) {
-                                window.push_notification(t("Fill in every variable."), cx);
-                                return;
-                            }
-                            window.close_dialog(cx);
-                            let sql = omni_sql::substitute_variables(&sql, dialect, &values);
-                            this.update(cx, |tab, cx| {
-                                tab.var_values.extend(values);
-                                tab.confirm_risk(sql, window, cx);
-                            })
-                            .ok();
-                        })),
+                        .child(Button::new("vars-run").primary().label(t("Run")).on_click(move |_, window, cx| run(window, cx))),
                 )
         });
     }
@@ -852,6 +872,10 @@ impl QueryTab {
                             && matches!(this.editable, Some(Ok(_)))
                             && let Some((_, table)) = &this.table
                         {
+                            if let Some((row, col)) = table.read(cx).delegate().needs_row_editor(row, col) {
+                                this.edit_row(row, Some(col), window, cx);
+                                return;
+                            }
                             table.update(cx, |t, cx| {
                                 if t.delegate_mut().start_edit(row, col, window, cx) {
                                     cx.notify();
@@ -978,6 +1002,15 @@ impl QueryTab {
     }
 
     fn edit_row(&mut self, row: usize, col: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        {
+            let tab = cx.entity().downgrade();
+            let go = Rc::new(move |window: &mut Window, cx: &mut App| {
+                tab.update(cx, |tab, cx| tab.edit_row(row, col, window, cx)).ok();
+            });
+            if self.ask_discard(go, window, cx) {
+                return;
+            }
+        }
         let Some((conn, target, rs)) = self.edit_target(window, cx) else { return };
         let focus = col.and_then(|c| target.columns.get(c).cloned().flatten());
         let this = cx.entity().downgrade();
@@ -987,6 +1020,15 @@ impl QueryTab {
     }
 
     fn insert_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        {
+            let tab = cx.entity().downgrade();
+            let go = Rc::new(move |window: &mut Window, cx: &mut App| {
+                tab.update(cx, |tab, cx| tab.insert_row(window, cx)).ok();
+            });
+            if self.ask_discard(go, window, cx) {
+                return;
+            }
+        }
         let Some((conn, target, _)) = self.edit_target(window, cx) else { return };
         let this = cx.entity().downgrade();
         RowEditor::open(self.engine.clone(), conn, target, None, None, window, cx, move |window, cx| {
@@ -995,6 +1037,15 @@ impl QueryTab {
     }
 
     fn delete_row(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
+        {
+            let tab = cx.entity().downgrade();
+            let go = Rc::new(move |window: &mut Window, cx: &mut App| {
+                tab.update(cx, |tab, cx| tab.delete_row(row, window, cx)).ok();
+            });
+            if self.ask_discard(go, window, cx) {
+                return;
+            }
+        }
         let Some((conn, target, rs)) = self.edit_target(window, cx) else { return };
         let key = target.row_key(&rs, row);
         let described = key.iter().map(|(k, v)| format!("{k} = {}", v.to_display())).collect::<Vec<_>>().join(", ");
@@ -1019,7 +1070,7 @@ impl QueryTab {
                                     Ok(Ok(_)) => {
                                         this.update(cx, |tab, cx| tab.rerun_shown(window, cx)).ok();
                                     }
-                                    Ok(Err(e)) => window.push_notification(tr!("Delete failed: {error}", error = format!("{e:#}")), cx),
+                                    Ok(Err(e)) => window.push_notification(tr!("Delete failed: {error}", error = crate::row_editor::edit_error(&e)), cx),
                                     Err(_) => {}
                                 })
                                 .ok();
@@ -1058,7 +1109,7 @@ impl QueryTab {
                 this.applying = false;
                 match result {
                     Ok(Ok(_)) => this.rerun_shown(window, cx),
-                    Ok(Err(e)) => window.push_notification(tr!("Apply failed, nothing was changed: {error}", error = format!("{e:#}")), cx),
+                    Ok(Err(e)) => window.push_notification(tr!("Apply failed, nothing was changed: {error}", error = crate::row_editor::edit_error(&e)), cx),
                     Err(_) => {}
                 }
                 cx.notify();
@@ -1066,6 +1117,35 @@ impl QueryTab {
             .ok();
         })
         .detach();
+    }
+
+    /// Asks before losing the grid's pending changes: false when there are
+    /// none (the caller goes on); otherwise `go` runs after they are discarded.
+    pub fn ask_discard(&mut self, go: AfterDiscard, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let count = self.table.as_ref().map_or(0, |(_, t)| t.read(cx).delegate().pending().len());
+        if count == 0 {
+            return false;
+        }
+        if window.has_active_dialog(cx) {
+            return true;
+        }
+        let this = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let alert = alert.centered();
+            let (this, go) = (this.clone(), go.clone());
+            alert.title(t("Discard pending changes?")).description(tr!("Changes in the grid not applied yet: {count}. They will be lost.", count = count)).footer(
+                h_flex()
+                    .gap_2()
+                    .justify_end()
+                    .child(Button::new("pending-keep").outline().label(t("Keep editing")).on_click(|_, window, cx| window.close_dialog(cx)))
+                    .child(Button::new("pending-discard").danger().label(t("Discard")).on_click(move |_, window, cx| {
+                        window.close_dialog(cx);
+                        this.update(cx, |tab, cx| tab.discard_pending(cx)).ok();
+                        go(window, cx);
+                    })),
+            )
+        });
+        true
     }
 
     fn discard_pending(&mut self, cx: &mut Context<Self>) {
@@ -1183,6 +1263,15 @@ impl QueryTab {
     }
 
     fn select_result(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        {
+            let tab = cx.entity().downgrade();
+            let go = Rc::new(move |window: &mut Window, cx: &mut App| {
+                tab.update(cx, |tab, cx| tab.select_result(ix, window, cx)).ok();
+            });
+            if self.ask_discard(go, window, cx) {
+                return;
+            }
+        }
         self.selected_result = ix;
         self.table = None;
         self.refresh_results(window, cx);
@@ -1196,7 +1285,7 @@ impl QueryTab {
     }
 
     fn write_csv(rs: ResultSet, delimiter: String, window: &mut Window, cx: &mut App) {
-        let path = cx.prompt_for_new_path(&std::env::current_dir().unwrap_or_default(), Some("result.csv"));
+        let path = cx.prompt_for_new_path(&crate::dump_dialog::documents_dir(), Some("result.csv"));
         window.spawn(cx, async move |cx| {
             let Ok(Ok(Some(path))) = path.await else { return };
             let res = (|| -> anyhow::Result<usize> {
@@ -1237,6 +1326,7 @@ impl QueryTab {
             dialog
                 .title(title)
                 .w(px(460.))
+                .on_ok(crate::chrome::enter_keeps_open)
                 .child(v_flex().gap_2().child(div().text_sm().child(note)).child(Input::new(&name)))
                 .footer(
                     h_flex()

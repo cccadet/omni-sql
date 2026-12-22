@@ -35,7 +35,7 @@ pub struct ConnectionImport {
 impl ConnectionImport {
     pub fn open(engine: Engine, on_imported: OnImported, window: &mut Window, cx: &mut App) {
         let view = cx.new(|_| ConnectionImport { engine, source: Source::OmniSql, file: None, contents: None, credentials: Default::default(), credentials_file: None, candidates: vec![], selected: HashSet::new(), message: None, on_imported });
-        window.open_dialog(cx, move |dialog, _, _| dialog.centered().title(t("Import connections")).w(px(640.)).child(view.clone()));
+        window.open_dialog(cx, move |dialog, _, _| dialog.centered().on_ok(crate::chrome::enter_keeps_open).title(t("Import connections")).w(px(640.)).child(view.clone()));
     }
 
     fn set_source(&mut self, source: Source, cx: &mut Context<Self>) {
@@ -167,7 +167,7 @@ pub fn export(engine: &Engine, only: Option<Vec<String>>, window: &mut Window, c
     let groups = engine.store().groups().unwrap_or_default();
     let stamp = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     let text = transfer::export(&connections, &groups, &stamp);
-    let path = cx.prompt_for_new_path(&std::env::current_dir().unwrap_or_default(), Some("omni-sql-connections.json"));
+    let path = cx.prompt_for_new_path(&crate::dump_dialog::documents_dir(), Some("omni-sql-connections.json"));
     window
         .spawn(cx, async move |cx| {
             let Ok(Ok(Some(path))) = path.await else { return };

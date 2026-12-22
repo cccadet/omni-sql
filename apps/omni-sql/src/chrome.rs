@@ -297,3 +297,9 @@ impl AssetSource for AppAssets {
         gpui_kit::assets::Assets.list(path)
     }
 }
+
+/// For `on_ok` of dialogs without an action of their own for Enter: the
+/// default closes the dialog, losing what was typed in it.
+pub fn enter_keeps_open(_: &ClickEvent, _: &mut Window, _: &mut App) -> bool {
+    false
+}

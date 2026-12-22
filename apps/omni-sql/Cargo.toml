@@ -21,6 +21,7 @@ omni-engine.workspace = true
 omni-sql.workspace = true
 omni-mcp.workspace = true
 anyhow.workspace = true
+dirs.workspace = true
 async-trait.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true

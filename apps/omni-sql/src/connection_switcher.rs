@@ -106,6 +106,11 @@ impl ConnectionSwitcher {
         Self { engine, search, active: None, highlighted: 0, collapsed, _subs: vec![sub] }
     }
 
+    /// What the popover focuses when it opens, also by its shortcut.
+    pub fn search_focus(&self, cx: &App) -> FocusHandle {
+        self.search.focus_handle(cx)
+    }
+
     /// Called when the panel opens: clears the search and focuses it.
     pub fn reset(&mut self, active: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.active = active;
@@ -213,7 +218,8 @@ impl ConnectionSwitcher {
             })
             .detach();
         window.open_dialog(cx, move |dialog, _, _| {
-            let dialog = dialog.centered();
+            // Enter saves through the input.
+            let dialog = dialog.centered().on_ok(crate::chrome::enter_keeps_open);
             let save = save.clone();
             dialog
                 .title(title)

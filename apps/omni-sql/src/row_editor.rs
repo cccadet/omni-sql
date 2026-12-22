@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, WindowExt as _};
 use gpui_kit::*;
@@ -17,13 +17,55 @@ use omni_core::{CellValue, ResultSet};
 use omni_engine::{EditableResult, Engine};
 use omni_sql::RowEdit;
 
+/// Why an edit was not kept, in the app's language when it is not the
+/// database's own message.
+pub fn edit_error(e: &anyhow::Error) -> String {
+    match e.downcast_ref::<omni_engine::EditConflict>() {
+        Some(c) => tr!("the edit would change {affected} rows instead of {expected}; nothing was changed (is the result out of date?)", affected = c.affected, expected = c.expected),
+        None => format!("{e:#}"),
+    }
+}
+
 type OnDone = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// One line, or several for values that have them (one line would join them).
+#[derive(Clone)]
+enum Editor {
+    Line(Entity<InputState>),
+    Lines(Entity<TextareaState>),
+}
+
+impl Editor {
+    fn new(text: String, window: &mut Window, cx: &mut App) -> Self {
+        if text.contains(['\n', '\r']) {
+            Self::Lines(cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 8).default_value(text)))
+        } else {
+            Self::Line(cx.new(|cx| InputState::new(window, cx).default_value(text)))
+        }
+    }
+
+    fn text(&self, cx: &App) -> String {
+        match self {
+            Self::Line(s) => s.read(cx).value().to_string(),
+            Self::Lines(s) => s.read(cx).value().to_string(),
+        }
+    }
+
+    fn focus(&self, window: &mut Window, cx: &mut App) {
+        match self {
+            Self::Line(s) => s.update(cx, |s, cx| s.focus(window, cx)),
+            Self::Lines(s) => s.update(cx, |s, cx| s.focus(window, cx)),
+        }
+    }
+}
 
 struct Field {
     column: String,
     data_type: String,
     original: Option<CellValue>,
-    input: Entity<InputState>,
+    input: Editor,
+    /// The text the field opened with: left as is, the field did not change.
+    opened: String,
     null: bool,
     key: bool,
 }
@@ -63,7 +105,7 @@ impl RowEditor {
             window.defer(cx, move |window, cx| {
                 let input = form.read(cx).fields.iter().find(|x| x.column == col).map(|f| f.input.clone());
                 if let Some(input) = input {
-                    input.update(cx, |s, cx| s.focus(window, cx));
+                    input.focus(window, cx);
                 }
             });
         }
@@ -73,9 +115,14 @@ impl RowEditor {
             let busy = form.read(cx).busy;
             let f = form.clone();
             let on_done = on_done.clone();
+            let (entered, done) = (form.clone(), on_done.clone());
             dialog
                 .title(title.clone())
                 .w(px(620.))
+                .on_ok(move |_, window, cx| {
+                    entered.update(cx, |f, cx| f.save(done.clone(), window, cx));
+                    false
+                })
                 .child(form.clone())
                 .footer(
                     h_flex()
@@ -107,12 +154,14 @@ impl RowEditor {
                         v => v.to_display(),
                     };
                     let data_type = target.table_columns.iter().find(|c| &c.name == col).map(|c| c.data_type.clone()).unwrap_or_default();
+                    let input = Editor::new(text, window, cx);
                     fields.push(Field {
                         column: col.clone(),
                         data_type,
                         null: value == CellValue::Null,
                         original: Some(value),
-                        input: cx.new(|cx| InputState::new(window, cx).default_value(text)),
+                        opened: input.text(cx),
+                        input,
                         key: key_cols.contains(&col.as_str()),
                     });
                 }
@@ -125,7 +174,8 @@ impl RowEditor {
                         data_type: c.data_type.clone(),
                         original: None,
                         null: false,
-                        input: cx.new(|cx| InputState::new(window, cx).placeholder(placeholder)),
+                        opened: String::new(),
+                        input: Editor::Line(cx.new(|cx| InputState::new(window, cx).placeholder(placeholder))),
                         key: key_cols.contains(&c.name.as_str()),
                     });
                 }
@@ -139,11 +189,11 @@ impl RowEditor {
             Some((rs, r)) => {
                 let mut set = Vec::new();
                 for f in &self.fields {
-                    let text = f.input.read(cx).value().to_string();
+                    let text = f.input.text(cx);
                     let value = if f.null { CellValue::Null } else { CellValue::Text(text) };
                     let unchanged = match (&f.original, &value) {
                         (Some(CellValue::Null), CellValue::Null) => true,
-                        (Some(o), CellValue::Text(t)) => *o != CellValue::Null && o.to_display() == *t,
+                        (Some(o), CellValue::Text(t)) => *o != CellValue::Null && *t == f.opened,
                         _ => false,
                     };
                     if !unchanged {
@@ -160,7 +210,7 @@ impl RowEditor {
                     .fields
                     .iter()
                     .filter_map(|f| {
-                        let text = f.input.read(cx).value().to_string();
+                        let text = f.input.text(cx);
                         if f.null {
                             Some((f.column.clone(), CellValue::Null))
                         } else if text.is_empty() {
@@ -203,7 +253,7 @@ impl RowEditor {
                         window.close_dialog(cx);
                         on_done(window, cx);
                     }
-                    Ok(Err(e)) => this.status = Some(format!("{e:#}")),
+                    Ok(Err(e)) => this.status = Some(edit_error(&e)),
                     Err(_) => this.status = Some(t("Cancelled").into()),
                 }
                 cx.notify();
@@ -217,7 +267,7 @@ impl RowEditor {
 impl Render for RowEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let rows = self.fields.iter().enumerate().map(|(i, f)| {
-            let label = format!("{}{}", f.column, if f.key { "  (key)" } else { "" });
+            let label = format!("{}{}", f.column, if f.key { format!("  ({})", t("key")) } else { String::new() });
             h_flex()
                 .gap_2()
                 .items_center()
@@ -227,7 +277,10 @@ impl Render for RowEditor {
                         .child(div().text_sm().child(label))
                         .child(div().text_xs().text_color(cx.theme().muted_foreground).child(f.data_type.clone())),
                 )
-                .child(div().flex_1().child(Input::new(&f.input).disabled(f.null)))
+                .child(div().flex_1().child(match &f.input {
+                    Editor::Line(s) => Input::new(s).disabled(f.null).into_any_element(),
+                    Editor::Lines(s) => Textarea::new(s).disabled(f.null).into_any_element(),
+                }))
                 .child(Checkbox::new(("null", i)).label("NULL").checked(f.null).on_click(cx.listener(move |this, checked: &bool, _, cx| {
                     if let Some(f) = this.fields.get_mut(i) {
                         f.null = *checked;

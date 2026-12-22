@@ -51,7 +51,7 @@ impl DumpDialog {
             busy: None,
             message: None,
         });
-        window.open_dialog(cx, move |dialog, _, _| dialog.centered().title(title.clone()).w(px(460.)).child(view.clone()));
+        window.open_dialog(cx, move |dialog, _, _| dialog.centered().on_ok(crate::chrome::enter_keeps_open).title(title.clone()).w(px(460.)).child(view.clone()));
     }
 
     fn run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -69,7 +69,7 @@ impl DumpDialog {
             }
         };
         let name = if self.tables.len() == 1 { format!("{}.{}.sql", self.schema, self.tables[0]) } else { format!("{}.sql", self.schema) };
-        let path = cx.prompt_for_new_path(&dirs_home(), Some(&name));
+        let path = cx.prompt_for_new_path(&documents_dir(), Some(&name));
         let token = CancellationToken::new();
         self.busy = Some(token.clone());
         self.message = None;
@@ -111,8 +111,10 @@ impl DumpDialog {
     }
 }
 
-pub(crate) fn dirs_home() -> std::path::PathBuf {
-    std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(Into::into).unwrap_or_default()
+/// Where file dialogs start: the user's documents (the app's own folder is
+/// the current directory of an installed app).
+pub(crate) fn documents_dir() -> std::path::PathBuf {
+    dirs::document_dir().or_else(dirs::home_dir).unwrap_or_default()
 }
 
 impl Render for DumpDialog {

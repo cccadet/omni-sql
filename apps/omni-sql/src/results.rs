@@ -13,7 +13,7 @@ use crate::i18n::tr;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::table::{Column, ColumnSort, TableDelegate, TableState};
 use gpui_kit::component::{h_flex, ActiveTheme as _, Icon, IconName, Sizable as _};
 use gpui_kit::*;
@@ -37,6 +37,8 @@ struct Editing {
     row: usize,
     col: usize,
     input: Entity<InputState>,
+    /// The text the editor opened with: leaving it as is changes nothing.
+    opened: String,
     _sub: Subscription,
 }
 
@@ -90,6 +92,33 @@ fn type_badge(c: &ResultColumn) -> &'static str {
     } else {
         "abc"
     }
+}
+
+/// Lower case, with letters written as a base plus a combining accent joined
+/// (`a` + U+0303 → `ã`): both spellings look the same and match the filter.
+fn fold(text: &str) -> String {
+    const ACCENTS: &[(char, &str, &str)] = &[
+        ('\u{300}', "aeiounwy", "àèìòùǹẁỳ"),
+        ('\u{301}', "aeiouycnszlr", "áéíóúýćńśźĺŕ"),
+        ('\u{302}', "aeioucghjswy", "âêîôûĉĝĥĵŝŵŷ"),
+        ('\u{303}', "aeinouy", "ãẽĩñõũỹ"),
+        ('\u{308}', "aeiouy", "äëïöüÿ"),
+        ('\u{30a}', "au", "åů"),
+        ('\u{30c}', "cdenrstz", "čďěňřšťž"),
+        ('\u{327}', "cst", "çşţ"),
+    ];
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars().flat_map(char::to_lowercase) {
+        let joined = ACCENTS.iter().find(|a| a.0 == c).and_then(|(_, bases, letters)| {
+            let base = out.chars().next_back()?;
+            letters.chars().nth(bases.chars().position(|b| b == base)?)
+        });
+        if joined.is_some() {
+            out.pop();
+        }
+        out.push(joined.unwrap_or(c));
+    }
+    out
 }
 
 impl ResultTable {
@@ -184,7 +213,7 @@ impl ResultTable {
         let grew = rows != self.scanned;
         if !self.filter.is_empty() {
             for r in self.scanned..rows {
-                if (0..self.columns.len()).any(|c| self.rs.cell_text(r, c).is_some_and(|t| t.to_lowercase().contains(&self.filter))) {
+                if (0..self.columns.len()).any(|c| self.rs.cell_text(r, c).is_some_and(|t| fold(&t).contains(&self.filter))) {
                     self.matches.push(r);
                 }
             }
@@ -258,7 +287,7 @@ impl ResultTable {
 
     /// Shows only the rows with a cell containing `text` (any case).
     pub fn set_filter(&mut self, text: &str) {
-        let text = text.trim().to_lowercase();
+        let text = fold(text.trim());
         if text == self.filter {
             return;
         }
@@ -358,25 +387,34 @@ impl ResultTable {
         if !self.is_editable(col) {
             return false;
         }
-        let current = self.value(row, col);
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("NULL").default_value(current.unwrap_or_default()));
+        let current = self.value(row, col).unwrap_or_default();
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("NULL").default_value(current));
+        let opened = input.read(cx).value().to_string();
         input.update(cx, |s, cx| {
             s.focus(window, cx);
             s.select_all(window, cx);
         });
-        let sub = cx.subscribe_in(&input, window, |table: &mut TableState<Self>, _, event: &InputEvent, _, cx| {
-            if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+        let sub = cx.subscribe_in(&input, window, |table: &mut TableState<Self>, _, event: &InputEvent, window, cx| {
+            let entered = matches!(event, InputEvent::PressEnter { .. });
+            if entered || matches!(event, InputEvent::Blur) {
                 table.delegate_mut().commit_edit(cx);
+                if entered {
+                    // The input is gone: without this no shortcut would work.
+                    table.focus_handle(cx).focus(window, cx);
+                }
                 cx.notify();
             }
         });
-        self.editing = Some(Editing { row, col, input, _sub: sub });
+        self.editing = Some(Editing { row, col, input, opened, _sub: sub });
         true
     }
 
     fn commit_edit(&mut self, cx: &App) {
         let Some(e) = self.editing.take() else { return };
         let text = e.input.read(cx).value().to_string();
+        if text == e.opened {
+            return;
+        }
         let original = self.rs.cell_text(e.row, e.col);
         // An empty cell that was NULL stays NULL; typing the old value back
         // removes the change.
@@ -395,6 +433,13 @@ impl ResultTable {
         } else {
             self.pending.insert((row, col), value);
         }
+    }
+
+    /// Whether the cell at display (`row`, `col`) can be edited but holds
+    /// several lines, which the one-line cell editor would join.
+    pub fn needs_row_editor(&self, row: usize, col: usize) -> Option<(usize, usize)> {
+        let (row, col) = (self.source_row(row)?, self.source_col(col)?);
+        (self.is_editable(col) && self.value(row, col)?.contains(['\n', '\r'])).then_some((row, col))
     }
 
     pub fn cancel_edit(&mut self) {
@@ -512,12 +557,10 @@ impl TableDelegate for ResultTable {
             return h_flex()
                 .w_full()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_key_down(cx.listener(|table, ev: &KeyDownEvent, _, cx| {
-                    if ev.keystroke.key == "escape" {
-                        cx.stop_propagation();
-                        table.delegate_mut().cancel_edit();
-                        cx.notify();
-                    }
+                .on_action(cx.listener(|table, _: &Escape, window, cx| {
+                    table.delegate_mut().cancel_edit();
+                    table.focus_handle(cx).focus(window, cx);
+                    cx.notify();
                 }))
                 .child(Input::new(&e.input).xsmall().w_full());
         }
@@ -565,7 +608,7 @@ impl TableDelegate for ResultTable {
 
 #[cfg(test)]
 mod tests {
-    use super::ResultTable;
+    use super::{fold, ResultTable};
     use omni_core::ResultSet;
     use arrow::array::{Int64Array, StringArray};
     use arrow::datatypes::{DataType, Field, Schema};
@@ -636,6 +679,13 @@ mod tests {
         assert_eq!(again.widths[1], 333.);
         let other = ResultTable::new(ResultSet::new("select")).with_widths(Some((vec!["x".into()], vec![50.])));
         assert!(other.widths.is_empty(), "no columns yet, nothing applied");
+    }
+
+    #[test]
+    fn filter_text_joins_combining_accents() {
+        assert_eq!(fold("Sa\u{303}o"), "são");
+        assert_eq!(fold("SÃO Joa\u{303}o, c\u{327}a"), "são joão, ça");
+        assert_eq!(fold("x\u{303}"), "x\u{303}", "no such letter: kept as written");
     }
 
     #[test]
