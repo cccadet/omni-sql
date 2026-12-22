@@ -53,6 +53,8 @@ pub enum QueryTabEvent {
     ColumnComment,
     /// Open a saved `.sql` file in a new tab.
     OpenFile { title: String, sql: String, path: String },
+    /// A run failed on this connection: check whether it still answers.
+    RunFailed(String),
     /// A finished run changed the catalog of this connection (DDL).
     SchemaChanged(String),
 }
@@ -292,8 +294,9 @@ impl QueryTab {
         self.check_sql(Some(crate::sql_diagnostics::Placed { range: range.clone(), statement: range, diagnostic: d }), cx);
     }
 
+    /// The tab's connection; none once it was removed.
     pub fn connection(&self) -> Option<String> {
-        self.conn.lock().clone()
+        self.conn.lock().clone().filter(|id| self.engine.connection(id).is_some())
     }
 
     /// Looks up the comment of the column under the cursor in the cached catalog.
@@ -836,6 +839,9 @@ impl QueryTab {
                 self.shown_failure = true;
                 self.selected_result = i;
                 self.table = None;
+                if let Some(conn) = self.connection() {
+                    cx.emit(QueryTabEvent::RunFailed(conn));
+                }
                 if let ResultState::Failed(msg) = results[i].state() {
                     self.check_failure(&results[i], &msg, cx);
                 }

@@ -359,8 +359,21 @@ impl Engine {
         }
     }
 
+    /// Whether the connection names a user but no password is stored for it
+    /// (an imported one): some servers accept that, the others have to ask.
+    pub fn missing_password(&self, id: &str) -> bool {
+        self.entry(id).is_ok_and(|e| {
+            let c = e.config.read().clone();
+            !c.user.is_empty()
+                && !c.option_bool("integratedSecurity").unwrap_or(false)
+                && !matches!(c.dialect, Dialect::Sqlite | Dialect::DuckDb)
+                && connect_params(&e).is_ok_and(|p| p.password.is_none_or(|p| p.is_empty()))
+        })
+    }
+
+    /// Whether a session is open now, or busy.
     pub fn is_connected(&self, id: &str) -> bool {
-        self.entry(id).is_ok_and(|e| e.meta.try_lock().map(|m| m.is_some()).unwrap_or(true) || !e.sessions.lock().is_empty())
+        self.entry(id).is_ok_and(|e| e.meta.try_lock().map(|m| m.is_some()).unwrap_or(true) || e.sessions.lock().values().any(|s| s.try_lock().map(|c| c.is_some()).unwrap_or(true)))
     }
 
     pub fn catalog(&self, id: &str) -> Arc<Catalog> {
@@ -421,15 +434,16 @@ impl Engine {
         rx
     }
 
-    /// Opens a throwaway connection with the given settings.
-    pub fn test_connection(&self, config: ConnectionConfig, password: Option<String>) -> oneshot::Receiver<Result<String>> {
+    /// Opens a throwaway connection with the given settings; the time it took,
+    /// in milliseconds.
+    pub fn test_connection(&self, config: ConnectionConfig, password: Option<String>) -> oneshot::Receiver<Result<u128>> {
         let this = self.clone();
         self.spawn(async move {
             let driver = this.driver(config.dialect)?;
             let started = Instant::now();
             let mut c = driver.connect(&ConnectParams { config, password }).await?;
             c.ping().await?;
-            Ok(format!("Connected in {} ms", started.elapsed().as_millis()))
+            Ok(started.elapsed().as_millis())
         })
     }
 

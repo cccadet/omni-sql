@@ -113,6 +113,21 @@ impl CodeActionProvider for ConvertAction {
             window.open_dialog(cx, move |dialog, _, cx| {
                 let dialog = dialog.centered();
                 let (state, converted, statement) = (state.clone(), converted.clone(), p.statement.clone());
+                let replace = {
+                    let converted = converted.clone();
+                    Rc::new(move |window: &mut Window, cx: &mut App| {
+                        window.close_dialog(cx);
+                        let (converted, statement) = (converted.clone(), statement.clone());
+                        state.update(cx, |e, cx| {
+                            // The text may have changed since the check: only replace what was checked.
+                            if e.text().len() >= statement.end {
+                                e.set_selected_range(statement, cx);
+                                e.replace(converted, window, cx);
+                            }
+                        });
+                    })
+                };
+                let entered = replace.clone();
                 let block = |label: &str, text: &str, cx: &App| {
                     v_flex()
                         .gap_1()
@@ -122,23 +137,17 @@ impl CodeActionProvider for ConvertAction {
                 dialog
                     .title(title.clone())
                     .w(px(640.))
+                    .on_ok(move |_, window, cx| {
+                        entered(window, cx);
+                        false
+                    })
                     .child(v_flex().gap_3().child(block(t("Original"), &original, cx)).child(block(t("Result"), &converted, cx)))
                     .footer(
                         h_flex()
                             .gap_2()
                             .justify_end()
                             .child(Button::new("conv-cancel").outline().label(t("Cancel")).on_click(|_, window, cx| window.close_dialog(cx)))
-                            .child(Button::new("conv-ok").primary().label(t("Replace")).on_click(move |_, window, cx| {
-                                window.close_dialog(cx);
-                                let (converted, statement) = (converted.clone(), statement.clone());
-                                state.update(cx, |e, cx| {
-                                    // The text may have changed since the check: only replace what was checked.
-                                    if e.text().len() >= statement.end {
-                                        e.set_selected_range(statement, cx);
-                                        e.replace(converted, window, cx);
-                                    }
-                                });
-                            })),
+                            .child(Button::new("conv-ok").primary().label(t("Replace")).on_click(move |_, window, cx| replace(window, cx))),
                     )
             });
         });

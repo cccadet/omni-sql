@@ -16,6 +16,9 @@ pub struct DumpDialog {
     conn: String,
     schema: String,
     tables: Vec<String>,
+    views: Vec<String>,
+    /// Every table of the schema, which the file then creates too.
+    whole_schema: bool,
     structure: bool,
     data: bool,
     limit: Entity<InputState>,
@@ -26,16 +29,16 @@ pub struct DumpDialog {
 impl DumpDialog {
     /// `table`: one table; `None`: every table of the schema in the cached catalog.
     pub fn open(engine: Engine, conn: String, schema: String, table: Option<String>, window: &mut Window, cx: &mut App) {
-        let tables = match &table {
-            Some(t) => vec![t.clone()],
-            None => engine
-                .catalog(&conn)
-                .schemas
-                .iter()
-                .find(|s| s.name == schema)
-                .map(|s| s.relations.iter().filter(|r| r.kind == omni_core::RelationKind::Table).map(|r| r.name.clone()).collect())
-                .unwrap_or_default(),
+        let catalog = engine.catalog(&conn);
+        let of_kind = |kind: omni_core::RelationKind| -> Vec<String> {
+            let relations = catalog.schemas.iter().filter(|s| s.name == schema).flat_map(|s| s.relations.iter());
+            relations.filter(|r| r.kind == kind).map(|r| r.name.clone()).collect()
         };
+        let (tables, views) = match &table {
+            Some(t) => (vec![t.clone()], vec![]),
+            None => (of_kind(omni_core::RelationKind::Table), of_kind(omni_core::RelationKind::View)),
+        };
+        let whole_schema = table.is_none();
         let title = match &table {
             Some(t) => tr!("Dump {schema}.{table}", schema = schema, table = t),
             None => tr!("Dump schema {schema} ({count} tables)", schema = schema, count = tables.len()),
@@ -45,6 +48,8 @@ impl DumpDialog {
             conn,
             schema,
             tables,
+            views,
+            whole_schema,
             structure: true,
             data: true,
             limit: cx.new(|cx| InputState::new(window, cx).placeholder(t("All rows"))),
@@ -75,7 +80,7 @@ impl DumpDialog {
         self.message = None;
         cx.notify();
         let (engine, conn) = (self.engine.clone(), self.conn.clone());
-        let mut req = DumpRequest { schema: self.schema.clone(), tables: self.tables.clone(), structure: self.structure, data: self.data, row_limit, path: Default::default() };
+        let mut req = DumpRequest { schema: self.schema.clone(), tables: self.tables.clone(), views: self.views.clone(), whole_schema: self.whole_schema, structure: self.structure, data: self.data, row_limit, path: Default::default() };
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(mut path))) = path.await else {
                 this.update(cx, |this, cx| {
@@ -94,14 +99,14 @@ impl DumpDialog {
                 this.busy = None;
                 this.message = Some(match result {
                     Ok(Ok(s)) => {
-                        let mut text = format!("{} tables, {} rows written to {}", s.tables, s.rows, s.path.display());
+                        let mut text = tr!("{tables} tables, {rows} rows written to {path}", tables = s.tables, rows = s.rows, path = s.path.display());
                         if !s.truncated.is_empty() {
-                            text.push_str(&format!(" · row limit reached in {}", s.truncated.join(", ")));
+                            text.push_str(&tr!(" · row limit reached in {tables}", tables = s.truncated.join(", ")));
                         }
                         (true, text)
                     }
                     Ok(Err(e)) => (false, format!("{e:#}")),
-                    Err(_) => (false, "dump cancelled".into()),
+                    Err(_) => (false, t("Cancelled").into()),
                 });
                 cx.notify();
             })
@@ -146,7 +151,7 @@ impl Render for DumpDialog {
                 h_flex()
                     .gap_2()
                     .justify_end()
-                    .child(Button::new("dump-close").outline().label(if busy { "Cancel" } else { "Close" }).on_click(cx.listener(
+                    .child(Button::new("dump-close").outline().label(if busy { t("Cancel") } else { t("Close") }).on_click(cx.listener(
                         |this, _, window, cx| {
                             if let Some(t) = this.busy.take() {
                                 t.cancel();

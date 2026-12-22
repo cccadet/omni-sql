@@ -1,6 +1,10 @@
 //! SQL dump of tables (the old app's `export.dump`): DDL and/or INSERT
 //! statements written to `<path>.part` and renamed into place only when
 //! complete, so a failure never leaves a partial file under the name.
+//!
+//! The file runs from top to bottom on an empty database: tables and rows
+//! first (referenced tables before the ones that use them), then foreign
+//! keys, then views.
 
 use std::io::Write as _;
 use std::path::PathBuf;
@@ -20,6 +24,10 @@ const INSERT_BATCH_ROWS: usize = 100;
 pub struct DumpRequest {
     pub schema: String,
     pub tables: Vec<String>,
+    /// Views written after the tables, with the structure.
+    pub views: Vec<String>,
+    /// The file also creates the schema.
+    pub whole_schema: bool,
     pub structure: bool,
     pub data: bool,
     /// Rows per table; `None`: every row.
@@ -34,6 +42,81 @@ pub struct DumpSummary {
     pub rows: usize,
     /// Tables whose row limit was reached.
     pub truncated: Vec<String>,
+}
+
+/// Statements for the dump's own connection, so that what the server writes
+/// names every schema and leaves the foreign keys out.
+fn session_setup(dialect: Dialect) -> Option<&'static str> {
+    match dialect {
+        Dialect::Postgres => Some("SET search_path = ''"),
+        Dialect::Oracle => Some(
+            "BEGIN \
+               DBMS_METADATA.SET_TRANSFORM_PARAM(DBMS_METADATA.SESSION_TRANSFORM, 'REF_CONSTRAINTS', FALSE); \
+               DBMS_METADATA.SET_TRANSFORM_PARAM(DBMS_METADATA.SESSION_TRANSFORM, 'SEGMENT_ATTRIBUTES', FALSE); \
+             END;",
+        ),
+        _ => None,
+    }
+}
+
+/// What the file starts and ends with.
+fn frame(dialect: Dialect, req: &DumpRequest) -> (String, &'static str) {
+    let schema = dialect.quote_ident(&req.schema);
+    let create = req.whole_schema && req.structure;
+    match dialect {
+        Dialect::Postgres if create && req.schema != "public" => (format!("CREATE SCHEMA IF NOT EXISTS {schema};\n\n"), ""),
+        Dialect::MySql | Dialect::MariaDb => {
+            let database = if create { format!("CREATE DATABASE IF NOT EXISTS {schema};\n") } else { String::new() };
+            (format!("{database}USE {schema};\nSET FOREIGN_KEY_CHECKS = 0;\n\n"), "SET FOREIGN_KEY_CHECKS = 1;\n")
+        }
+        Dialect::SqlServer if create && req.schema != "dbo" => {
+            let name = req.schema.replace('\'', "''");
+            (format!("IF SCHEMA_ID(N'{name}') IS NULL EXEC(N'CREATE SCHEMA {}');\n\n", schema.replace('\'', "''")), "")
+        }
+        Dialect::Sqlite => ("PRAGMA foreign_keys = OFF;\n\n".into(), "PRAGMA foreign_keys = ON;\n"),
+        _ => (String::new(), ""),
+    }
+}
+
+/// Adds a foreign key; rows left out by a row limit must not stop it.
+fn add_foreign_key(dialect: Dialect, target: &str, name: &str, definition: &str, partial: bool) -> String {
+    let name = dialect.quote_ident(name);
+    match dialect {
+        Dialect::SqlServer => {
+            let check = if partial { "WITH NOCHECK" } else { "WITH CHECK" };
+            format!("ALTER TABLE {target} {check} ADD CONSTRAINT {name} {definition};")
+        }
+        Dialect::Postgres if partial && !definition.ends_with("NOT VALID") => format!("ALTER TABLE {target} ADD CONSTRAINT {name} {definition} NOT VALID;"),
+        Dialect::Oracle if partial => format!("ALTER TABLE {target} ADD CONSTRAINT {name} {definition} ENABLE NOVALIDATE;"),
+        _ => format!("ALTER TABLE {target} ADD CONSTRAINT {name} {definition};"),
+    }
+}
+
+/// `names` with each one after those `uses` says it needs; names in a cycle
+/// keep their order.
+fn after_needed(names: &[String], uses: impl Fn(&str, &str) -> bool) -> Vec<String> {
+    let mut left: Vec<&String> = names.iter().collect();
+    let mut out = Vec::with_capacity(names.len());
+    while !left.is_empty() {
+        let free = left.iter().position(|n| !left.iter().any(|o| o != n && uses(n, o))).unwrap_or(0);
+        out.push(left.remove(free).clone());
+    }
+    out
+}
+
+/// A view's definition without the account that created it (MySQL), which may
+/// not exist where the dump runs.
+fn portable_view(sql: &str) -> String {
+    match (sql.find(" DEFINER="), sql.find(" SQL SECURITY ")) {
+        (Some(from), Some(to)) if from < to => format!("{}{}", &sql[..from], &sql[to..]),
+        _ => sql.to_string(),
+    }
+}
+
+/// Whether `sql` has `name` as a whole word.
+fn mentions(sql: &str, name: &str) -> bool {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    sql.match_indices(name).any(|(i, _)| !sql[..i].chars().next_back().is_some_and(word) && !sql[i + name.len()..].chars().next().is_some_and(word))
 }
 
 fn statement_end(sql: &str) -> String {
@@ -119,6 +202,15 @@ impl Engine {
                 bail!("SQL dumps are available for relational connections");
             }
             let mut conn = this.driver(dialect)?.connect(&params).await?;
+            if let Some(setup) = session_setup(dialect) {
+                conn.execute(setup, &ResultSet::new(setup), &cancel).await?;
+            }
+            let schemas = conn.introspect(std::slice::from_ref(&req.schema)).await?;
+            let relations: Vec<RelationMeta> = schemas.into_iter().filter(|s| s.name == req.schema).flat_map(|s| s.relations).collect();
+            let relation = |name: &str| relations.iter().find(|r| r.name == name);
+            let tables = after_needed(&req.tables, |table, other| {
+                relation(table).is_some_and(|r| r.columns.iter().filter_map(|c| c.foreign_key_to.as_ref()).any(|k| k.schema == req.schema && k.table == other))
+            });
             let part = PathBuf::from(format!("{}.part", req.path.display()));
             let result = async {
                 let file = std::io::BufWriter::new(std::fs::File::create(&part)?);
@@ -134,8 +226,11 @@ impl Engine {
                 }));
                 let now = chrono_like_now();
                 writeln!(writer.lock().out, "-- omni-sql dump · {} · schema {} · {now}\n", dialect.label(), req.schema)?;
+                let (start, end) = frame(dialect, &req);
+                write!(writer.lock().out, "{start}")?;
                 let (mut rows, mut truncated) = (0, Vec::new());
-                for table in &req.tables {
+                let mut foreign_keys = Vec::new();
+                for table in &tables {
                     if cancel.is_cancelled() {
                         bail!("dump cancelled");
                     }
@@ -148,11 +243,29 @@ impl Engine {
                         w.rows = 0;
                         w.truncated = false;
                     }
+                    let parts = match relation(table) {
+                        _ if !req.structure => TableDump::default(),
+                        Some(r) => conn.dump_table(&req.schema, r).await?,
+                        None => TableDump { create: conn.definition(DefinitionKind::Table, &req.schema, table).await?, ..Default::default() },
+                    };
                     if req.structure {
-                        let ddl = conn.definition(DefinitionKind::Table, &req.schema, table).await?;
-                        writeln!(writer.lock().out, "{}", statement_end(&ddl))?;
+                        let mut w = writer.lock();
+                        for sql in &parts.before {
+                            writeln!(w.out, "{sql};")?;
+                        }
+                        writeln!(w.out, "{}", statement_end(&parts.create))?;
                     }
+                    let finish = |w: &mut Writer| -> Result<()> {
+                        let with_rows = if req.data { parts.after_rows.as_slice() } else { &[] };
+                        for sql in parts.after.iter().chain(with_rows) {
+                            writeln!(w.out, "{}", statement_end(sql).trim_end())?;
+                        }
+                        writeln!(w.out)?;
+                        Ok(())
+                    };
+                    foreign_keys.extend(parts.foreign_keys.iter().map(|(name, definition)| (target.clone(), name.clone(), definition.clone())));
                     if !req.data {
+                        finish(&mut writer.lock())?;
                         continue;
                     }
                     let sink_writer = writer.clone();
@@ -180,12 +293,35 @@ impl Engine {
                         bail!("dump cancelled");
                     }
                     w.flush("", &mut Vec::new())?;
-                    writeln!(w.out)?;
+                    finish(&mut w)?;
                     rows += w.rows;
                     if w.truncated {
                         truncated.push(table.clone());
                     }
                 }
+                if !foreign_keys.is_empty() {
+                    let mut w = writer.lock();
+                    writeln!(w.out, "-- Foreign keys")?;
+                    for (target, name, definition) in &foreign_keys {
+                        writeln!(w.out, "{}", add_foreign_key(dialect, target, name, definition, !truncated.is_empty()))?;
+                    }
+                    writeln!(w.out)?;
+                }
+                if req.structure && !req.views.is_empty() {
+                    let mut definitions = std::collections::HashMap::new();
+                    for view in &req.views {
+                        let sql = conn.definition(DefinitionKind::View, &req.schema, view).await?;
+                        definitions.insert(view.clone(), portable_view(&sql));
+                    }
+                    let mut w = writer.lock();
+                    for view in after_needed(&req.views, |view, other| mentions(&definitions[view], other)) {
+                        writeln!(w.out, "-- View {}.{view}", req.schema)?;
+                        let sql = statement_end(&definitions[&view]);
+                        // SQL Server wants each view alone in its batch.
+                        if dialect == Dialect::SqlServer { writeln!(w.out, "GO\n{sql}GO\n")? } else { writeln!(w.out, "{sql}")? }
+                    }
+                }
+                write!(writer.lock().out, "{end}")?;
                 writer.lock().out.flush()?;
                 drop(writer);
                 std::fs::rename(&part, &req.path)?;
@@ -246,6 +382,17 @@ mod tests {
     }
 
     #[test]
+    fn referenced_names_come_first_and_cycles_end() {
+        let names: Vec<String> = ["a", "b", "c", "d"].map(String::from).to_vec();
+        let uses = [("a", "c"), ("c", "d"), ("b", "b")];
+        assert_eq!(after_needed(&names, |x, y| uses.contains(&(x, y))), ["b", "d", "c", "a"]);
+        let cycle = [("a", "b"), ("b", "a")];
+        assert_eq!(after_needed(&names, |x, y| cycle.contains(&(x, y))).len(), 4);
+        assert!(mentions("select * from \"v_a\"", "v_a") && !mentions("select * from v_ab", "v_a"));
+        assert_eq!(portable_view("CREATE ALGORITHM=UNDEFINED DEFINER=`u`@`%` SQL SECURITY DEFINER VIEW `v` AS select 1"), "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `v` AS select 1");
+    }
+
+    #[test]
     fn dumps_structure_and_rows_that_read_back() {
         let dir = std::env::temp_dir().join(format!("omni-dump-{}", omni_store::now_ms()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -253,7 +400,7 @@ mod tests {
         let src = sqlite(&engine, &dir.join("src.db"));
         run_all(&engine, &src, "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT, data BLOB); INSERT INTO t VALUES (1, 'it''s', x'00ff'), (2, NULL, NULL), (3, 'c', NULL)");
         let path = dir.join("out.sql");
-        let req = DumpRequest { schema: "main".into(), tables: vec!["t".into()], structure: true, data: true, row_limit: Some(2), path: path.clone() };
+        let req = DumpRequest { schema: "main".into(), tables: vec!["t".into()], views: vec![], whole_schema: false, structure: true, data: true, row_limit: Some(2), path: path.clone() };
         let got = futures::executor::block_on(engine.dump(&src, req, CancellationToken::new())).unwrap().unwrap();
         assert_eq!((got.rows, got.truncated.clone()), (2, vec!["t".to_string()]));
         let text = std::fs::read_to_string(&path).unwrap();

@@ -1,4 +1,11 @@
 {
+  "{tables} tables, {rows} rows written to {path}": "已将 {tables} 个表、{rows} 行写入 {path}",
+  " · row limit reached in {tables}": " · {tables} 已达到行数上限",
+  "yes": "是",
+  "no": "否",
+  "Connected in {ms} ms": "已连接，用时 {ms} 毫秒",
+  "Password for {name}": "{name} 的密码",
+  "User: {user}": "用户：{user}",
   " (Ctrl+. to convert)": "（按 Ctrl+. 转换）",
   "{function} does not exist in {to}. Possible conversion {from} → {to}: {portable}.": "{to} 中不存在 {function}。可转换 {from} → {to}：{portable}。",
   "The database rejected the syntax; possible conversion {from} → {to}.": "数据库拒绝了该语法；可转换 {from} → {to}。",

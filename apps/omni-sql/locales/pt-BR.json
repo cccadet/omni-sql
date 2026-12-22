@@ -1,4 +1,11 @@
 {
+  "{tables} tables, {rows} rows written to {path}": "{tables} tabelas, {rows} linhas gravadas em {path}",
+  " · row limit reached in {tables}": " · limite de linhas atingido em {tables}",
+  "yes": "sim",
+  "no": "não",
+  "Connected in {ms} ms": "Conectado em {ms} ms",
+  "Password for {name}": "Senha de {name}",
+  "User: {user}": "Usuário: {user}",
   " (Ctrl+. to convert)": " (Ctrl+. para converter)",
   "{function} does not exist in {to}. Possible conversion {from} → {to}: {portable}.": "{function} não existe no {to}. Conversão possível {from} → {to}: {portable}.",
   "The database rejected the syntax; possible conversion {from} → {to}.": "O banco recusou a sintaxe; conversão possível {from} → {to}.",
