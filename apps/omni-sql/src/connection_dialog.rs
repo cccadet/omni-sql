@@ -581,7 +581,7 @@ impl ConnectionDialog {
             Dialect::Postgres => t("e.g. postgres"),
             Dialect::Oracle => t("e.g. XEPDB1"),
             Dialect::SqlServer => t("e.g. master (optional)"),
-            _ => "optional",
+            _ => t("optional"),
         };
         self.database.update(cx, |s, cx| s.set_placeholder(database, window, cx));
     }
@@ -841,7 +841,7 @@ impl ConnectionDialog {
                 let uid = row.uid;
                 let header = h_flex()
                     .gap_2()
-                    .child(div().flex_1().text_xs().font_weight(FontWeight::BOLD).text_color(theme.muted_foreground).child(format!("CATALOG {}", i + 1)))
+                    .child(div().flex_1().text_xs().font_weight(FontWeight::BOLD).text_color(theme.muted_foreground).child(tr!("CATALOG {number}", number = i + 1)))
                     .child(Button::new("lake-remove").ghost().xsmall().label(t("Remove")).on_click(cx.listener(move |this, _, _, cx| {
                         this.ducklake.retain(|r| r.uid != uid);
                         cx.notify();
@@ -930,7 +930,7 @@ impl ConnectionDialog {
                 h_flex()
                     .gap_2()
                     .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(t("DuckLake catalogs")))
-                    .child(div().flex_1().text_xs().text_color(theme.muted_foreground).child("optional"))
+                    .child(div().flex_1().text_xs().text_color(theme.muted_foreground).child(t("optional")))
                     .child(Button::new("lake-add").outline().small().label(t("Add catalog")).on_click(cx.listener(|this, _, window, cx| {
                         let bucket = this.endpoint.read(cx).value().split([' ', ',', '\n']).find(|b| !b.is_empty()).unwrap_or("s3://").trim_end_matches('/').to_string();
                         let kind = this.default_lake_kind();

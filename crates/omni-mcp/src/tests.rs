@@ -216,6 +216,26 @@ async fn wrong_token(engine: Engine) {
     local.stop();
 }
 
+#[test]
+fn an_app_publishes_itself_again_when_a_second_copy_closes() {
+    let engine = Engine::with_store(Store::open_in_memory().unwrap()).unwrap();
+    engine.runtime().block_on(async {
+        let file = std::env::temp_dir().join(format!("omni-mcp-{}", uuid::Uuid::new_v4().simple())).join("endpoint.json");
+        let read = || serde_json::from_slice::<Endpoint>(&std::fs::read(&file).unwrap_or_default()).ok().map(|e| e.address);
+        let start = || start_local(OmniSqlMcp::new(engine.clone(), Arc::new(FakeHost::default()), None, "test"), &file);
+        let first = start().await.unwrap();
+        let address = read();
+        let second = start().await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        assert_ne!(read(), address, "a live second copy keeps the file");
+        second.stop();
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        assert_eq!(read(), address);
+        first.stop();
+        assert!(!file.exists());
+    });
+}
+
 /// Raw HTTP/1.1 so the test needs no HTTP client library.
 async fn post(port: u16, host: &str, auth: Option<&str>, body: &str) -> String {
     use tokio::io::AsyncReadExt;

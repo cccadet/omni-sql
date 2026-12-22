@@ -104,29 +104,34 @@ fn has_where(tokens: &[Token], op: usize) -> bool {
     false
 }
 
+/// The JSON commands of a native MongoDB script, split as the engine runs them.
+fn mongo_commands(sql: &str) -> Vec<(std::ops::Range<usize>, serde_json::Value)> {
+    split(sql, SqlDialect::get(Dialect::MongoDb))
+        .into_iter()
+        .filter_map(|s| serde_json::from_str(&sql[s.range.clone()]).ok().map(|v| (s.range, v)))
+        .collect()
+}
+
 pub fn analyze_risk(sql: &str, dialect: Dialect) -> RiskAnalysis {
     if dialect == Dialect::MongoDb {
-        let v: serde_json::Value = serde_json::from_str(sql).unwrap_or_default();
-        let op = v.get("operation").and_then(|o| o.as_str()).unwrap_or("");
-        let kind = if op.starts_with("delete") {
-            Some(RiskKind::MongoDelete)
-        } else if op.starts_with("update") {
-            Some(RiskKind::MongoUpdate)
-        } else {
-            None
-        };
-        return RiskAnalysis {
-            findings: kind
-                .map(|kind| RiskFinding {
-                    kind,
-                    level: RiskLevel::Critical,
-                    statement: sql.to_string(),
-                    start: 0,
-                    object: v.get("collection").and_then(|c| c.as_str()).map(str::to_string),
-                })
-                .into_iter()
-                .collect(),
-        };
+        let findings = mongo_commands(sql).into_iter().filter_map(|(range, v)| {
+            let op = v.get("operation").and_then(|o| o.as_str()).unwrap_or("");
+            let kind = if op.starts_with("delete") {
+                RiskKind::MongoDelete
+            } else if op.starts_with("update") {
+                RiskKind::MongoUpdate
+            } else {
+                return None;
+            };
+            Some(RiskFinding {
+                kind,
+                level: RiskLevel::Critical,
+                statement: sql[range.clone()].to_string(),
+                start: range.start,
+                object: v.get("collection").and_then(|c| c.as_str()).map(str::to_string),
+            })
+        });
+        return RiskAnalysis { findings: findings.collect() };
     }
     let d = SqlDialect::get(dialect);
     let mut findings: Vec<RiskFinding> = Vec::new();
@@ -172,9 +177,10 @@ pub fn analyze_risk(sql: &str, dialect: Dialect) -> RiskAnalysis {
 /// alters, drops or renames objects), so cached metadata goes stale.
 pub fn changes_schema(sql: &str, dialect: Dialect) -> bool {
     if dialect == Dialect::MongoDb {
-        let v: serde_json::Value = serde_json::from_str(sql).unwrap_or_default();
-        let op = v.get("operation").and_then(|o| o.as_str()).unwrap_or("").to_ascii_lowercase();
-        return op.starts_with("create") || op.starts_with("drop") || op.starts_with("rename");
+        return mongo_commands(sql).iter().any(|(_, v)| {
+            let op = v.get("operation").and_then(|o| o.as_str()).unwrap_or("").to_ascii_lowercase();
+            op.starts_with("create") || op.starts_with("drop") || op.starts_with("rename")
+        });
     }
     let d = SqlDialect::get(dialect);
     split(sql, d).iter().any(|st| {
@@ -302,6 +308,15 @@ mod tests {
         }
         assert_eq!(check_read_only("select E'\\'; delete'", Dialect::Postgres), Ok(()));
         assert!(check_read_only(r#"{"operation":"aggregate","pipeline":[{"$out":"x"}]}"#, Dialect::MongoDb).is_err());
+    }
+
+    #[test]
+    fn flags_every_write_of_a_mongodb_script() {
+        let script = "{\"collection\":\"a\",\"operation\":\"find\",\"filter\":{\"x\":\";\"}};\n{\"collection\":\"b\",\"operation\":\"updateMany\",\"filter\":{},\"update\":{}};\n{\"collection\":\"c\",\"operation\":\"deleteMany\",\"filter\":{}};";
+        let r = analyze_risk(script, omni_core::Dialect::MongoDb);
+        let found: Vec<_> = r.findings.iter().map(|f| (f.kind, f.object.as_deref())).collect();
+        assert_eq!(found, [(RiskKind::MongoUpdate, Some("b")), (RiskKind::MongoDelete, Some("c"))]);
+        assert_eq!(r.level(), RiskLevel::Critical);
     }
 
     #[test]

@@ -26,6 +26,7 @@ mod history;
 mod i18n;
 mod info_dialogs;
 mod notify;
+mod plan;
 mod mcp;
 mod query_tab;
 mod related;
@@ -100,7 +101,7 @@ fn main() {
         cx.set_global(settings);
         cx.set_global(environments::Environments::load(&engine));
         cx.bind_keys([KeyBinding::new("ctrl-q", Quit, None)]);
-        cx.on_action(|_: &Quit, cx| cx.quit());
+        cx.on_action(|_: &Quit, cx| workspace::quit(cx));
         // The window opens where it was closed, kept inside a screen.
         let min = size(px(900.), px(560.));
         let bounds = dock::initial_window_bounds(&engine, size(px(1440.), px(900.)), min, cx);

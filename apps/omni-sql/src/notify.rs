@@ -28,12 +28,12 @@ pub fn desktop(title: &str, body: &str, window: &mut Window, cx: &App) {
 }
 
 /// In-window notice that a file was written, with buttons to open it in its
-/// app or show it in its folder, as the old export notice. Stays until closed.
+/// app or show it in its folder, as the old export notice. Goes away by itself: it covers the tabs.
 pub fn file_written(message: String, path: std::path::PathBuf, window: &mut Window, cx: &mut App) {
     use gpui_kit::component::button::{Button, ButtonVariants as _};
     use gpui_kit::component::notification::Notification;
     use gpui_kit::component::{h_flex, v_flex, Sizable as _, WindowExt as _};
-    let note = Notification::new().autohide(false).content(move |_, _, _| {
+    let note = Notification::new().autohide(true).content(move |_, _, _| {
         let (open, reveal) = (path.clone(), path.clone());
         v_flex()
             .gap_2()

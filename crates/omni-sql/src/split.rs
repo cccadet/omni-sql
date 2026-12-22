@@ -15,10 +15,32 @@ pub struct Statement {
 }
 
 fn alone_on_line(input: &str, tokens: &[Token], idx: usize) -> bool {
-    let t = &tokens[idx];
-    let line_start = input[..t.start].rfind('\n').map_or(0, |p| p + 1);
-    let line_end = input[t.end..].find('\n').map_or(input.len(), |p| t.end + p);
-    tokens.iter().enumerate().all(|(k, o)| k == idx || o.is_trivia() || o.end <= line_start || o.start >= line_end)
+    // Walks outwards from the token and stops at the line's ends: a script
+    // may have thousands of statements.
+    let mut from = tokens[idx].start;
+    for o in tokens[..idx].iter().rev() {
+        if input[o.end..from].contains('\n') || (o.is_trivia() && input[o.start..o.end].contains('\n')) {
+            break;
+        }
+        if !o.is_trivia() {
+            return false;
+        }
+        from = o.start;
+    }
+    let mut to = tokens[idx].end;
+    for o in &tokens[idx + 1..] {
+        if input[to..o.start].contains('\n') {
+            break;
+        }
+        if !o.is_trivia() {
+            return false;
+        }
+        if input[o.start..o.end].contains('\n') {
+            break;
+        }
+        to = o.end;
+    }
+    true
 }
 
 /// Whether a statement starting with these tokens is a routine body whose
@@ -73,13 +95,19 @@ pub fn split(input: &str, d: &SqlDialect) -> Vec<Statement> {
         from = t.end;
     }
     spans.push(from..input.len());
+    // Tokens and spans are both in order: one pass over the tokens.
+    let mut next = 0;
     spans
         .into_iter()
         .filter_map(|span| {
-            let mut sig = tokens.iter().filter(|t| !t.is_trivia() && t.start >= span.start && t.end <= span.end);
-            let first = sig.next()?;
-            let last = sig.next_back().unwrap_or(first);
-            Some(Statement { range: first.start..last.end })
+            let mut range: Option<Range<usize>> = None;
+            while let Some(t) = tokens.get(next).filter(|t| t.end <= span.end) {
+                if !t.is_trivia() && t.start >= span.start {
+                    range = Some(range.map_or(t.start, |r| r.start)..t.end);
+                }
+                next += 1;
+            }
+            range.map(|range| Statement { range })
         })
         .collect()
 }
@@ -115,6 +143,16 @@ mod tests {
 
     fn texts(sql: &str, d: Dialect) -> Vec<&str> {
         split(sql, SqlDialect::get(d)).into_iter().map(|s| &sql[s.range]).collect()
+    }
+
+    /// Quadratic work here froze the window for minutes on a 1 MB script.
+    #[test]
+    fn a_large_script_splits_in_linear_time() {
+        let started = std::time::Instant::now();
+        for (d, line) in [(Dialect::Postgres, "select a, 'x;y' from t where b = 1;\n"), (Dialect::Oracle, "select a/b from t\n/\n"), (Dialect::SqlServer, "select a from t\ngo\n")] {
+            assert_eq!(split(&line.repeat(20_000), SqlDialect::get(d)).len(), 20_000, "{d:?}");
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(20), "{:?}", started.elapsed());
     }
 
     #[test]

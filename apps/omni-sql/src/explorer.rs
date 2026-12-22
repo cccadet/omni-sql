@@ -355,19 +355,27 @@ impl Explorer {
         let this = cx.entity().downgrade();
         window.open_alert_dialog(cx, move |alert, _, _| {
             let alert = alert.centered();
-            let (this, conn) = (this.clone(), conn.clone());
+            let refresh = {
+                let (this, conn) = (this.clone(), conn.clone());
+                move |window: &mut Window, cx: &mut App| {
+                    window.close_dialog(cx);
+                    this.update(cx, |this, cx| this.refresh(conn.clone(), window, cx)).ok();
+                }
+            };
+            let entered = refresh.clone();
             alert
                 .title(t("Refresh metadata"))
                 .description(t("Do you want to force refresh this connection's metadata?"))
+                .on_ok(move |_, window, cx| {
+                    entered(window, cx);
+                    false
+                })
                 .footer(
                     h_flex()
                         .gap_2()
                         .justify_end()
                         .child(Button::new("refresh-cancel").outline().label(t("Cancel")).on_click(|_, window, cx| window.close_dialog(cx)))
-                        .child(Button::new("refresh-ok").primary().label(t("Refresh")).on_click(move |_, window, cx| {
-                            window.close_dialog(cx);
-                            this.update(cx, |this, cx| this.refresh(conn.clone(), window, cx)).ok();
-                        })),
+                        .child(Button::new("refresh-ok").primary().label(t("Refresh")).on_click(move |_, window, cx| refresh(window, cx))),
                 )
         });
     }

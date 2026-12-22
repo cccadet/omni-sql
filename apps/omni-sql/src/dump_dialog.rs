@@ -56,7 +56,17 @@ impl DumpDialog {
             busy: None,
             message: None,
         });
-        window.open_dialog(cx, move |dialog, _, _| dialog.centered().on_ok(crate::chrome::enter_keeps_open).title(title.clone()).w(px(460.)).child(view.clone()));
+        window.open_dialog(cx, move |dialog, _, _| {
+            // Closing it would hide a dump still being written: Cancel first.
+            let writing = view.clone();
+            dialog
+                .centered()
+                .on_ok(crate::chrome::enter_keeps_open)
+                .on_cancel(move |_, _, cx| writing.read(cx).busy.is_none())
+                .title(title.clone())
+                .w(px(460.))
+                .child(view.clone())
+        });
     }
 
     fn run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -94,7 +104,7 @@ impl DumpDialog {
                 path.set_extension("sql");
             }
             req.path = path;
-            let result = engine.dump(&conn, req, token).await;
+            let result = engine.dump(&conn, req, token.clone()).await;
             this.update(cx, |this, cx| {
                 this.busy = None;
                 this.message = Some(match result {
@@ -105,6 +115,7 @@ impl DumpDialog {
                         }
                         (true, text)
                     }
+                    Ok(Err(_)) if token.is_cancelled() => (false, t("Dump cancelled.").into()),
                     Ok(Err(e)) => (false, format!("{e:#}")),
                     Err(_) => (false, t("Cancelled").into()),
                 });
@@ -120,6 +131,14 @@ impl DumpDialog {
 /// the current directory of an installed app).
 pub(crate) fn documents_dir() -> std::path::PathBuf {
     dirs::document_dir().or_else(dirs::home_dir).unwrap_or_default()
+}
+
+impl Drop for DumpDialog {
+    fn drop(&mut self) {
+        if let Some(t) = &self.busy {
+            t.cancel();
+        }
+    }
 }
 
 impl Render for DumpDialog {

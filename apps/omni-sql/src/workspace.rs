@@ -71,6 +71,12 @@ pub struct Workspace {
     switcher_open: bool,
     /// The update the status bar offers, and its download.
     update: UpdateState,
+    /// The tabs as last read from or written to the store.
+    stored_tabs: Vec<omni_engine::omni_store::TabRecord>,
+    /// The question before closing with work in progress is open.
+    asking_to_close: bool,
+    /// The mouse button went down on the window's close button.
+    close_pressed: bool,
     _subs: Vec<Subscription>,
 }
 
@@ -91,7 +97,83 @@ enum Health {
     Offline(String),
 }
 
+/// Whether `at` is over the title bar's close button, its last one.
+fn on_close_button(at: Point<Pixels>, window: &Window) -> bool {
+    use gpui_kit::component::TITLE_BAR_HEIGHT;
+    at.y < TITLE_BAR_HEIGHT && at.x >= window.viewport_size().width - TITLE_BAR_HEIGHT
+}
+
+/// The window to ask before quitting.
+struct MainWindow(WeakEntity<Workspace>, AnyWindowHandle);
+
+impl Global for MainWindow {}
+
+/// Quits, asking first when something would be lost (Ctrl+Q, the menu).
+pub fn quit(cx: &mut App) {
+    // The window may be in the middle of an update (the shortcut's own).
+    cx.defer(|cx| {
+        let Some((workspace, window)) = cx.try_global::<MainWindow>().map(|m| (m.0.clone(), m.1)) else { return cx.quit() };
+        let close = window.update(cx, |_, window, cx| workspace.update(cx, |this, cx| this.may_close(window, cx)).unwrap_or(true));
+        if close.unwrap_or(true) {
+            cx.quit();
+        }
+    });
+}
+
 impl Workspace {
+    /// Whether the app can close now. With changes not applied in a grid, or
+    /// something running, asks and answers no; the dialog then quits.
+    fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let pending: usize = self.tabs.iter().map(|t| t.read(cx).pending_changes(cx)).sum();
+        let running = self.engine.running();
+        if pending == 0 && running == 0 {
+            self.finish(cx);
+            return true;
+        }
+        if self.asking_to_close {
+            return false;
+        }
+        self.asking_to_close = true;
+        let this = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, cx| {
+            let (closing, closed) = (this.clone(), this.clone());
+            alert
+                .centered()
+                .title(t("Close omni-sql?"))
+                .child(
+                    v_flex()
+                        .gap_1()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .when(pending > 0, |el| el.child(tr!("Changes in the grid not applied yet: {count}. They will be lost.", count = pending)))
+                        .when(running > 0, |el| el.child(tr!("Queries or dumps still running: {count}. They will be cancelled.", count = running))),
+                )
+                .on_close(move |_, _, cx| {
+                    closed.update(cx, |this, _| this.asking_to_close = false).ok();
+                })
+                .footer(
+                    h_flex()
+                        .gap_2()
+                        .justify_end()
+                        .child(Button::new("close-stay").outline().label(t("Keep open")).on_click(|_, window, cx| window.close_dialog(cx)))
+                        .child(Button::new("close-app").danger().label(t("Close anyway")).on_click(move |_, window, cx| {
+                            window.close_dialog(cx);
+                            closing.update(cx, |this, cx| this.finish(cx)).ok();
+                            cx.quit();
+                        })),
+                )
+        });
+        false
+    }
+
+    /// The last things before the app closes: the tabs, what still runs and
+    /// the MCP endpoint.
+    fn finish(&mut self, cx: &mut Context<Self>) {
+        self.save_tabs(cx);
+        self.engine.shutdown();
+        self.mcp.update(cx, |s, _| s.shutdown());
+    }
+
     pub fn new(engine: Engine, window: &mut Window, cx: &mut Context<Self>) -> Self {
         if let Some(mode) = engine.store().setting::<String>("theme") {
             Theme::change(if mode == "dark" { ThemeMode::Dark } else { ThemeMode::Light }, Some(window), cx);
@@ -129,8 +211,14 @@ impl Workspace {
             switcher,
             switcher_open: false,
             update: UpdateState::None,
+            stored_tabs: vec![],
+            asking_to_close: false,
+            close_pressed: false,
             _subs: vec![sub, bounds, switcher_sub, focus_lost],
         };
+        cx.set_global(MainWindow(cx.entity().downgrade(), window.window_handle()));
+        let workspace = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |window, cx| workspace.update(cx, |this, cx| this.may_close(window, cx)).unwrap_or(true));
         this.start_update_checks(cx);
         cx.defer_in(window, |this, window, cx| {
             // Typing and shortcuts work right after opening.
@@ -156,6 +244,7 @@ impl Workspace {
             this.active = saved.iter().position(|t| t.active).unwrap_or(0);
             this.sync_explorer(cx);
         }
+        this.stored_tabs = saved;
         this
     }
 
@@ -241,9 +330,14 @@ impl Workspace {
 
     /// Downloads and verifies the installer, starts it and quits; the
     /// installer starts the app again. A portable copy opens the release page.
-    fn install_update(&mut self, update: crate::update::Update, cx: &mut Context<Self>) {
+    fn install_update(&mut self, update: crate::update::Update, window: &mut Window, cx: &mut Context<Self>) {
         if crate::update::is_portable() {
             cx.open_url(&crate::update::release_page(&update.version));
+            return;
+        }
+        // The installer closes the app.
+        if self.engine.running() > 0 || self.tabs.iter().any(|t| t.read(cx).pending_changes(cx) > 0) {
+            window.push_notification(t("Apply or discard the grid's changes and wait for what is running before updating."), cx);
             return;
         }
         self.update = UpdateState::Downloading(0);
@@ -278,7 +372,7 @@ impl Workspace {
             let result = rx.await.unwrap_or_else(|_| Err(anyhow::anyhow!("the download stopped")));
             this.update(cx, |this, cx| match result.and_then(|installer| crate::update::launch(&installer)) {
                 Ok(()) => {
-                    this.save_tabs(cx);
+                    this.finish(cx);
                     cx.quit();
                 }
                 Err(e) => {
@@ -439,7 +533,15 @@ impl Workspace {
                 cx.notify();
             }
             QueryTabEvent::DatasetsChanged => this.explorer.update(cx, |e, cx| e.refresh_analysis(window, cx)),
-            QueryTabEvent::RunFailed(conn) => this.check_health(conn.clone(), window.window_handle(), true, cx),
+            QueryTabEvent::RunFailed(conn, why) => {
+                // Another session may still be open with the old password.
+                if omni_engine::is_auth_error(why) {
+                    this.health.insert(conn.clone(), Health::Offline(why.clone()));
+                    this.ask_password(conn.clone(), why.clone(), window, cx);
+                } else {
+                    this.check_health(conn.clone(), window.window_handle(), true, cx);
+                }
+            }
             QueryTabEvent::SchemaChanged(conn) => this.explorer.update(cx, |e, cx| e.refresh(conn.clone(), window, cx)),
             QueryTabEvent::OpenHistory => this.open_history(window, cx),
             QueryTabEvent::ColumnComment => cx.notify(),
@@ -614,7 +716,7 @@ impl Workspace {
         .detach();
     }
 
-    fn save_tabs(&self, cx: &App) {
+    fn save_tabs(&mut self, cx: &App) {
         let records: Vec<_> = self
             .tabs
             .iter()
@@ -623,8 +725,9 @@ impl Workspace {
                 t.read(cx).record(i == self.active, cx)
             })
             .collect();
-        if let Err(e) = self.engine.store().save_tabs(&records) {
-            tracing::warn!("saving tabs: {e:#}");
+        match self.engine.store().update_tabs(&self.stored_tabs, &records) {
+            Ok(()) => self.stored_tabs = records,
+            Err(e) => tracing::warn!("saving tabs: {e:#}"),
         }
     }
 
@@ -657,7 +760,7 @@ impl Workspace {
                         Ok(Ok(())) => (Health::Online, None),
                         Ok(Err(e)) => {
                             let why = format!("{e:#}");
-                            (Health::Offline(why.clone()), this.engine.missing_password(&id).then_some(why))
+                            (Health::Offline(why.clone()), (this.engine.missing_password(&id) || omni_engine::is_auth_error(&why)).then_some(why))
                         }
                         Err(_) => return None,
                     };
@@ -674,7 +777,8 @@ impl Workspace {
         .detach();
     }
 
-    /// Asks for the password a connection has none of (an imported one),
+    /// Asks for the password a connection has none of (an imported one), or
+    /// that the database refuses,
     /// stores it and checks the connection again.
     fn ask_password(&mut self, id: String, why: String, window: &mut Window, cx: &mut Context<Self>) {
         use gpui_kit::component::input::{Input, InputState};
@@ -874,7 +978,7 @@ impl Workspace {
                 crate::settings::SettingsDialog::open(e3.clone(), dialect, saved, window, cx);
             }))
             .separator()
-            .item(PopupMenuItem::new(t("Quit")).icon(Lucide::LogOut).on_click(|_, _, cx| cx.quit()))
+            .item(PopupMenuItem::new(t("Quit")).icon(Lucide::LogOut).on_click(|_, _, cx| quit(cx)))
             .separator()
             .item(PopupMenuItem::label(format!("omni-sql {}", env!("CARGO_PKG_VERSION"))))
         })
@@ -1185,7 +1289,7 @@ impl Workspace {
                     } else {
                         t("Download, verify and install the new version; omni-sql closes and opens again")
                     })
-                    .on_click(cx.listener(move |this, _, _, cx| this.install_update(u.clone(), cx)))
+                    .on_click(cx.listener(move |this, _, window, cx| this.install_update(u.clone(), window, cx)))
                     .into_any_element()
             }
             UpdateState::Downloading(pct) => div().flex_shrink_0().child(tr!("Downloading update… {percent}%", percent = pct)).into_any_element(),
@@ -1196,7 +1300,7 @@ impl Workspace {
                     .xsmall()
                     .label(t("Update failed · retry"))
                     .tooltip(message)
-                    .on_click(cx.listener(move |this, _, _, cx| this.install_update(u.clone(), cx)))
+                    .on_click(cx.listener(move |this, _, window, cx| this.install_update(u.clone(), window, cx)))
                     .into_any_element()
             }
         })
@@ -1236,6 +1340,20 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::next_tab))
             .on_action(cx.listener(Self::toggle_theme))
             .on_action(cx.listener(Self::focus_search))
+            // Windows closes on the release, but a press that moves the focus
+            // redraws the window and the library loses the button until the
+            // next move: the first click did nothing. Closing twice is harmless.
+            // Behind an open dialog the title bar does nothing, as any modal.
+            .when(cfg!(windows), |el| {
+                el.capture_any_mouse_down(cx.listener(|this, e: &MouseDownEvent, window, _| {
+                    this.close_pressed = e.button == MouseButton::Left && on_close_button(e.position, window);
+                }))
+                .capture_any_mouse_up(cx.listener(|this, e: &MouseUpEvent, window, cx| {
+                    if std::mem::take(&mut this.close_pressed) && on_close_button(e.position, window) {
+                        quit(cx);
+                    }
+                }))
+            })
             .child(self.render_title_bar(cx))
             .child(div().flex_1().min_h_0().child(self.dock.area.clone()))
             .child(self.render_status(cx))

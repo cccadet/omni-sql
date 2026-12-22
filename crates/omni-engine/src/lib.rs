@@ -21,7 +21,7 @@ use omni_sql::Catalog;
 use omni_store::{secrets, HistoryEntry, Store};
 use parking_lot::{Mutex, RwLock};
 
-pub use analysis::{s3_format_name, JOIN_WORKSPACE, LOCAL_WORKSPACE};
+pub use analysis::{s3_format_name, sniff_delimiter, JOIN_WORKSPACE, LOCAL_WORKSPACE};
 pub use dump::{DumpRequest, DumpSummary};
 pub use omni_analysis;
 pub use omni_store;
@@ -143,6 +143,34 @@ pub struct Engine {
     conns: Arc<RwLock<HashMap<String, Arc<ConnEntry>>>>,
     /// Local analysis (DuckDB), opened on first use.
     analysis: Arc<Mutex<Option<Arc<DataEngine>>>>,
+    /// Runs and dumps in progress.
+    working: Arc<Mutex<Vec<Arc<CancellationToken>>>>,
+}
+
+/// Keeps a run or dump among [`Engine::working`] until it ends.
+struct Working {
+    all: Arc<Mutex<Vec<Arc<CancellationToken>>>>,
+    token: Arc<CancellationToken>,
+}
+
+impl Drop for Working {
+    fn drop(&mut self) {
+        self.all.lock().retain(|t| !Arc::ptr_eq(t, &self.token));
+    }
+}
+
+/// How long a cancelled statement may take to stop before its session is
+/// dropped. ODBC cannot interrupt a statement, so waiting gains nothing.
+fn cancel_grace(dialect: Dialect) -> std::time::Duration {
+    if dialect == Dialect::Odbc { std::time::Duration::from_millis(500) } else { std::time::Duration::from_secs(3) }
+}
+
+/// Whether a database refused the user or the password, by its error text.
+pub fn is_auth_error(message: &str) -> bool {
+    let m = message.to_lowercase();
+    ["28p01", "28000", "password authentication failed", "error 1045", "access denied for user", "login failed for user", "18456", "ora-01017", "authentication failed", "wrong user name or password"]
+        .iter()
+        .any(|p| m.contains(p))
 }
 
 /// What a driver needs to open `e`, password from the keyring included.
@@ -247,7 +275,7 @@ impl Engine {
             .thread_name("omni-db")
             .enable_all()
             .build()?;
-        let engine = Self { rt: Arc::new(rt), store, conns: Default::default(), analysis: Default::default() };
+        let engine = Self { rt: Arc::new(rt), store, conns: Default::default(), analysis: Default::default(), working: Default::default() };
         for c in engine.store.connections()? {
             engine.install(c);
         }
@@ -260,6 +288,29 @@ impl Engine {
 
     pub fn runtime(&self) -> &tokio::runtime::Runtime {
         &self.rt
+    }
+
+    fn track(&self, cancel: &CancellationToken) -> Working {
+        let token = Arc::new(cancel.clone());
+        self.working.lock().push(token.clone());
+        Working { all: self.working.clone(), token }
+    }
+
+    /// Runs and dumps in progress.
+    pub fn running(&self) -> usize {
+        self.working.lock().len()
+    }
+
+    /// Before the app closes: cancels what is running, on the server too,
+    /// and waits a moment for it to end (a dump removes its partial file).
+    pub fn shutdown(&self) {
+        for t in self.working.lock().iter() {
+            t.cancel();
+        }
+        let deadline = Instant::now() + std::time::Duration::from_secs(3);
+        while self.running() > 0 && Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
     }
 
     fn install(&self, config: ConnectionConfig) -> Arc<ConnEntry> {
@@ -544,9 +595,27 @@ impl Engine {
         let tab = tab.to_string();
         self.spawn(async move {
             let e = this.entry(&id)?;
+            let dialect = e.config.read().dialect;
+            // Some databases would run what follows the explained statement.
+            if omni_sql::split(&sql, omni_sql::SqlDialect::get(dialect)).len() > 1 {
+                bail!("Explain takes one statement at a time");
+            }
             let session = e.sessions.lock().entry(tab).or_default().clone();
             let mut g = this.ensure(this.params(&e)?, &session).await?;
             g.as_mut().unwrap().explain(&sql).await
+        })
+    }
+
+    /// The plan of a query of MongoDB's SQL mode.
+    pub fn explain_mongo_sql(&self, conn_id: &str, sql: &str) -> oneshot::Receiver<Result<Plan>> {
+        let (this, conn_id, sql) = (self.clone(), conn_id.to_string(), sql.to_string());
+        self.spawn(async move {
+            let data = this.analysis()?;
+            let request = omni_analysis::MongoQueryRequest { operation_id: analysis::operation_id(), connection_id: conn_id, sql, limit: 1000, explain: true };
+            let result = tokio::task::spawn_blocking(move || data.query_mongo(request)).await?.map_err(|e| anyhow!(e))?;
+            let cell = |v: &serde_json::Value| v.as_str().map_or_else(|| v.to_string(), str::to_string);
+            let text = result.rows.iter().map(|r| r.iter().map(cell).collect::<Vec<_>>().join("\n")).collect::<Vec<_>>().join("\n\n");
+            Ok(Plan { format: PlanFormat::Text, text })
         })
     }
 
@@ -565,7 +634,9 @@ impl Engine {
         let run = Run { results: Default::default(), cancel: CancellationToken::new() };
         let (this, conn_id, tab, sql) = (self.clone(), conn_id.to_string(), tab.to_string(), sql.to_string());
         let out = run.clone();
+        let working = self.track(&run.cancel);
         self.rt.spawn(async move {
+            let _working = working;
             let fail = |msg: String| {
                 let rs = ResultSet::new(sql.clone());
                 rs.finish(ResultState::Failed(msg), Default::default());
@@ -619,7 +690,7 @@ impl Engine {
                         }
                         conn.execute(&st, &rs, &out.cancel).await
                     } => r,
-                    _ = async { out.cancel.cancelled().await; tokio::time::sleep(std::time::Duration::from_secs(5)).await } => Err(anyhow!("query cancelled (the server did not stop in time; the session was reset)")),
+                    _ = async { out.cancel.cancelled().await; tokio::time::sleep(cancel_grace(dialect)).await } => Err(anyhow!("query cancelled (the server did not stop in time; the session was reset)")),
                 };
                 let elapsed = started.elapsed();
                 ticker.abort();
@@ -650,6 +721,7 @@ impl Engine {
                     rows: if rs.has_columns() { Some(rs.row_count() as i64) } else { rs.rows_affected().map(|n| n as i64) },
                     error: match rs.state() {
                         ResultState::Failed(m) => Some(m),
+                        ResultState::Cancelled => Some(omni_store::CANCELLED.into()),
                         _ => None,
                     },
                 });
@@ -672,7 +744,9 @@ impl Engine {
     /// databases rely on the caller's text check alone.
     pub fn run_bounded(&self, conn_id: &str, sql: &str, limit: usize, read_only: bool, cancel: CancellationToken) -> oneshot::Receiver<Result<ResultSet>> {
         let (this, conn_id, sql) = (self.clone(), conn_id.to_string(), sql.to_string());
+        let working = self.track(&cancel);
         self.spawn(async move {
+            let _working = working;
             let e = this.entry(&conn_id)?;
             let mut params = this.params(&e)?;
             let dialect = params.config.dialect;
@@ -696,7 +770,7 @@ impl Engine {
                 }
                 let result = tokio::select! {
                     r = conn.execute(&sql, &rs, &cancel) => r,
-                    _ = async { cancel.cancelled().await; tokio::time::sleep(std::time::Duration::from_secs(5)).await } => Err(anyhow!("query cancelled")),
+                    _ = async { cancel.cancelled().await; tokio::time::sleep(cancel_grace(dialect)).await } => Err(anyhow!("query cancelled")),
                 };
                 let mut drop_session = result.is_err() && cancel.is_cancelled();
                 if transaction.is_some() && conn.execute("ROLLBACK", &ResultSet::new("ROLLBACK"), &CancellationToken::new()).await.is_err() {
@@ -1106,7 +1180,9 @@ impl Engine {
             statements.push(sql.to_string());
         }
         let (this, conn_id, cancel, out) = (self.clone(), conn_id.to_string(), run.cancel.clone(), run.clone());
+        let working = self.track(&run.cancel);
         self.rt.spawn(async move {
+            let _working = working;
             for sql in statements {
                 let rs = ResultSet::with_budget(sql.clone(), omni_core::result::DEFAULT_RESULT_BUDGET_BYTES, max_rows);
                 out.results.lock().push(rs.clone());

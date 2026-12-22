@@ -45,6 +45,27 @@ async fn exercise(config: ConnectionConfig, password: &str, select: &str, expect
     assert!(!meta.is_empty(), "{label}");
     let plan = c.explain("select 1").await;
     assert!(plan.is_ok(), "{label}: explain: {:?}", plan.err());
+
+    // A plan never runs anything: what follows the explained statement would.
+    let table = format!("omni_plan_{}", std::process::id());
+    let run = async |c: &mut Box<dyn omni_core::Connection>, sql: String| {
+        let rs = ResultSet::new(sql.as_str());
+        c.execute(&sql, &rs, &CancellationToken::new()).await.unwrap_or_else(|e| panic!("{label}: {sql}: {e:#}"));
+        rs
+    };
+    run(&mut c, format!("create table {table} (id integer not null primary key, other integer)")).await;
+    run(&mut c, format!("insert into {table} (id) values (1)")).await;
+    run(&mut c, format!("create index {table}_i on {table} (other, id)")).await;
+    let dual = if label == "Oracle" { " from dual" } else { "" };
+    let _ = c.explain(&format!("select 1{dual}; delete from {table}")).await;
+    let left = run(&mut c, format!("select count(*) from {table}")).await;
+    let schema = meta[0].name.clone();
+    let name = if label == "Oracle" { table.to_uppercase() } else { table.clone() };
+    let indexes = c.indexes(&schema, &name).await;
+    run(&mut c, format!("drop table {table}")).await;
+    assert_eq!(left.cell_text(0, 0).as_deref(), Some("1"), "{label}: explain ran a second statement");
+    let columns: Vec<Vec<String>> = indexes.unwrap().into_iter().filter(|i| !i.primary).map(|i| i.columns.iter().map(|c| c.to_lowercase()).collect()).collect();
+    assert_eq!(columns, [["other", "id"]], "{label}");
 }
 
 const VALUES: &str = "(1, 'um', 1.5, NULL), (2, 'dois', 12345678901234.56, NULL), (3, 'três', 0, NULL)";

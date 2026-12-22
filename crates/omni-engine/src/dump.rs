@@ -191,7 +191,9 @@ impl Engine {
     /// its own (tabs keep working). Cancel stops between batches.
     pub fn dump(&self, conn_id: &str, req: DumpRequest, cancel: CancellationToken) -> oneshot::Receiver<Result<DumpSummary>> {
         let (this, conn_id) = (self.clone(), conn_id.to_string());
+        let working = self.track(&cancel);
         self.spawn(async move {
+            let _working = working;
             if req.tables.is_empty() || (!req.structure && !req.data) {
                 bail!("choose at least one table, and structure, data or both");
             }

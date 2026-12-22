@@ -96,6 +96,14 @@ fn analysis_through_the_engine() {
     assert!(matches!(failed.results.lock().last().unwrap().state(), ResultState::Failed(_)));
     assert!(block(engine.drop_dataset(&dataset.relation_name)));
 
+    // JSON with lists and nested documents.
+    let json = scratch.join("nested.json");
+    std::fs::write(&json, "{\"a\":1,\"l\":[1,2],\"d\":[{\"x\":[\"é\"]}]}\n{\"a\":2,\"l\":[],\"d\":null}\n").unwrap();
+    let dataset = block(engine.import_file(json, "nested", None));
+    let rs = query(&engine, &local, &format!("SELECT a, len(l), l[2]::VARCHAR, d[1].x[1] FROM \"{}\" ORDER BY a", dataset.relation_name));
+    assert_eq!(texts(&rs), [["1", "2", "2", "é"], ["2", "0", "", ""]]);
+    assert!(block(engine.drop_dataset(&dataset.relation_name)));
+
     // S3: the fixture's tables, a query on one, and joins with PostgreSQL rows.
     let s3 = save(&engine, Dialect::S3, "s3://omni-test", "omni_test", "omni_test_secret");
     block(engine.refresh_metadata(&s3));
@@ -144,6 +152,8 @@ fn analysis_through_the_engine() {
     assert_eq!(texts(&rs), [["7", "Recife", "30.00", "", "1.5"]]);
     let rs = wait(engine.run_mongo_sql(&mongo, "SELECT count(*) FROM omni_test.analysis_decimals", Arc::new(|| {})), "mongo count");
     assert_eq!(texts(&rs), [["2"]]);
+    let plan = block(engine.explain_mongo_sql(&mongo, "SELECT name FROM omni_test.analysis_items ORDER BY name"));
+    assert!(!plan.text.trim().is_empty());
     let refused = engine.run_mongo_sql(&mongo, "DELETE FROM omni_test.analysis_items", Arc::new(|| {}));
     let deadline = Instant::now() + Duration::from_secs(30);
     while !refused.results.lock().last().is_some_and(|r| r.state().is_finished()) {

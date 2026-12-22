@@ -9,7 +9,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Disableable as _, IconName, Sizable as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use omni_engine::omni_store::HistoryEntry;
+use omni_engine::omni_store::{HistoryEntry, CANCELLED};
 use omni_engine::Engine;
 
 /// Opens SQL in a new tab bound to a connection.
@@ -64,6 +64,7 @@ impl HistoryPanel {
             .unwrap_or_else(|| t("time unknown").into());
         let conn = e.connection_id.as_ref().and_then(|id| self.engine.connection(id)).map(|c| format!(" · {}", c.label)).unwrap_or_default();
         let outcome = match (&e.error, e.rows) {
+            (Some(e), _) if e == CANCELLED => format!("⊘ {}", t("cancelled")),
             (Some(_), _) => format!("✗ {}", t("failed")),
             (None, Some(n)) => tr!("✓ {count} rows", count = n),
             (None, None) => "✓".to_string(),
@@ -116,7 +117,7 @@ impl Render for HistoryPanel {
                         })),
                 )
                 .child(div().text_xs().text_color(cx.theme().muted_foreground).child(self.header(&e)))
-                .children(e.error.clone().map(|err| div().text_sm().text_color(cx.theme().danger).child(err)))
+                .children(e.error.clone().filter(|err| err != CANCELLED).map(|err| div().text_sm().text_color(cx.theme().danger).child(err)))
                 .child(
                     div()
                         .id("history-sql")
