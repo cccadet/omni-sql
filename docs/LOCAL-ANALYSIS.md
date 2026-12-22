@@ -2,7 +2,7 @@
 
 omni-sql embeds DuckDB for local analysis. Import query results, local files and
 S3 objects as datasets, then query and join them with DuckDB SQL in the
-**Local DuckDB** tab or in **Analyze locally**.
+tab of a DuckDB connection (create one once: **New connection → DuckDB**).
 
 ![PostgreSQL sales result imported into DuckDB and joined with a local targets CSV](images/release-visuals/local-analysis-demo.gif)
 
@@ -10,14 +10,13 @@ S3 objects as datasets, then query and join them with DuckDB SQL in the
 
 | Source | How |
 | --- | --- |
-| Query result | Run a query and choose **Analyze locally**. A new DuckDB tab opens with the imported data; your original tab keeps its SQL and connection. |
+| Query result | Run a query and choose **Analyze locally → Copy to DuckDB…**. Your tab keeps its SQL and connection. |
 | Local file | **Import file** accepts CSV, JSON and Parquet. CSV imports show a preview of up to 20 rows and let you pick comma, semicolon, Tab or a custom single-character delimiter. |
 | S3 | Create an S3 connection; buckets appear as schemas in **Objects**. CSV and Parquet work out of the box; Delta, Iceberg and DuckLake depend on DuckDB extensions that may need network access on first use. |
 
-For a query result, choose either the **Full query result**, which streams the
-source query to completion within local resource budgets, or a sample (first N
-rows or a seeded reservoir). The result grid's row limit is a display preview
-and does not limit a full import.
+A query result is copied whole: the source query runs again and streams to
+completion within local resource budgets. The result grid's row limit is a
+display preview and does not limit the copy.
 
 **DuckLake:** configure a catalog on the S3 connection for a bucket or table
 prefix. The catalog can be a saved PostgreSQL connection or a SQLite/DuckDB
@@ -26,31 +25,20 @@ file; the longest matching prefix wins when a bucket contains mixed data.
 ## Storage
 
 Datasets are saved in the application's `local.duckdb` and survive restarts.
-Renaming a dataset changes its SQL name; dropping it removes its table and
-metadata. Datasets used only for a session's joins, temporary result pages and
-staging files are cleared when the app exits.
-
-In Analyze locally, **Browse all rows** materializes a stable temporary result
-and pages through it 1,000 rows at a time. Editing the SQL or leaving the
-workspace releases it.
+They are listed under **Local analysis** in the explorer: a click opens one in a
+new tab, and its menu deletes it with its table and metadata. Datasets used only
+for a session's joins and staging files are cleared when the app exits.
 
 ## Exporting
 
-- **Export** in the result grid writes only the displayed rows.
-- **Export full CSV** (DuckDB editor) and the analytical export (CSV or Parquet)
-  rerun the local query and write every row. CSV exports accept a delimiter, and
-  text starting with a spreadsheet formula prefix is neutralized.
-- Full exports write a companion `<result>.omni.json` with the coverage and
-  origin of the workspace datasets. Raw SQL is omitted so query literals are not
-  copied to disk.
+- **Export** in the result grid writes the displayed rows to a CSV file with the
+  delimiter you choose. Raise the tab's row limit (up to 10,000) to export more.
 - Direct S3 query results are bounded previews. To export every row, import the
   object as a dataset first.
 
 ## Coverage and provenance
 
-A full export contains every row of the local query, but it cannot restore rows
-left out by a sample or a truncated import. Analyze locally warns when a
-workspace dataset is sampled or truncated.
+Each dataset records what it holds and where it came from.
 
 | Entry point | Recorded coverage | Origin recorded |
 | --- | --- | --- |

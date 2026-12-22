@@ -13,7 +13,7 @@ to the database. All values are fictional.
 3. Choose **Import file** and select [targets.csv](targets.csv). It becomes a
    local table named `targets`.
 4. Run [join.sql](join.sql), adjusting the two table names if needed.
-5. Choose **Export full CSV** to export the joined rows.
+5. Choose **Export** in the result grid to save the joined rows as CSV.
 
 Expected result:
 

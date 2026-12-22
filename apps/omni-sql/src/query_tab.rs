@@ -54,7 +54,8 @@ pub enum QueryTabEvent {
     /// Open a saved `.sql` file in a new tab.
     OpenFile { title: String, sql: String, path: String },
     /// A run failed on this connection: check whether it still answers.
-    RunFailed(String),
+    /// With the error, as it may be the password.
+    RunFailed(String, String),
     /// A finished run changed the catalog of this connection (DDL).
     SchemaChanged(String),
 }
@@ -104,6 +105,8 @@ pub struct QueryTab {
     /// CTE names that get a "Preview" lens, and the lines the editor keeps a
     /// blank row above for them.
     cte_names: Vec<std::ops::Range<usize>>,
+    /// The MongoDB query the editor was filled with, while nobody changed it.
+    starter: Option<String>,
     cte_lines: Rc<std::cell::RefCell<Vec<usize>>>,
     /// MongoDB results: show the documents as trees instead of the grid.
     doc_view: bool,
@@ -226,6 +229,7 @@ impl QueryTab {
             table: None,
             editable: None,
             mongo_sql: false,
+            starter: None,
             cte_preview: None,
             cte_names: vec![],
             cte_lines,
@@ -256,6 +260,7 @@ impl QueryTab {
         if this.editor.read(cx).value().trim().is_empty()
             && let Some(initial) = this.initial_mongo_query()
         {
+            this.starter = Some(initial.clone());
             this.editor.update(cx, |e, cx| e.replace_all(initial, window, cx));
         }
         this.update_cte_lenses(cx);
@@ -437,10 +442,14 @@ impl QueryTab {
             self.engine.close_session(&old, &self.id);
         }
         *self.conn.lock() = id;
-        if self.editor.read(cx).value().trim().is_empty()
-            && let Some(initial) = self.initial_mongo_query()
-        {
-            self.editor.update(cx, |e, cx| e.replace_all(initial, window, cx));
+        // An untouched starting query belongs to the connection left behind.
+        let text = self.editor.read(cx).value().to_string();
+        if text.trim().is_empty() || self.starter.as_ref() == Some(&text) {
+            self.starter = self.initial_mongo_query();
+            let start = self.starter.clone().unwrap_or_default();
+            if start != text {
+                self.editor.update(cx, |e, cx| e.replace_all(start, window, cx));
+            }
         }
         self.update_cte_lenses(cx);
         self.check_sql(None, cx);
@@ -629,17 +638,30 @@ impl QueryTab {
         if sql.trim().is_empty() {
             return;
         }
+        let dialect = self.dialect();
         // The plan shows in the results' Plan view, not in a new tab.
         self.view = ResultView::Plan;
+        let refused = if matches!(dialect, Dialect::Jdbc | Dialect::Odbc | Dialect::S3 | Dialect::DuckDb) {
+            Some(t("Plans are not available for this kind of connection."))
+        } else if omni_sql::split(&sql, omni_sql::SqlDialect::get(dialect)).len() > 1 {
+            Some(t("Explain takes one statement: put the cursor on it, or select only it."))
+        } else {
+            None
+        };
+        if let Some(why) = refused {
+            self.plan = Some(Err(why.into()));
+            cx.notify();
+            return;
+        }
         self.plan_loading = true;
         cx.notify();
-        let rx = self.engine.explain(&conn, &self.id, &sql);
+        let rx = if self.mongo_sql && dialect == Dialect::MongoDb { self.engine.explain_mongo_sql(&conn, &sql) } else { self.engine.explain(&conn, &self.id, &sql) };
         cx.spawn_in(window, async move |this, cx| {
             let result = rx.await;
             this.update(cx, |this, cx| {
                 this.plan_loading = false;
                 match result {
-                    Ok(Ok(plan)) => this.plan = Some(Ok(plan.text)),
+                    Ok(Ok(plan)) => this.plan = Some(Ok(crate::plan::text(plan))),
                     Ok(Err(e)) => this.plan = Some(Err(tr!("Explain failed: {error}", error = format!("{e:#}")))),
                     Err(_) => {}
                 }
@@ -839,10 +861,10 @@ impl QueryTab {
                 self.shown_failure = true;
                 self.selected_result = i;
                 self.table = None;
-                if let Some(conn) = self.connection() {
-                    cx.emit(QueryTabEvent::RunFailed(conn));
-                }
                 if let ResultState::Failed(msg) = results[i].state() {
+                    if let Some(conn) = self.connection() {
+                        cx.emit(QueryTabEvent::RunFailed(conn, msg.clone()));
+                    }
                     self.check_failure(&results[i], &msg, cx);
                 }
             }
@@ -1128,7 +1150,7 @@ impl QueryTab {
     /// Asks before losing the grid's pending changes: false when there are
     /// none (the caller goes on); otherwise `go` runs after they are discarded.
     pub fn ask_discard(&mut self, go: AfterDiscard, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let count = self.table.as_ref().map_or(0, |(_, t)| t.read(cx).delegate().pending().len());
+        let count = self.pending_changes(cx);
         if count == 0 {
             return false;
         }
@@ -1152,6 +1174,11 @@ impl QueryTab {
             )
         });
         true
+    }
+
+    /// Changes in the grid not applied yet.
+    pub fn pending_changes(&self, cx: &App) -> usize {
+        self.table.as_ref().map_or(0, |(_, t)| t.read(cx).delegate().pending().len())
     }
 
     fn discard_pending(&mut self, cx: &mut Context<Self>) {

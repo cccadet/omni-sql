@@ -145,6 +145,9 @@ fn migrate(db: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// [`HistoryEntry::error`] of a run the user cancelled.
+pub const CANCELLED: &str = "cancelled";
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HistoryEntry {
     pub id: i64,
@@ -355,6 +358,28 @@ impl Store {
         Ok(())
     }
 
+    /// Writes only what changed since `before` (what this window last read or
+    /// wrote): tabs that another copy of the app opened or edited stay.
+    pub fn update_tabs(&self, before: &[TabRecord], tabs: &[TabRecord]) -> Result<()> {
+        let mut db = self.db.lock();
+        let tx = db.transaction()?;
+        for gone in before.iter().filter(|b| !tabs.iter().any(|t| t.id == b.id)) {
+            tx.execute("DELETE FROM tabs WHERE id = ?1", [&gone.id])?;
+        }
+        for (i, t) in tabs.iter().enumerate() {
+            let old = before.iter().position(|b| b.id == t.id);
+            if old.is_some_and(|o| o == i && before[o] == *t) {
+                continue;
+            }
+            tx.execute(
+                "INSERT OR REPLACE INTO tabs (id, position, title, connection_id, sql, active, query_limit, file_path, saved_sql) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![t.id, i as i64, t.title, t.connection_id, t.sql, t.active as i64, t.query_limit as i64, t.file_path, t.saved_sql],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     // ───────── history
 
     pub fn add_history(&self, e: &HistoryEntry) -> Result<()> {
@@ -534,6 +559,23 @@ mod tests {
         assert_eq!(s.tabs().unwrap(), tabs);
         s.set_setting("theme", &"dark").unwrap();
         assert_eq!(s.setting::<String>("theme").as_deref(), Some("dark"));
+    }
+
+    #[test]
+    fn two_windows_keep_each_others_tabs() {
+        let s = Store::open_in_memory().unwrap();
+        let tab = |id: &str, sql: &str| TabRecord::new(id, id, None, sql, id == "a");
+        let shared = vec![tab("a", "1"), tab("b", "2")];
+        s.save_tabs(&shared).unwrap();
+        // One window adds a tab and edits another; the other, unaware, edits its own.
+        s.update_tabs(&shared, &[tab("a", "1"), tab("b", "edited"), tab("new", "3")]).unwrap();
+        s.update_tabs(&shared, &[tab("a", "changed"), tab("b", "2")]).unwrap();
+        let mut now: Vec<_> = s.tabs().unwrap().into_iter().map(|t| (t.id, t.sql)).collect();
+        now.sort();
+        assert_eq!(now, [("a".into(), "changed".to_string()), ("b".into(), "edited".into()), ("new".into(), "3".into())]);
+        // A tab closed here goes away.
+        s.update_tabs(&[tab("a", "changed"), tab("b", "2")], &[tab("a", "changed")]).unwrap();
+        assert_eq!(s.tabs().unwrap().len(), 2);
     }
 
     #[test]

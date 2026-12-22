@@ -40,7 +40,7 @@ fn object_to_type(risk: &RiskAnalysis) -> Option<String> {
     (risk.level() == RiskLevel::Critical).then(|| risk.findings.iter().find_map(|f| f.object.clone())).flatten()
 }
 
-fn describe(kind: RiskKind) -> &'static str {
+pub fn describe(kind: RiskKind) -> &'static str {
     match kind {
         RiskKind::Truncate => t("TRUNCATE removes every row from a table"),
         RiskKind::Drop => t("DROP removes a database object"),

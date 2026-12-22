@@ -48,7 +48,8 @@ impl CsvOptions {
                     this.reload(window, cx);
                 }
             });
-            let mut this = CsvOptions { engine, path, choice: 0, custom, preview: None, generation: 0, on_done, _sub: sub };
+            let choice = path.as_deref().map(omni_engine::sniff_delimiter).and_then(|d| CHOICES.iter().position(|(_, c)| *c == d)).unwrap_or(0);
+            let mut this = CsvOptions { engine, path, choice, custom, preview: None, generation: 0, on_done, _sub: sub };
             this.reload(window, cx);
             this
         });
@@ -169,11 +170,10 @@ impl Render for CsvOptions {
                         Err(e) => el.child(div().text_sm().text_color(cx.theme().danger).child(tr!("Preview failed: {error}", error = e))),
                         Ok(p) => el
                             .child(div().text_xs().text_color(muted).child(format!(
-                                "{} rows, {} columns{}{}",
-                                p.rows.len(),
-                                p.columns.len(),
-                                if p.rows_more_available { " (more in the file)" } else { "" },
-                                if p.columns.len() == 1 { " · one column: check the delimiter" } else { "" },
+                                "{}{}{}",
+                                tr!("{rows} rows, {columns} columns", rows = p.rows.len(), columns = p.columns.len()),
+                                if p.rows_more_available { t(" (more in the file)") } else { "" },
+                                if p.columns.len() == 1 { t(" · one column: check the delimiter") } else { "" },
                             )))
                             .child(Self::preview_table(p, cx)),
                     })

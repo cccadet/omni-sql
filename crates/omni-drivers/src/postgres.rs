@@ -109,6 +109,18 @@ pub struct PgConnection {
 /// Accepts every type and turns it into a displayable/storable value.
 struct AnyVal(Val);
 
+/// A `json` value as the server wrote it.
+struct JsonText(String);
+
+impl<'a> FromSql<'a> for JsonText {
+    fn from_sql(_: &Type, raw: &'a [u8]) -> std::result::Result<Self, Box<dyn std::error::Error + Sync + Send>> {
+        Ok(Self(std::str::from_utf8(raw)?.to_string()))
+    }
+    fn accepts(ty: &Type) -> bool {
+        matches!(*ty, Type::JSON | Type::TEXT)
+    }
+}
+
 impl<'a> FromSql<'a> for AnyVal {
     fn from_sql(ty: &Type, raw: &'a [u8]) -> std::result::Result<Self, Box<dyn StdError + Sync + Send>> {
         use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
@@ -440,7 +452,7 @@ impl Connection for PgConnection {
             .client
             .query(
                 "SELECT i.relname, ix.indisunique, ix.indisprimary,
-                        ARRAY(SELECT pg_get_indexdef(ix.indexrelid, k, true) FROM generate_subscripts(ix.indkey, 1) k ORDER BY k)::text[]
+                        ARRAY(SELECT pg_get_indexdef(ix.indexrelid, k + 1, true) FROM generate_subscripts(ix.indkey, 1) k ORDER BY k)::text[]
                  FROM pg_index ix
                  JOIN pg_class t ON t.oid = ix.indrelid
                  JOIN pg_class i ON i.oid = ix.indexrelid
@@ -567,15 +579,10 @@ impl Connection for PgConnection {
     }
 
     async fn explain(&mut self, sql: &str) -> Result<Plan> {
-        let rows = self.client.simple_query(&format!("EXPLAIN (FORMAT JSON) {sql}")).await.map_err(describe)?;
-        let text = rows
-            .iter()
-            .filter_map(|m| match m {
-                tokio_postgres::SimpleQueryMessage::Row(r) => r.get(0).map(str::to_string),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
+        // Prepared, never a simple query: the server refuses a second
+        // statement, which a simple query would run.
+        let rows = self.client.query(&format!("EXPLAIN (FORMAT JSON) {sql}"), &[]).await.map_err(describe)?;
+        let text = rows.iter().map(|r| r.get::<_, JsonText>(0).0).collect::<Vec<_>>().join("\n");
         Ok(Plan { format: PlanFormat::Json, text })
     }
 }

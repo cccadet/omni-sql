@@ -136,7 +136,7 @@ pub async fn start_http(server: OmniSqlMcp, port: u16, token: &str, allowed_orig
 // ───────── local pipe
 
 /// What `omni-sql mcp` needs to reach the running app.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Endpoint {
     pub address: String,
     pub token: String,
@@ -168,9 +168,41 @@ fn write_private(path: &Path, contents: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// The running local endpoint; [`LocalServer::stop`] removes its file.
+/// How often a running app checks that the endpoint file names a live app.
+const REPUBLISH: std::time::Duration = std::time::Duration::from_millis(if cfg!(test) { 100 } else { 5000 });
+
+fn read_endpoint(file: &Path) -> Option<Endpoint> {
+    std::fs::read(file).ok().and_then(|b| serde_json::from_slice(&b).ok())
+}
+
+/// A second copy of the app takes the file over; once that copy is gone,
+/// this one publishes itself again.
+async fn keep_published(file: PathBuf, endpoint: Endpoint, stop: CancellationToken) {
+    loop {
+        tokio::select! {
+            _ = tokio::time::sleep(REPUBLISH) => {}
+            _ = stop.cancelled() => return,
+        }
+        if let Some(current) = read_endpoint(&file)
+            && (current == endpoint || connect(&current.address).await.is_ok())
+        {
+            continue;
+        }
+        if stop.is_cancelled() {
+            return;
+        }
+        let written = serde_json::to_vec_pretty(&endpoint).map_err(anyhow::Error::from).and_then(|bytes| write_private(&file, &bytes));
+        if let Err(e) = written {
+            tracing::warn!("MCP endpoint file: {e:#}");
+        }
+    }
+}
+
+/// The running local endpoint; [`LocalServer::stop`] removes its file,
+/// unless another copy of the app took it over.
 pub struct LocalServer {
     file: PathBuf,
+    endpoint: Endpoint,
     stop: CancellationToken,
     clients: Arc<AtomicUsize>,
 }
@@ -181,7 +213,9 @@ impl LocalServer {
     }
     pub fn stop(&self) {
         self.stop.cancel();
-        let _ = std::fs::remove_file(&self.file);
+        if read_endpoint(&self.file).as_ref() == Some(&self.endpoint) {
+            let _ = std::fs::remove_file(&self.file);
+        }
     }
 }
 
@@ -214,7 +248,8 @@ pub async fn start_local(server: OmniSqlMcp, file: &Path) -> Result<LocalServer>
     let address = listen(server, token.clone(), stop.clone(), clients.clone())?;
     let endpoint = Endpoint { address, token: token.to_string(), pid: std::process::id() };
     write_private(file, &serde_json::to_vec_pretty(&endpoint)?)?;
-    Ok(LocalServer { file: file.to_path_buf(), stop, clients })
+    tokio::spawn(keep_published(file.to_path_buf(), endpoint.clone(), stop.clone()));
+    Ok(LocalServer { file: file.to_path_buf(), endpoint, stop, clients })
 }
 
 fn spawn_client<S>(stream: S, token: Arc<str>, server: OmniSqlMcp, stop: CancellationToken, clients: Arc<AtomicUsize>)
@@ -314,9 +349,7 @@ pub(crate) async fn connect(address: &str) -> Result<impl tokio::io::AsyncRead +
 /// Bridges this process's stdin/stdout to the running app, until either
 /// side closes.
 pub async fn bridge_stdio(file: &Path) -> Result<()> {
-    let endpoint: Endpoint = std::fs::read(file)
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
+    let endpoint = read_endpoint(file)
         .ok_or_else(|| anyhow!("omni-sql is not running: start the omni-sql app, then reconnect this MCP client"))?;
     let stream = connect(&endpoint.address)
         .await

@@ -77,7 +77,7 @@ fn kind_of(col: &mysql_async::Column) -> Kind {
 }
 
 fn type_name(col: &mysql_async::Column) -> String {
-    format!("{:?}", col.column_type()).trim_start_matches("MYSQL_TYPE_").to_ascii_lowercase()
+    format!("{:?}", col.column_type()).trim_start_matches("MYSQL_TYPE_").trim_start_matches("NEW").to_ascii_lowercase()
 }
 
 fn val(v: Value) -> Val {
@@ -359,7 +359,9 @@ impl Connection for MySqlConnection {
     }
 
     async fn explain(&mut self, sql: &str) -> Result<Plan> {
-        let rows: Vec<String> = self.conn.query(format!("EXPLAIN FORMAT=JSON {sql}")).await?;
+        // Prepared, never a text query: the server refuses a second
+        // statement, which a text query would run.
+        let rows: Vec<String> = self.conn.exec(format!("EXPLAIN FORMAT=JSON {sql}"), ()).await.map_err(|e| server_error(e.into()))?;
         Ok(Plan { format: PlanFormat::Json, text: rows.join("\n") })
     }
 }

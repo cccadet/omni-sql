@@ -257,6 +257,7 @@ impl Render for EnvironmentsDialog {
             .child(h_flex().child(Button::new("env-add").ghost().small().icon(IconName::Plus).label(t("Add environment")).disabled(count >= MAX).on_click(cx.listener(|this, _, window, cx| {
                 let id = format!("env-{}", uuid::Uuid::new_v4());
                 let name = cx.new(|cx| InputState::new(window, cx).placeholder(t("Name")));
+                name.update(cx, |s, cx| s.focus(window, cx));
                 this.rows.push(Row { id, name, color: EnvColor::Blue });
                 cx.notify();
             }))))

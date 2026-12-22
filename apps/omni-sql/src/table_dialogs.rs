@@ -388,9 +388,10 @@ impl Render for TableDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let sql = if self.editing { Some(self.sql(cx)) } else { None };
         let creating = self.existing.is_none();
-        let page = self.page;
+        let (page, editing) = (self.page, self.editing);
         let tab = |id: &'static str, label: &'static str, p: Page, cx: &mut Context<Self>| {
-            Button::new(id).small().label(label).selected(page == p).on_click(cx.listener(move |this, _, _, cx| {
+            // Leaving the page being edited would hide its changes: Back first.
+            Button::new(id).small().label(label).selected(page == p).disabled(editing && page != p).on_click(cx.listener(move |this, _, _, cx| {
                 if !this.editing {
                     this.page = p;
                     cx.notify();

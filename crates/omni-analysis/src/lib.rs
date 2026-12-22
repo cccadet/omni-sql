@@ -485,6 +485,10 @@ fn open_s3_reader(uri: &str, format: S3Format, region: &str, endpoint: Option<&s
         .map_err(|error| format!("failed to limit S3 reader resources: {error}"))?;
     remote.execute_batch("SET allow_unsigned_extensions = false; INSTALL httpfs; LOAD httpfs; INSTALL aws; LOAD aws;")
         .map_err(|error| format!("failed to load S3 support: {error}"))?;
+    // DuckDB cannot interrupt a request to an endpoint that does not answer:
+    // a shorter wait frees the engine sooner after a cancel.
+    remote.execute_batch("SET http_timeout = 15; SET http_retries = 2;")
+        .map_err(|error| format!("failed to configure S3 requests: {error}"))?;
     if matches!(format, S3Format::Delta | S3Format::Iceberg | S3Format::Ducklake) {
         let extension = match format { S3Format::Delta => "delta", S3Format::Iceberg => "iceberg", _ => "ducklake" };
         remote.execute_batch(&format!("INSTALL {extension}; LOAD {extension};"))
@@ -2473,6 +2477,7 @@ fn arrow_type_to_sql(data_type: &arrow::datatypes::DataType) -> Result<String, S
         DataType::Struct(fields) => format!("STRUCT({})", fields.iter().map(|field| {
             Ok(format!("{} {}", quote_identifier(field.name()), arrow_type_to_sql(field.data_type())?))
         }).collect::<Result<Vec<_>, String>>()?.join(", ")),
+        DataType::List(item) | DataType::LargeList(item) | DataType::FixedSizeList(item, _) => format!("{}[]", arrow_type_to_sql(item.data_type())?),
         other => return Err(format!("analytical file contains unsupported Arrow type: {other}")),
     };
     Ok(value)

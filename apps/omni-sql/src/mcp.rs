@@ -146,8 +146,9 @@ fn mcp_connections(engine: &Engine) -> Vec<ConnectionConfig> {
     engine.connections().into_iter().filter(|c| c.mcp_access() != McpAccess::Off).collect()
 }
 
-fn connection_label(c: &ConnectionConfig) -> String {
-    match c.environment() {
+fn connection_label(c: &ConnectionConfig, cx: &App) -> String {
+    let environment = crate::environments::Environments::of(cx, c).map(|e| e.name());
+    match environment.or_else(|| c.environment().map(str::to_string)) {
         Some(env) => format!("{} · {} · {env}", c.label, c.dialect.label()),
         None => format!("{} · {}", c.label, c.dialect.label()),
     }
@@ -208,7 +209,8 @@ impl Render for ApprovalView {
                 warnings.push(t("Production environment.").into());
             }
             for f in omni_sql::analyze_risk(&self.sql, c.dialect).findings {
-                warnings.push(match f.object { Some(o) => tr!("Destructive statement: {kind} on {object}", kind = format!("{:?}", f.kind), object = o), None => tr!("Destructive statement: {kind}", kind = format!("{:?}", f.kind)) });
+                let kind = crate::risk_dialog::describe(f.kind);
+                warnings.push(match f.object { Some(o) => format!("{kind}: {o}"), None => kind.into() });
             }
         }
         if self.selected != self.suggested {
@@ -224,14 +226,14 @@ impl Render for ApprovalView {
                 v_flex().gap_1().child(div().text_sm().child(t("Connection"))).child(
                     Button::new("mcp-connection")
                         .outline()
-                        .label(selected.as_ref().map(connection_label).unwrap_or_else(|| t("Choose a connection").into()))
+                        .label(selected.as_ref().map(|c| connection_label(c, cx)).unwrap_or_else(|| t("Choose a connection").into()))
                         .icon(IconName::ChevronDown)
                         .dropdown_menu(move |mut menu, _, cx| {
                             let Some(this) = view.upgrade() else { return menu };
                             for c in mcp_connections(&this.read(cx).engine) {
                                 let view = view.clone();
                                 let id = c.id.clone();
-                                menu = menu.item(PopupMenuItem::new(connection_label(&c)).checked(c.id == current).on_click(move |_, _, cx| {
+                                menu = menu.item(PopupMenuItem::new(connection_label(&c, cx)).checked(c.id == current).on_click(move |_, _, cx| {
                                     view.update(cx, |this, cx| {
                                         this.selected = id.clone();
                                         cx.notify();
@@ -245,6 +247,19 @@ impl Render for ApprovalView {
             )
             .children(warnings.into_iter().map(|w| div().text_sm().text_color(cx.theme().warning).child(w)))
             .children(blocked.map(|b| div().text_sm().text_color(cx.theme().danger).child(b)))
+    }
+}
+
+/// A failed call's code (see `omni_mcp::ToolError`) in words.
+fn outcome_label(code: &str) -> String {
+    match code {
+        "rejected" => t("Rejected").into(),
+        "invalid" => t("Invalid request").into(),
+        "unavailable" => t("Unavailable").into(),
+        "timeout" => t("No answer in time").into(),
+        "stale" => t("Outdated").into(),
+        "backend_error" => t("Database error").into(),
+        other => other.into(),
     }
 }
 
@@ -475,12 +490,13 @@ impl McpPanel {
         let port = self.port.read(cx).value().trim().parse::<u16>();
         let token = self.token.read(cx).value().to_string();
         let result = match port {
+            Ok(_) if token.len() < 16 || token.chars().any(char::is_whitespace) => Err(anyhow::anyhow!(t("Use an HTTP token with at least 16 characters and no spaces."))),
             Ok(port) => self.service.update(cx, |s, cx| {
                 let r = s.start_http(port, &token);
                 cx.notify();
                 r
             }),
-            Err(_) => Err(anyhow::anyhow!("Enter a port between 1 and 65535")),
+            Err(_) => Err(anyhow::anyhow!(t("Enter a port between 1 and 65535."))),
         };
         self.error = result.err().map(|e| format!("{e:#}"));
         if self.error.is_none() {
@@ -592,10 +608,11 @@ impl McpPanel {
                     .child(
                         v_flex()
                             .flex_1()
+                            .min_w_0()
                             .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(t("Recent requests")))
                             .child(div().text_xs().text_color(theme.muted_foreground).child(t("Tool calls of this session, newest first. The rows returned are never kept."))),
                     )
-                    .child(h_flex().gap_1().child(choice("mcp-filter-all", t("All"), Filter::All, cx)).child(choice("mcp-filter-errors", t("Errors"), Filter::Errors, cx))),
+                    .child(h_flex().flex_shrink_0().gap_1().child(choice("mcp-filter-all", t("All"), Filter::All, cx)).child(choice("mcp-filter-errors", t("Errors"), Filter::Errors, cx))),
             )
             .children(empty.map(|e| div().py_4().text_sm().text_color(theme.muted_foreground).child(e)))
             .child(
@@ -620,11 +637,11 @@ impl McpPanel {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(if ok { theme.success } else { theme.danger })
                                 .bg(if ok { theme.success.opacity(0.12) } else { theme.danger.opacity(0.12) })
-                                .child(if ok { t("Success").to_string() } else { c.outcome.clone() }),
+                                .child(if ok { t("Success").to_string() } else { outcome_label(&c.outcome) }),
                         )
                         .child(div().font_weight(FontWeight::SEMIBOLD).child(c.tool))
                         .when(!conn.is_empty(), |el| el.child(div().text_color(theme.muted_foreground).truncate().child(conn)))
-                        .when(c.auto_approved, |el| el.child(div().text_xs().text_color(theme.muted_foreground).child("auto-approved")))
+                        .when(c.auto_approved, |el| el.child(div().text_xs().text_color(theme.muted_foreground).child(t("auto-approved"))))
                         .child(div().flex_1())
                         .child(div().text_xs().text_color(theme.muted_foreground).child(format!("{} ms · {ago}", c.elapsed.as_millis())))
                 }))),

@@ -47,7 +47,7 @@ fn dirs_data() -> PathBuf {
 }
 
 /// The delimiter of a CSV file: the one of `;`, tab and `,` its header uses most.
-pub(crate) fn sniff_delimiter(path: &std::path::Path) -> String {
+pub fn sniff_delimiter(path: &std::path::Path) -> String {
     use std::io::BufRead;
     let header = std::fs::File::open(path)
         .ok()
