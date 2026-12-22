@@ -3,7 +3,7 @@
 use async_trait::async_trait;
 pub use tokio_util::sync::CancellationToken;
 
-use crate::model::{ConnectionConfig, DefinitionKind, IndexMeta, Plan, SchemaMeta};
+use crate::model::{ConnectionConfig, DefinitionKind, IndexMeta, Plan, RelationMeta, SchemaMeta};
 use crate::result::ResultSet;
 
 /// Everything a driver needs to open a connection.
@@ -31,6 +31,21 @@ pub struct CatalogNotes {
     pub ducklake_candidates: Vec<String>,
 }
 
+/// The statements that recreate a table in a dump, by when they must run.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TableDump {
+    /// Before the table (the sequences its defaults use).
+    pub before: Vec<String>,
+    pub create: String,
+    /// After its rows: indexes, checks, comments.
+    pub after: Vec<String>,
+    /// After its rows, only when the dump has them: sequence positions.
+    pub after_rows: Vec<String>,
+    /// Name and `FOREIGN KEY …` definition, added once every table is loaded.
+    /// Empty when `create` already has them.
+    pub foreign_keys: Vec<(String, String)>,
+}
+
 /// An open database connection. One statement runs at a time; the engine
 /// keeps separate connections for metadata and for each editor tab.
 #[async_trait]
@@ -54,6 +69,11 @@ pub trait Connection: Send {
     async fn indexes(&mut self, schema: &str, table: &str) -> anyhow::Result<Vec<IndexMeta>>;
 
     async fn definition(&mut self, kind: DefinitionKind, schema: &str, name: &str) -> anyhow::Result<String>;
+
+    /// What a dump writes for `table`. By default its definition alone.
+    async fn dump_table(&mut self, schema: &str, table: &RelationMeta) -> anyhow::Result<TableDump> {
+        Ok(TableDump { create: self.definition(DefinitionKind::Table, schema, &table.name).await?, ..Default::default() })
+    }
 
     /// Execution plan without running the statement.
     async fn explain(&mut self, sql: &str) -> anyhow::Result<Plan>;

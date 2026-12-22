@@ -57,6 +57,7 @@ pub struct Workspace {
     /// The active tab and the number of tabs last brought into view.
     revealed: std::cell::Cell<Option<(usize, usize)>>,
     focus: FocusHandle,
+    window: AnyWindowHandle,
     save_pending: bool,
     mcp: Entity<McpService>,
     /// The last answer of the active connection's check.
@@ -119,6 +120,7 @@ impl Workspace {
             tab_scroll: ScrollHandle::new(),
             revealed: Default::default(),
             focus: cx.focus_handle(),
+            window: window.window_handle(),
             save_pending: false,
             mcp: Self::start_mcp(&engine, window, cx),
             health: HashMap::new(),
@@ -437,6 +439,7 @@ impl Workspace {
                 cx.notify();
             }
             QueryTabEvent::DatasetsChanged => this.explorer.update(cx, |e, cx| e.refresh_analysis(window, cx)),
+            QueryTabEvent::RunFailed(conn) => this.check_health(conn.clone(), window.window_handle(), true, cx),
             QueryTabEvent::SchemaChanged(conn) => this.explorer.update(cx, |e, cx| e.refresh(conn.clone(), window, cx)),
             QueryTabEvent::OpenHistory => this.open_history(window, cx),
             QueryTabEvent::ColumnComment => cx.notify(),
@@ -631,31 +634,102 @@ impl Workspace {
         if conn != self.followed {
             self.followed = conn.clone();
             if let Some(id) = &conn {
-                self.check_health(id.clone(), cx);
+                self.check_health(id.clone(), self.window, false, cx);
             }
         }
         self.explorer.update(cx, |e, cx| e.set_active(conn, cx));
     }
 
-    /// Asks the database whether it answers, for the title bar's state.
-    fn check_health(&mut self, id: String, cx: &mut Context<Self>) {
-        self.health.insert(id.clone(), Health::Checking);
-        cx.notify();
+    /// Asks the database whether it answers, for the title bar's state; with
+    /// no password stored and no answer, asks the user for it. `quiet` keeps
+    /// the shown state meanwhile.
+    fn check_health(&mut self, id: String, window: AnyWindowHandle, quiet: bool, cx: &mut Context<Self>) {
+        if !quiet {
+            self.health.insert(id.clone(), Health::Checking);
+            cx.notify();
+        }
         let rx = self.engine.check(&id);
         cx.spawn(async move |this, cx| {
             let result = rx.await;
-            this.update(cx, |this, cx| {
-                let health = match result {
-                    Ok(Ok(())) => Health::Online,
-                    Ok(Err(e)) => Health::Offline(format!("{e:#}")),
-                    Err(_) => return,
-                };
-                this.health.insert(id, health);
-                cx.notify();
-            })
-            .ok();
+            let ask = this
+                .update(cx, |this, cx| {
+                    let (health, ask) = match result {
+                        Ok(Ok(())) => (Health::Online, None),
+                        Ok(Err(e)) => {
+                            let why = format!("{e:#}");
+                            (Health::Offline(why.clone()), this.engine.missing_password(&id).then_some(why))
+                        }
+                        Err(_) => return None,
+                    };
+                    this.health.insert(id.clone(), health);
+                    cx.notify();
+                    ask.filter(|_| this.active_connection(cx).is_some_and(|c| c.id == id))
+                })
+                .ok()
+                .flatten();
+            if let Some(why) = ask {
+                window.update(cx, |_, window, cx| this.update(cx, |this, cx| this.ask_password(id, why, window, cx)).ok()).ok();
+            }
         })
         .detach();
+    }
+
+    /// Asks for the password a connection has none of (an imported one),
+    /// stores it and checks the connection again.
+    fn ask_password(&mut self, id: String, why: String, window: &mut Window, cx: &mut Context<Self>) {
+        use gpui_kit::component::input::{Input, InputState};
+        let Some(config) = self.engine.connection(&id) else { return };
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        let input = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder(t("password")));
+        let title = tr!("Password for {name}", name = config.label);
+        let user = tr!("User: {user}", user = config.user);
+        let (this, field) = (cx.entity().downgrade(), input.clone());
+        let save = std::rc::Rc::new(move |window: &mut Window, cx: &mut App| {
+            let password = field.read(cx).value().to_string();
+            if password.is_empty() {
+                return;
+            }
+            window.close_dialog(cx);
+            let (id, config) = (id.clone(), config.clone());
+            this.update(cx, |this, cx| {
+                if let Err(e) = this.engine.save_connection(config, Some(password)) {
+                    window.push_notification(format!("{e:#}"), cx);
+                    return;
+                }
+                this.check_health(id, window.window_handle(), false, cx);
+            })
+            .ok();
+        });
+        let shown = input.clone();
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let (entered, clicked) = (save.clone(), save.clone());
+            dialog
+                .centered()
+                .title(title.clone())
+                .w(px(420.))
+                .on_ok(move |_, window, cx| {
+                    entered(window, cx);
+                    false
+                })
+                .child(
+                    v_flex()
+                        .gap_2()
+                        .child(div().text_sm().child(user.clone()))
+                        .child(Input::new(&shown).mask_toggle())
+                        .child(div().text_xs().text_color(cx.theme().muted_foreground).child(why.clone())),
+                )
+                .footer(
+                    h_flex()
+                        .gap_2()
+                        .justify_end()
+                        .child(Button::new("password-cancel").outline().label(t("Cancel")).on_click(|_, window, cx| window.close_dialog(cx)))
+                        .child(Button::new("password-save").primary().label(t("Save")).on_click(move |_, window, cx| clicked(window, cx))),
+                )
+        });
+        // After the dialog has taken focus for itself.
+        window.defer(cx, move |window, cx| input.update(cx, |s, cx| s.focus(window, cx)));
     }
 
     fn on_connection_action(&mut self, action: ConnectionAction, window: &mut Window, cx: &mut Context<Self>) {
@@ -745,7 +819,7 @@ impl Workspace {
             }
         // Edited settings: ask again whether it answers.
         if self.followed.as_deref() == Some(saved.as_str()) {
-            self.check_health(saved.clone(), cx);
+            self.check_health(saved.clone(), self.window, false, cx);
         }
         self.sync_explorer(cx);
         self.explorer.update(cx, |e, cx| {

@@ -440,6 +440,33 @@ impl Connection for OracleConnection {
         Ok(rows.into_iter().next().and_then(|r| r.into_iter().next().flatten()).map(|d| d.trim().to_string()).unwrap_or_default())
     }
 
+    async fn dump_table(&mut self, schema: &str, table: &RelationMeta) -> Result<TableDump> {
+        // The dump turned DBMS_METADATA's foreign keys off for its session.
+        let create = self.definition(DefinitionKind::Table, schema, &table.name).await?;
+        let rows = self
+            .rows(
+                "SELECT c.constraint_name, cc.column_name, r.owner, r.table_name, rc.column_name, \
+                   CASE c.delete_rule WHEN 'CASCADE' THEN ' ON DELETE CASCADE' WHEN 'SET NULL' THEN ' ON DELETE SET NULL' END \
+                 FROM all_constraints c \
+                 JOIN all_cons_columns cc ON cc.owner = c.owner AND cc.constraint_name = c.constraint_name \
+                 JOIN all_constraints r ON r.owner = c.r_owner AND r.constraint_name = c.r_constraint_name \
+                 JOIN all_cons_columns rc ON rc.owner = r.owner AND rc.constraint_name = r.constraint_name AND rc.position = cc.position \
+                 WHERE c.owner = :1 AND c.table_name = :2 AND c.constraint_type = 'R' \
+                 ORDER BY c.constraint_name, cc.position",
+                vec![schema.to_string(), table.name.clone()],
+            )
+            .await?;
+        let rows = rows.into_iter().map(|r| std::array::from_fn(|i| r[i].clone().unwrap_or_default())).collect();
+        let indexes = self.indexes(schema, &table.name).await?;
+        let mut after = crate::ddl::create_indexes(Dialect::Oracle, schema, table, &indexes);
+        let qi = |s: &str| Dialect::Oracle.quote_ident(s);
+        let target = format!("{}.{}", qi(schema), qi(&table.name));
+        let text = |s: &str| format!("'{}'", s.replace('\'', "''"));
+        after.extend(table.description.iter().map(|t| format!("COMMENT ON TABLE {target} IS {}", text(t))));
+        after.extend(table.columns.iter().filter_map(|c| Some(format!("COMMENT ON COLUMN {target}.{} IS {}", qi(&c.name), text(c.description.as_deref()?)))));
+        Ok(TableDump { create, after, foreign_keys: crate::ddl::foreign_keys(Dialect::Oracle, rows), ..Default::default() })
+    }
+
     async fn explain(&mut self, sql: &str) -> Result<Plan> {
         let sql = normalize(sql);
         // The id is generated here, never user input: EXPLAIN PLAN wants a literal.

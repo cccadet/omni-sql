@@ -352,7 +352,7 @@ impl TableDialog {
                                     .gap_2()
                                     .child(cell(c.name.clone(), 170.))
                                     .child(cell(c.data_type.clone(), 150.))
-                                    .child(cell(if c.nullable { "yes".into() } else { "no".into() }, 44.))
+                                    .child(cell(if c.nullable { t("yes").into() } else { t("no").into() }, 44.))
                                     .child(cell(if c.is_primary_key { "✓".into() } else { String::new() }, 36.))
                                     .child(cell(c.default_value.clone().unwrap_or_default(), 120.))
                                     .child(cell(fk, 150.))

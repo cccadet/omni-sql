@@ -283,6 +283,23 @@ impl Connection for SqliteConnection {
         .await
     }
 
+    async fn dump_table(&mut self, schema: &str, table: &RelationMeta) -> Result<TableDump> {
+        let create = self.definition(DefinitionKind::Table, schema, &table.name).await?;
+        let (schema, name) = (schema.to_string(), table.name.clone());
+        let after = self
+            .with(move |c| {
+                let q = format!(
+                    "SELECT sql FROM \"{}\".sqlite_master WHERE tbl_name = ?1 AND type IN ('index', 'trigger') AND sql IS NOT NULL ORDER BY type, name",
+                    schema.replace('"', "\"\"")
+                );
+                let mut statement = c.prepare(&q)?;
+                let rows = statement.query_map([&name], |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?;
+                Ok(rows)
+            })
+            .await?;
+        Ok(TableDump { create, after, ..Default::default() })
+    }
+
     async fn explain(&mut self, sql: &str) -> Result<Plan> {
         let sql = format!("EXPLAIN QUERY PLAN {sql}");
         self.with(move |c| {

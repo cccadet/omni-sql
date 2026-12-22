@@ -52,7 +52,9 @@ fn config(p: &ConnectParams) -> Config {
     cfg
 }
 
-static CERTIFICATE_ERROR: &[&str] = &["certificate", "self signed", "self-signed", "unable to verify", "UnknownIssuer"];
+/// The last ones are Windows' own names (SChannel).
+static CERTIFICATE_ERROR: &[&str] =
+    &["certificate", "self signed", "self-signed", "unable to verify", "UnknownIssuer", "SEC_E_UNTRUSTED_ROOT", "SEC_E_WRONG_PRINCIPAL", "SEC_E_CERT_"];
 
 #[async_trait]
 impl Driver for MssqlDriver {
@@ -439,6 +441,44 @@ impl Connection for MssqlConnection {
         let target = format!("{}.{}", Dialect::SqlServer.quote_ident(schema), Dialect::SqlServer.quote_ident(name));
         let rows = self.rows(&format!("SELECT OBJECT_DEFINITION(OBJECT_ID({}))", lit(&target))).await?;
         rows.first().and_then(|r| Self::os(r, 0)).with_context(|| format!("{target} not found"))
+    }
+
+    async fn dump_table(&mut self, schema: &str, table: &RelationMeta) -> Result<TableDump> {
+        let target = format!("{}.{}", Dialect::SqlServer.quote_ident(schema), Dialect::SqlServer.quote_ident(&table.name));
+        let rows = self
+            .rows(&format!(
+                "SELECT f.name, pc.name, rs.name, rt.name, rc.name,
+                        CASE f.delete_referential_action WHEN 1 THEN ' ON DELETE CASCADE' WHEN 2 THEN ' ON DELETE SET NULL' WHEN 3 THEN ' ON DELETE SET DEFAULT' ELSE '' END
+                        + CASE f.update_referential_action WHEN 1 THEN ' ON UPDATE CASCADE' WHEN 2 THEN ' ON UPDATE SET NULL' WHEN 3 THEN ' ON UPDATE SET DEFAULT' ELSE '' END
+                 FROM sys.foreign_keys f
+                 JOIN sys.foreign_key_columns k ON k.constraint_object_id = f.object_id
+                 JOIN sys.columns pc ON pc.object_id = k.parent_object_id AND pc.column_id = k.parent_column_id
+                 JOIN sys.tables rt ON rt.object_id = k.referenced_object_id
+                 JOIN sys.schemas rs ON rs.schema_id = rt.schema_id
+                 JOIN sys.columns rc ON rc.object_id = k.referenced_object_id AND rc.column_id = k.referenced_column_id
+                 WHERE f.parent_object_id = OBJECT_ID({}) ORDER BY f.name, k.constraint_column_id",
+                lit(&target)
+            ))
+            .await?;
+        let rows = rows.iter().map(|r| std::array::from_fn(|i| Self::s(r, i))).collect();
+        let indexes = self.indexes(schema, &table.name).await?;
+        let mut after = crate::ddl::create_indexes(Dialect::SqlServer, schema, table, &indexes);
+        let describe = |text: &str, column: &str| {
+            format!(
+                "EXEC sys.sp_addextendedproperty N'MS_Description', {}, N'SCHEMA', {}, N'TABLE', {}{column}",
+                lit(text),
+                lit(schema),
+                lit(&table.name)
+            )
+        };
+        after.extend(table.description.iter().map(|t| describe(t, "")));
+        after.extend(table.columns.iter().filter_map(|c| Some(describe(c.description.as_deref()?, &format!(", N'COLUMN', {}", lit(&c.name))))));
+        Ok(TableDump {
+            create: crate::ddl::create_table_alone(Dialect::SqlServer, schema, table),
+            after,
+            foreign_keys: crate::ddl::foreign_keys(Dialect::SqlServer, rows),
+            ..Default::default()
+        })
     }
 
     async fn explain(&mut self, sql: &str) -> Result<Plan> {

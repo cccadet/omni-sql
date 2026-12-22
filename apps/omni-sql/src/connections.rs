@@ -173,6 +173,8 @@ impl ManageConnections {
             dialog
                 .title(t("Manage connections"))
                 .w(px(900.))
+                // Enter saves the folder name being typed, through its input.
+                .on_ok(crate::chrome::enter_keeps_open)
                 // Escape first leaves a folder name being typed.
                 .on_cancel(move |_, _, cx| {
                     v.update(cx, |this, cx| {

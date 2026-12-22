@@ -43,7 +43,7 @@ fn opts(p: &ConnectParams) -> Result<Opts> {
 impl Driver for MySqlDriver {
     async fn connect(&self, p: &ConnectParams) -> Result<Box<dyn Connection>> {
         let opts = opts(p)?;
-        let mut conn = mysql_async::Conn::new(opts.clone()).await?;
+        let mut conn = mysql_async::Conn::new(opts.clone()).await.map_err(|e| server_error(e.into()))?;
         conn.query_drop("SET NAMES utf8mb4").await?;
         Ok(Box::new(MySqlConnection { conn, opts }))
     }
@@ -119,10 +119,11 @@ impl MySqlConnection {
     }
 }
 
-/// The server's message once: mysql_async repeats it as its own source.
+/// The message once: mysql_async repeats it for each of its own layers.
 fn server_error(e: anyhow::Error) -> anyhow::Error {
     match e.downcast_ref::<mysql_async::Error>() {
         Some(mysql_async::Error::Server(s)) => anyhow::anyhow!("{s}"),
+        Some(mysql_async::Error::Io(_)) => anyhow::anyhow!("connection error: {}", e.root_cause()),
         _ => e,
     }
 }

@@ -491,6 +491,81 @@ impl Connection for PgConnection {
         }
     }
 
+    async fn dump_table(&mut self, schema: &str, table: &RelationMeta) -> Result<TableDump> {
+        let qi = |s: &str| Dialect::Postgres.quote_ident(s);
+        let target = format!("{}.{}", qi(schema), qi(&table.name));
+        let oid = format!("{}::regclass", q(&target));
+        let mut dump = TableDump { create: crate::ddl::create_table_alone(Dialect::Postgres, schema, table), ..Default::default() };
+        // Foreign keys, checks and exclusions as the server writes them.
+        let constraints = self
+            .client
+            .query(
+                &format!("SELECT conname::text, contype::text, pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = {oid} AND contype IN ('f', 'c', 'x') ORDER BY contype, conname"),
+                &[],
+            )
+            .await
+            .map_err(describe)?;
+        for r in &constraints {
+            let (name, kind, definition): (String, String, String) = (r.get(0), r.get(1), r.get(2));
+            if kind == "f" {
+                dump.foreign_keys.push((name, definition));
+            } else {
+                dump.after.push(format!("ALTER TABLE {target} ADD CONSTRAINT {} {definition}", qi(&name)));
+            }
+        }
+        let indexes = self
+            .client
+            .query(
+                &format!("SELECT pg_get_indexdef(i.indexrelid) FROM pg_index i WHERE i.indrelid = {oid} AND NOT EXISTS (SELECT 1 FROM pg_constraint c WHERE c.conindid = i.indexrelid AND c.contype IN ('p', 'u', 'x')) ORDER BY 1"),
+                &[],
+            )
+            .await
+            .map_err(describe)?;
+        dump.after.extend(indexes.iter().map(|r| r.get::<_, String>(0)));
+        if let Some(text) = &table.description {
+            dump.after.push(format!("COMMENT ON TABLE {target} IS {}", q(text)));
+        }
+        for c in &table.columns {
+            if let Some(text) = &c.description {
+                dump.after.push(format!("COMMENT ON COLUMN {target}.{} IS {}", qi(&c.name), q(text)));
+            }
+        }
+        // Sequences of serial and identity columns. Servers before 10 cannot
+        // answer this; their dump has the tables without them.
+        let sequences = self
+            .client
+            .query(
+                &format!(
+                    "SELECT a.attname::text, quote_ident(n.nspname) || '.' || quote_ident(s.relname), d.deptype::text, a.attidentity::text, pg_sequence_last_value(s.oid)
+                     FROM pg_depend d
+                     JOIN pg_class s ON s.oid = d.objid AND s.relkind = 'S'
+                     JOIN pg_namespace n ON n.oid = s.relnamespace
+                     JOIN pg_attribute a ON a.attrelid = d.refobjid AND a.attnum = d.refobjsubid
+                     WHERE d.refobjid = {oid} AND d.classid = 'pg_class'::regclass AND d.refclassid = 'pg_class'::regclass AND d.deptype IN ('a', 'i')
+                     ORDER BY 1"
+                ),
+                &[],
+            )
+            .await
+            .unwrap_or_default();
+        for r in &sequences {
+            let (column, sequence, kind, identity, last): (String, String, String, String, Option<i64>) = (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4));
+            let place = if kind == "i" {
+                let when = if identity == "a" { "ALWAYS" } else { "BY DEFAULT" };
+                dump.after.push(format!("ALTER TABLE {target} ALTER COLUMN {} ADD GENERATED {when} AS IDENTITY", qi(&column)));
+                format!("pg_get_serial_sequence({}, {})", q(&target), q(&column))
+            } else {
+                dump.before.push(format!("CREATE SEQUENCE IF NOT EXISTS {sequence}"));
+                dump.after.push(format!("ALTER SEQUENCE {sequence} OWNED BY {target}.{}", qi(&column)));
+                q(&sequence)
+            };
+            if let Some(last) = last {
+                dump.after_rows.push(format!("SELECT pg_catalog.setval({place}, {last})"));
+            }
+        }
+        Ok(dump)
+    }
+
     async fn explain(&mut self, sql: &str) -> Result<Plan> {
         let rows = self.client.simple_query(&format!("EXPLAIN (FORMAT JSON) {sql}")).await.map_err(describe)?;
         let text = rows

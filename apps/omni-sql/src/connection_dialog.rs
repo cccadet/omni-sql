@@ -196,6 +196,20 @@ impl ConnectionDialog {
             let busy = form.read(cx).busy;
             let (f1, f2, f3, f4) = (form.clone(), form.clone(), form.clone(), form.clone());
             let on_saved = on_saved.clone();
+            // The test or save result by the buttons, outside the part that scrolls.
+            let status = form.read(cx).status.as_ref().map(|(ok, msg)| {
+                let color = if *ok { cx.theme().success } else { cx.theme().danger };
+                div()
+                    .px_3()
+                    .py_2()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(color.opacity(0.5))
+                    .bg(color.opacity(0.1))
+                    .text_sm()
+                    .text_color(color)
+                    .child(msg.clone())
+            });
             dialog
                 .title(title)
                 .w(px(680.))
@@ -203,7 +217,7 @@ impl ConnectionDialog {
                 .on_cancel(move |_, window, cx| !ask_discard(&f3, window, cx))
                 .on_ok(crate::chrome::enter_keeps_open)
                 .child(form.clone())
-                .footer(
+                .footer(v_flex().w_full().gap_3().children(status).child(
                     h_flex()
                         .w_full()
                         .gap_2()
@@ -227,7 +241,7 @@ impl ConnectionDialog {
                                 on_saved(id, window, cx);
                             }
                         })),
-                )
+                ))
         });
         opened
     }
@@ -691,7 +705,7 @@ impl ConnectionDialog {
             this.update(cx, |this, cx| {
                 this.busy = false;
                 this.status = Some(match result {
-                    Ok(Ok(msg)) => (true, msg),
+                    Ok(Ok(ms)) => (true, tr!("Connected in {ms} ms", ms = ms)),
                     Ok(Err(e)) => (false, format!("{e:#}")),
                     Err(_) => (false, t("Cancelled").into()),
                 });
@@ -1024,14 +1038,8 @@ impl Render for ConnectionDialog {
             _ => t("Every statement waits for your approval in the window. Every request stays in the MCP history."),
         };
         let muted = |text: &'static str| div().text_xs().text_color(theme.muted_foreground).child(text);
-        // The test or save result on top, where it is seen without scrolling.
-        let status = self.status.as_ref().map(|(ok, msg)| {
-            let color = if *ok { theme.success } else { theme.danger };
-            div().px_3().py_2().rounded_md().border_1().border_color(color.opacity(0.5)).bg(color.opacity(0.1)).text_sm().text_color(color).child(msg.clone())
-        });
         v_flex()
             .gap_3()
-            .children(status)
             .child(Self::section(t("1 · DATABASE TYPE"), cx))
             .child(grid)
             .child(muted(t("Local DuckDB holds the datasets of local analysis (results, files, tables copied for joins).")))
