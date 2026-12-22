@@ -58,6 +58,23 @@ impl HistoryPanel {
         }
     }
 
+    fn confirm_clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let this = this.clone();
+            alert.centered().title(t("Clear history?")).description(t("Every query of the history is removed, not only the ones listed. This cannot be undone.")).footer(
+                h_flex()
+                    .gap_2()
+                    .justify_end()
+                    .child(Button::new("clear-cancel").outline().label(t("Cancel")).on_click(|_, window, cx| window.close_dialog(cx)))
+                    .child(Button::new("clear-ok").danger().label(t("Clear history")).on_click(move |_, window, cx| {
+                        window.close_dialog(cx);
+                        this.update(cx, |this, cx| this.clear(window, cx)).ok();
+                    })),
+            )
+        });
+    }
+
     fn header(&self, e: &HistoryEntry) -> String {
         let when = chrono::DateTime::from_timestamp_millis(e.executed_at)
             .map(|t| t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string())
@@ -147,7 +164,7 @@ impl Render for HistoryPanel {
                             .icon(IconName::Delete)
                             .tooltip(t("Clear history"))
                             .disabled(total == 0)
-                            .on_click(cx.listener(|this, _, window, cx| this.clear(window, cx))),
+                            .on_click(cx.listener(|this, _, window, cx| this.confirm_clear(window, cx))),
                     ),
             )
             .child(div().text_xs().text_color(cx.theme().muted_foreground).child(if total == 1 { t("1 result").to_string() } else { tr!("{count} results", count = total) }))

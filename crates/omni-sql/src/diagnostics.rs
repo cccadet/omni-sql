@@ -107,7 +107,57 @@ pub fn function_diagnostics(sql: &str, target: Dialect) -> Vec<SqlDiagnostic> {
             converted,
         });
     }
+    // `value::type` is PostgreSQL's cast (DuckDB is not checked).
+    if target != Dialect::Postgres {
+        let converted = tokens.iter().any(|t| &sql[t.start..t.end] == "::").then(|| transpile(sql, Dialect::Postgres, target)).flatten();
+        for (i, t) in tokens.iter().enumerate().filter(|(_, t)| &sql[t.start..t.end] == "::") {
+            let end = tokens.get(i + 1).map_or(t.end, |next| next.end);
+            out.push(SqlDiagnostic {
+                range: t.start..end,
+                message: format!("{} does not exist in {}. Possible conversion {} → {}: CAST.", &sql[t.start..end], target.label(), Dialect::Postgres.label(), target.label()),
+                portable: Some("CAST"),
+                severity: Severity::Error,
+                source_dialect: Dialect::Postgres,
+                converted: converted.clone(),
+            });
+        }
+    }
     out
+}
+
+/// Where in `sql` the database says the error is: PostgreSQL's position, the
+/// text MySQL quotes, or the line (and column) others give.
+pub fn error_location(sql: &str, error: &str) -> Option<Range<usize>> {
+    let number = |after: &str| -> Option<usize> {
+        let at = error.rfind(after)? + after.len();
+        error[at..].chars().take_while(char::is_ascii_digit).collect::<String>().parse().ok()
+    };
+    let word = |start: usize| {
+        let rest = &sql[start..];
+        let len: usize = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').map(char::len_utf8).sum();
+        start..start + len.max(rest.chars().next().map_or(0, char::len_utf8))
+    };
+    let char_at = |from: usize, n: usize| sql[from..].char_indices().nth(n).map(|(i, _)| from + i);
+    if let Some(n) = number("POSITION: ") {
+        return char_at(0, n.checked_sub(1)?).map(word).filter(|r| !r.is_empty());
+    }
+    let n = number("(line ").or_else(|| number(" at line "))?;
+    let start = if n <= 1 { 0 } else { sql.match_indices('\n').nth(n - 2)?.0 + 1 };
+    if let Some(column) = number(", column ") {
+        return char_at(start, column.checked_sub(1)?).map(word).filter(|r| !r.is_empty());
+    }
+    // MySQL quotes what follows the error, from the line it names.
+    if let Some((_, near)) = error.split_once("syntax to use near '") {
+        let near = near.lines().next().unwrap_or_default();
+        let near = near.rsplit_once("' at line ").map_or(near, |(text, _)| text);
+        if let Some(i) = Some(near).filter(|n| !n.is_empty()).and_then(|n| sql[start..].find(n)) {
+            return Some(word(start + i));
+        }
+    }
+    let line = sql[start..].lines().next().unwrap_or_default();
+    let text = line.trim();
+    let from = start + (line.len() - line.trim_start().len());
+    (!text.is_empty()).then(|| from..from + text.len())
 }
 
 fn is_syntax_error(message: &str) -> bool {
@@ -164,6 +214,31 @@ mod tests {
         assert!(function_diagnostics("select now()", Dialect::Postgres).is_empty());
         assert!(function_diagnostics("select sysdate from dual", Dialect::Oracle).is_empty());
         assert!(function_diagnostics("select 'sysdate' -- nvl", Dialect::Postgres).is_empty());
+    }
+
+    #[test]
+    fn flags_postgres_casts_elsewhere() {
+        let sql = "SELECT seller_id::text, ':: x' FROM sellers";
+        for target in [Dialect::MySql, Dialect::MariaDb, Dialect::SqlServer, Dialect::Oracle] {
+            let d = function_diagnostics(sql, target);
+            assert_eq!(d.len(), 1, "{target:?}");
+            assert_eq!(&sql[d[0].range.clone()], "::text");
+            let converted = d[0].converted.as_deref().unwrap_or_default();
+            assert!(converted.contains("CAST(seller_id AS") && converted.contains("':: x'"), "{target:?}: {converted}");
+        }
+        assert!(function_diagnostics(sql, Dialect::Postgres).is_empty());
+    }
+
+    #[test]
+    fn finds_where_the_database_says_the_error_is() {
+        let sql = "SELECT 'ção', a\nFROM  missing_table\nWHERE x = 1";
+        let at = |error: &str| error_location(sql, error).map(|r| &sql[r]);
+        assert_eq!(at("ERROR: relation does not exist\nPOSITION: 23 (SQLSTATE 42P01)"), Some("missing_table"));
+        assert_eq!(at("Sql Error: 208; Invalid object name. on srv in  at line 2"), Some("FROM  missing_table"));
+        assert_eq!(at("ORA-00942: table or view does not exist (line 2, column 7)"), Some("missing_table"));
+        assert_eq!(at("ERROR 1064 (42000): You have an error in your SQL syntax; check the manual for the right syntax to use near 'x = 1' at line 3"), Some("x"));
+        assert_eq!(at("ERROR 1146 (42S02): Table 'missing' doesn't exist"), None);
+        assert_eq!(at("POSITION: 999"), None);
     }
 
     #[test]

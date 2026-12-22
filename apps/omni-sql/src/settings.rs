@@ -297,6 +297,20 @@ impl SettingsDialog {
                     })))
                     .child(hint(t("Adds \"Link for S3 joins…\" to a result: each S3 query reads the rows it needs from the source connection."))),
             )
+            .when(crate::risk_dialog::trusted_count(&self.engine) > 0, |el| {
+                let count = crate::risk_dialog::trusted_count(&self.engine);
+                el.child(
+                    h_flex()
+                        .gap_2()
+                        .child(div().text_sm().child(tr!("Connections that no longer warn about risky statements: {count}", count = count)))
+                        .child(Button::new("forget-trusted").outline().small().label(t("Warn again")).on_click(cx.listener(|this, _, window, cx| {
+                            if let Err(e) = crate::risk_dialog::forget_trusted(&this.engine) {
+                                window.push_notification(tr!("Could not save the choice: {error}", error = format!("{e:#}")), cx);
+                            }
+                            cx.notify();
+                        }))),
+                )
+            })
     }
 
     fn render_editor(&mut self, cx: &mut Context<Self>) -> impl IntoElement {

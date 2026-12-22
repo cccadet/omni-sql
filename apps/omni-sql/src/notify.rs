@@ -20,11 +20,37 @@ pub fn desktop(title: &str, body: &str, window: &mut Window, cx: &App) {
     let (title, body) = (title.to_string(), body.to_string());
     // Showing can block on the system's notification service.
     std::thread::spawn(move || {
-        match notify_rust::Notification::new().appname("omni-sql").summary(&title).body(&body).show() {
+        let mut note = notify_rust::Notification::new();
+        note.appname("omni-sql").summary(&title).body(&body);
+        // Without an identity of its own Windows shows it as PowerShell's.
+        #[cfg(windows)]
+        if register_identity() {
+            note.app_id(APP_ID);
+        }
+        match note.show() {
             Ok(_) => tracing::info!("desktop notification shown: {title}"),
             Err(e) => tracing::warn!("desktop notification failed: {e}"),
         }
     });
+}
+
+#[cfg(windows)]
+const APP_ID: &str = "dev.omnisql";
+
+/// Names the app for Windows' notifications (`HKCU\Software\Classes\AppUserModelId`).
+/// The process keeps its own identity, so a pinned taskbar icon still groups.
+#[cfg(windows)]
+fn register_identity() -> bool {
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn RegSetKeyValueW(key: isize, sub_key: *const u16, name: *const u16, kind: u32, data: *const u16, bytes: u32) -> i32;
+    }
+    const HKEY_CURRENT_USER: isize = 0x8000_0001_u32 as i32 as isize;
+    const REG_SZ: u32 = 1;
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let (key, name, value) = (wide(&format!("Software\\Classes\\AppUserModelId\\{APP_ID}")), wide("DisplayName"), wide("omni-sql"));
+    // SAFETY: the strings end with a null and outlive the call; the size counts it.
+    unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), REG_SZ, value.as_ptr(), (value.len() * 2) as u32) == 0 }
 }
 
 /// In-window notice that a file was written, with buttons to open it in its

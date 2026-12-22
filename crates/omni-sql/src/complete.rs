@@ -1089,7 +1089,8 @@ fn suggest(ctx: &Ctx, r: &Resolver, block: usize, part: &Part, d: &SqlDialect, c
     }
 
     if ctx.clause == Clause::SelectList && in_scope.is_empty() {
-        let mut out = vec![CompletionItem::new(ItemKind::Star, "*", "*", 90)];
+        // Only before anything is typed: accepting it would replace the word.
+        let mut out: Vec<CompletionItem> = partial.is_empty().then(|| CompletionItem::new(ItemKind::Star, "*", "*", 90)).into_iter().collect();
         out.extend(function_items(cat, d, partial, 70));
         return out;
     }

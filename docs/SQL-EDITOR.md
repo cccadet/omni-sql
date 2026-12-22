@@ -28,7 +28,8 @@ are not treated as variables.
 `DELETE`/`UPDATE` without `WHERE` (and native MongoDB updates or deletes),
 omni-sql shows the statements and asks you to confirm. Dropping an object
 requires typing its name. For warning-level statements you can stop the warning
-for one connection.
+for one connection, except in the production environment, which always asks;
+**Settings → General → Warn again** undoes it.
 
 **History:** every execution is kept in the history (**History** in the tab's
 toolbar), where you can search it, copy past SQL or open it in a new tab.
@@ -66,7 +67,8 @@ schema, indexes, security, transactions and diagnostics. `/catalog insert`, for
 example, inserts an **Insert row** example.
 
 When a statement uses syntax from another dialect, a diagnostic can offer a quick
-fix that rewrites it for the active database.
+fix that rewrites it for the active database. When the database rejects a
+statement and says where, that place is underlined.
 
 ![Dialect quick fix offered for a PostgreSQL statement](images/transpile_02.png)
 

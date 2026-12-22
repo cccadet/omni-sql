@@ -47,6 +47,15 @@ pub fn check(text: &str, dialect: Dialect) -> Vec<Placed> {
     out
 }
 
+/// The database's error `message`, underlined where it says it happened.
+pub fn at_error(statement: Range<usize>, location: Range<usize>, message: &str, dialect: Dialect) -> Placed {
+    Placed {
+        range: statement.start + location.start..statement.start + location.end,
+        statement,
+        diagnostic: SqlDiagnostic { range: location, message: message.to_string(), portable: None, severity: Severity::Error, source_dialect: dialect, converted: None },
+    }
+}
+
 /// Shows `placed` in the editor.
 pub fn show(editor: &mut EditorState, placed: &[Placed], target: Dialect, cx: &mut Context<EditorState>) {
     let rope = editor.text().clone();
@@ -59,6 +68,8 @@ pub fn show(editor: &mut EditorState, placed: &[Placed], target: Dialect, cx: &m
         };
         let (from, to) = (p.diagnostic.source_dialect.label(), target.label());
         let mut message = match p.diagnostic.portable {
+            // The database's own error, where it says it is.
+            _ if p.diagnostic.source_dialect == target => p.diagnostic.message.clone(),
             Some(portable) => tr!("{function} does not exist in {to}. Possible conversion {from} → {to}: {portable}.", function = rope.slice(p.range.clone()), from = from, to = to, portable = portable),
             None => tr!("The database rejected the syntax; possible conversion {from} → {to}.", from = from, to = to),
         };
@@ -82,14 +93,15 @@ impl CodeActionProvider for ConvertAction {
 
     fn code_actions(&self, _: Entity<EditorState>, range: Range<usize>, _: &mut Window, cx: &mut App) -> Task<Result<Vec<CodeAction>>> {
         let target = (self.dialect)(cx);
-        // The same conversion found by two checks is offered once.
+        // Offered anywhere in the statement; the same conversion found by two
+        // checks is offered once.
         let mut seen = std::collections::HashSet::new();
         let actions = self
             .placed
             .borrow()
             .iter()
             .enumerate()
-            .filter(|(_, p)| p.diagnostic.converted.is_some() && p.range.start <= range.end && range.start <= p.range.end)
+            .filter(|(_, p)| p.diagnostic.converted.is_some() && p.statement.start <= range.end && range.start <= p.statement.end)
             .filter(|(_, p)| seen.insert(p.diagnostic.converted.clone()))
             .map(|(i, p)| CodeAction {
                 title: tr!("Convert {from} → {to}", from = p.diagnostic.source_dialect.label(), to = target.label()),

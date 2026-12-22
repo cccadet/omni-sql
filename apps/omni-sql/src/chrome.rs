@@ -71,6 +71,8 @@ pub fn apply_brand_colors(cx: &mut App) {
 /// the default blue; every other color stays the editor's default. Call
 /// after every theme change.
 pub fn apply_editor_theme(cx: &mut App) {
+    // Notices open under the tabs and the toolbar: over them they took the clicks.
+    gpui_kit::component::Theme::global_mut(cx).notification.margins.top = px(124.);
     use gpui_kit::component::highlighter::HighlightTheme;
     let dark = cx.theme().mode.is_dark();
     let base = if dark { HighlightTheme::default_dark() } else { HighlightTheme::default_light() };

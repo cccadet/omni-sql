@@ -19,7 +19,7 @@ pub mod variables;
 
 pub use complete::{column_at, complete, Catalog, Completion, CompletionItem, ItemKind};
 pub use cte_preview::{cte_names, cte_preview, CtePreview, CtePreviewError};
-pub use diagnostics::{function_diagnostics, syntax_error_diagnostic, transpile, Severity, SqlDiagnostic};
+pub use diagnostics::{error_location, function_diagnostics, syntax_error_diagnostic, transpile, Severity, SqlDiagnostic};
 pub use dialect::SqlDialect;
 pub use edit::{edit_sql, EditTarget, RowEdit};
 pub use editability::{analyze_editability, Editability, NotEditableReason, SourceTable};

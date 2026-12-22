@@ -20,6 +20,7 @@
 | --- | --- |
 | **Ctrl+T** | New query tab |
 | **Ctrl+W** | Close the tab |
+| **Ctrl+Shift+T** | Reopen the last closed tab |
 | **Ctrl+Tab** | Next tab |
 | **Ctrl+Alt+O** | Open or close the connection switcher |
 | **Ctrl+P** | Search database objects |

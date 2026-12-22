@@ -20,6 +20,9 @@ use omni_sql::RowEdit;
 /// Why an edit was not kept, in the app's language when it is not the
 /// database's own message.
 pub fn edit_error(e: &anyhow::Error) -> String {
+    if e.is::<omni_engine::SourceChanged>() {
+        return t("the connection now points to another database; run the query again before editing its rows").into();
+    }
     match e.downcast_ref::<omni_engine::EditConflict>() {
         Some(c) => tr!("the edit would change {affected} rows instead of {expected}; nothing was changed (is the result out of date?)", affected = c.affected, expected = c.expected),
         None => format!("{e:#}"),

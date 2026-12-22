@@ -34,8 +34,12 @@ lets you expand nested objects and arrays with BSON type labels.
 The table shows ObjectIds as text, BSON dates as ISO 8601 UTC and numbers
 without `$oid`/`$date`/`$numberLong` envelopes, keeping every digit. Filtering
 and sorting use the displayed values; hovering a structured cell shows the
-original. Editing and CSV export keep the original Extended JSON, and
-**Analyze locally** stores structured results as JSON snapshots.
+original. CSV export keeps the original Extended JSON. The grid is read-only:
+change documents with write commands, which ask for confirmation.
+
+**Analyze locally** stores nested objects and lists as JSON text. Decimal128 and
+date columns become `DECIMAL` and `TIMESTAMP` (UTC) when every value fits;
+otherwise they stay text.
 
 Column types are inferred from the returned documents: lists show their element
 type (`VARCHAR[]`), nulls and empty lists do not override a known type, mixed

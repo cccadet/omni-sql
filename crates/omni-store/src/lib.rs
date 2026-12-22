@@ -368,7 +368,10 @@ impl Store {
         }
         for (i, t) in tabs.iter().enumerate() {
             let old = before.iter().position(|b| b.id == t.id);
-            if old.is_some_and(|o| o == i && before[o] == *t) {
+            if old.is_some_and(|o| before[o] == *t) {
+                // Closing a tab moves the others: the stored place may differ
+                // even when the list looks the same.
+                tx.execute("UPDATE tabs SET position = ?2 WHERE id = ?1 AND position <> ?2", params![t.id, i as i64])?;
                 continue;
             }
             tx.execute(
@@ -576,6 +579,21 @@ mod tests {
         // A tab closed here goes away.
         s.update_tabs(&[tab("a", "changed"), tab("b", "2")], &[tab("a", "changed")]).unwrap();
         assert_eq!(s.tabs().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn closing_a_tab_keeps_the_order_of_the_others() {
+        let s = Store::open_in_memory().unwrap();
+        let tab = |id: &str| TabRecord { id: id.into(), title: id.into(), connection_id: None, sql: String::new(), active: false, query_limit: 100, file_path: None, saved_sql: None };
+        let all = [tab("a"), tab("b"), tab("c"), tab("d")];
+        s.save_tabs(&all).unwrap();
+        let left = [tab("a"), tab("c"), tab("d")];
+        s.update_tabs(&all, &left).unwrap();
+        // Another tab opens at the end, before the next start.
+        let more = [tab("a"), tab("c"), tab("d"), tab("e")];
+        s.update_tabs(&left, &more).unwrap();
+        let order: Vec<String> = s.tabs().unwrap().into_iter().map(|t| t.id).collect();
+        assert_eq!(order, ["a", "c", "d", "e"]);
     }
 
     #[test]
