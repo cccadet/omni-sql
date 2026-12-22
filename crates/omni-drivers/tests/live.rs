@@ -176,6 +176,18 @@ async fn mongodb() {
     let del = exec(q("deleteMany", r#","filter":{}"#)).await.unwrap();
     assert_eq!(del.rows_affected(), Some(3));
     drop(exec);
+    // The Row limit stops the reading; the documents match the rows kept.
+    for id in 1..=3 {
+        let insert = q("insertOne", &format!(r#","document":{{"_id":{id}}}"#));
+        c.execute(&insert, &ResultSet::new(""), &CancellationToken::new()).await.unwrap();
+    }
+    for read in [q("find", r#","sort":{"_id":1}"#), q("aggregate", r#","pipeline":[{"$sort":{"_id":1}}]"#)] {
+        let limited = ResultSet::with_budget(read.as_str(), usize::MAX, 2);
+        c.execute(&read, &limited, &CancellationToken::new()).await.unwrap();
+        assert_eq!((limited.row_count(), limited.documents().unwrap().len()), (2, 2));
+        assert_eq!(limited.state(), omni_core::ResultState::Truncated);
+        assert!(limited.messages().is_empty(), "{:?}", limited.messages());
+    }
     c.ping().await.unwrap();
     assert!(c.list_schemas().await.unwrap().iter().any(|s| s == "admin"));
     let plan = c.explain(&q("find", r#","filter":{"_id":1}"#)).await.unwrap();

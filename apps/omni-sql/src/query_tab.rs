@@ -2090,6 +2090,7 @@ fn not_editable_text(reason: &omni_engine::NotEditable) -> String {
         }
         .to_string(),
         N::NotCached(table) => tr!("Table {table} is not in the cached metadata; refresh the connection's metadata.", table = table),
+        N::Unresolved(table) => tr!("Could not confirm which table {table} the query read, so its rows cannot be edited safely.", table = table),
         N::View(view) => tr!("{view} is a view; only tables can be edited.", view = view),
         N::ColumnsMismatch => t("The result columns do not match the query.").to_string(),
         N::NoPrimaryKey(table) => tr!("{table} has no known primary key, so rows cannot be identified safely.", table = table),

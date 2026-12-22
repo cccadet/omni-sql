@@ -7,12 +7,18 @@ use omni_core::Dialect;
 use polyglot_sql::expressions::{Expression, Select};
 use polyglot_sql::parse_one;
 
+use crate::dialect::{Folding, SqlDialect};
 use crate::scope::polyglot_dialect;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceTable {
+    /// Database of a three-part name (`db.schema.table`).
+    pub catalog: Option<String>,
+    /// Schema and table as the server reads them (unquoted names folded).
     pub schema: Option<String>,
     pub name: String,
+    /// The name must match the catalog exactly, case included.
+    pub exact: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -118,7 +124,21 @@ pub fn analyze_editability(sql: &str, dialect: Dialect) -> Editability {
         return no(NotEditableReason::ManyTables);
     }
     let table = match unalias(&from.expressions[0]) {
-        Expression::Table(t) => SourceTable { schema: t.schema.as_ref().map(|s| s.name.clone()), name: t.name.name.clone() },
+        Expression::Table(t) => {
+            // A CTE hides the real table of the same name.
+            if t.schema.is_none()
+                && select.with.as_ref().is_some_and(|w| w.ctes.iter().any(|c| c.alias.name.eq_ignore_ascii_case(&t.name.name)))
+            {
+                return no(NotEditableReason::NotSingleTable);
+            }
+            let d = SqlDialect::get(dialect);
+            SourceTable {
+                catalog: t.catalog.as_ref().map(|c| c.name.clone()),
+                schema: t.schema.as_ref().map(|s| d.output_name(&s.name, s.quoted)),
+                name: d.output_name(&t.name.name, t.name.quoted),
+                exact: d.folding != Folding::None,
+            }
+        }
         Expression::Subquery(_) => return no(NotEditableReason::Subquery),
         _ => return no(NotEditableReason::NotSingleTable),
     };
@@ -154,12 +174,20 @@ mod tests {
     #[test]
     fn plain_selects_are_editable() {
         let (t, star, cols) = editable("select id, name as n, price * 2 from public.items where id > 3 order by id;");
-        assert_eq!(t, SourceTable { schema: Some("public".into()), name: "items".into() });
+        assert_eq!(t, SourceTable { catalog: None, schema: Some("public".into()), name: "items".into(), exact: true });
         assert!(!star);
         assert_eq!(cols, [Some("id".into()), Some("name".into()), None]);
         let (t, star, _) = editable("select * from items i");
         assert_eq!(t.name, "items");
         assert!(star);
+    }
+
+    #[test]
+    fn names_are_read_as_the_server_reads_them() {
+        assert_eq!(editable("select * from Orders").0.name, "orders");
+        assert_eq!(editable("select * from \"Orders\"").0.name, "Orders");
+        let sql = "with orders as (select 1 as id) select * from orders";
+        assert!(matches!(analyze_editability(sql, Dialect::Postgres), Editability::NotEditable(_)), "the CTE hides the table");
     }
 
     #[test]

@@ -555,6 +555,7 @@
   "The connection details typed here are lost.": "Os dados de conexão digitados aqui serão perdidos.",
   "The datasets imported on this computer: query results, files and tables copied for joins. They are kept in local.duckdb.": "Os datasets importados neste computador: resultados de consultas, arquivos e tabelas copiadas para joins. Ficam no local.duckdb.",
   "The local endpoint could not start.": "O endpoint local não pôde iniciar.",
+  "Could not confirm which table {table} the query read, so its rows cannot be edited safely.": "Não foi possível confirmar qual tabela {table} a consulta leu, então as linhas não podem ser editadas com segurança.",
   "The primary key column {column} is not in the result.": "A coluna {column} da chave primária não está no resultado.",
   "The query could not be parsed.": "Não foi possível analisar a consulta.",
   "The query does not read from a single table.": "A consulta não lê de uma única tabela.",

@@ -145,6 +145,32 @@ fn functions_need_a_prefix() {
 }
 
 #[test]
+fn functions_complete_after_their_schema() {
+    assert_eq!(labels("SELECT public.my|(1)"), vec!["my_func"]);
+    assert_eq!(labels("SELECT public.|"), vec!["my_func"]);
+    assert_eq!(labels("SELECT sales.my|"), Vec::<String>::new());
+    // SQL Server cannot call a scalar function without its schema.
+    let c = complete("SELECT my", 9, Dialect::SqlServer, &catalog());
+    assert!(c.items.iter().any(|i| i.insert == "public.my_func"), "{:?}", c.items);
+}
+
+#[test]
+fn oracle_cte_columns_are_not_quoted() {
+    let catalog = Catalog::new(
+        vec![SchemaMeta { name: "APP".into(), relations: vec![table("ORDERS", vec![pk("ID"), col("Odd Name", "varchar2")])], functions: vec![] }],
+        vec!["APP".into()],
+    );
+    let inserts = |sql: &str| -> Vec<String> {
+        let cursor = sql.find('|').unwrap();
+        complete(&sql.replace('|', ""), cursor, Dialect::Oracle, &catalog).items.into_iter().map(|i| i.insert).collect()
+    };
+    assert_eq!(inserts("WITH t AS (SELECT o.id, count(*) AS n, 1 AS \"mixEd\" FROM orders o GROUP BY o.id) SELECT x.| FROM t x"), ["ID", "\"mixEd\"", "N"]);
+    assert_eq!(inserts("WITH t (a, \"b\") AS (SELECT 1, 2 FROM dual) SELECT x.| FROM t x"), ["A", "\"b\""]);
+    // Names from the catalog keep the quotes they need.
+    assert_eq!(inserts("SELECT x.| FROM (SELECT * FROM orders) x"), ["ID", "\"Odd Name\""]);
+}
+
+#[test]
 fn statement_boundaries_isolate_scope() {
     let l = labels("SELECT * FROM orders;\nSELECT u.| FROM users u");
     assert_eq!(l, vec!["created_at", "email", "id", "name"]);

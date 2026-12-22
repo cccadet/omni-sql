@@ -70,8 +70,15 @@ impl Catalog {
         self.find(d, schema.as_ref(), &Name { text: name.to_string(), quoted: false })
     }
 
-    fn functions(&self) -> impl Iterator<Item = &FunctionMeta> {
-        self.schemas.iter().flat_map(|s| s.functions.iter())
+    /// [`Self::relation`] with the names as the server reads them: with
+    /// `exact`, names that differ only in case are different tables.
+    pub fn relation_in(&self, dialect: Dialect, schema: &str, name: &str, exact: bool) -> Option<(&str, &RelationMeta)> {
+        let name_of = |text: &str| Name { text: text.to_string(), quoted: exact };
+        self.find(SqlDialect::get(dialect), Some(&name_of(schema)), &name_of(name))
+    }
+
+    fn functions(&self) -> impl Iterator<Item = (&SchemaMeta, &FunctionMeta)> {
+        self.schemas.iter().flat_map(|s| s.functions.iter().map(move |f| (s, f)))
     }
 }
 
@@ -187,12 +194,13 @@ const CLAUSE_ENDS: &[&str] = &[
 
 struct Tree<'a> {
     t: &'a [Token],
+    d: &'a SqlDialect,
     close: Vec<Option<usize>>,
     blocks: Vec<Block>,
 }
 
 impl<'a> Tree<'a> {
-    fn build(t: &'a [Token]) -> Self {
+    fn build(t: &'a [Token], d: &'a SqlDialect) -> Self {
         let mut close = vec![None; t.len()];
         let mut stack = Vec::new();
         for (i, tok) in t.iter().enumerate() {
@@ -203,7 +211,7 @@ impl<'a> Tree<'a> {
                     close[o] = Some(i);
                 }
         }
-        let mut tree = Tree { t, close, blocks: Vec::new() };
+        let mut tree = Tree { t, d, close, blocks: Vec::new() };
         tree.blocks.push(Block { range: 0..t.len(), parent: None, ctes: vec![], parts: vec![] });
         // Blocks are created in order of their opening parenthesis, so a
         // parent always precedes its children.
@@ -229,6 +237,11 @@ impl<'a> Tree<'a> {
         self.blocks.iter().position(|b| b.range.start == open + 1 && b.parent.is_some())
     }
 
+    /// The names of a column list, as the server stores them.
+    fn output_names(&self, list: &[Token]) -> Vec<String> {
+        list.iter().filter(|x| x.is_name()).map(|x| self.d.output_name(&x.text, x.quoted())).collect()
+    }
+
     /// Index after the group starting at `i` (a parenthesis jumps to its close).
     fn skip(&self, i: usize, end: usize) -> usize {
         if self.t[i].is_punct("(") { self.close[i].map_or(end, |c| c + 1).min(end) } else { i + 1 }
@@ -250,7 +263,7 @@ impl<'a> Tree<'a> {
                 let mut columns = Vec::new();
                 if i < end && t[i].is_punct("(") {
                     let c = self.close[i].unwrap_or(end);
-                    columns = t[i + 1..c.min(end)].iter().filter(|x| x.is_name()).map(|x| x.text.clone()).collect();
+                    columns = self.output_names(&t[i + 1..c.min(end)]);
                     i = c + 1;
                 }
                 if i < end && t[i].is_kw("AS") {
@@ -404,7 +417,7 @@ impl<'a> Tree<'a> {
             j += 1;
             if j < end && t[j].is_punct("(") {
                 let c = self.close[j].unwrap_or(end);
-                source.columns_override = t[j + 1..c.min(end)].iter().filter(|x| x.is_name()).map(|x| x.text.clone()).collect();
+                source.columns_override = self.output_names(&t[j + 1..c.min(end)]);
                 j = self.skip(j, end);
             }
         }
@@ -511,6 +524,17 @@ impl Resolver<'_> {
             }
         }
         let Some(projected) = scope::projections(body, self.dialect, &tables) else { return vec![] };
+        // A name written in the body without quotes is folded by the server;
+        // one from `SELECT *` is its source's, whose case polyglot loses.
+        let written = &t[range];
+        let output_name = |name: &str| {
+            let mut same = written.iter().filter(|x| x.is_name() && x.text == name).peekable();
+            if same.peek().is_some() {
+                return self.d.output_name(name, same.any(|x| x.quoted()));
+            }
+            let mut known = cols_by_source.iter().flat_map(|(_, cols)| cols.iter());
+            known.find(|c| c.name.eq_ignore_ascii_case(name)).map_or_else(|| name.to_string(), |c| c.name.clone())
+        };
         projected
             .into_iter()
             .map(|p| {
@@ -528,7 +552,7 @@ impl Resolver<'_> {
                         .find(|c| c.name.eq_ignore_ascii_case(column))
                         .and_then(|c| c.meta.clone())
                 });
-                OutCol { name: p.name, data_type: p.data_type, meta }
+                OutCol { name: output_name(&p.name), data_type: p.data_type, meta }
             })
             .collect()
     }
@@ -733,7 +757,7 @@ pub fn complete(input: &str, cursor: usize, dialect: Dialect, cat: &Catalog) -> 
         return c;
     }
     let tokens: Vec<Token> = tokenize(local, d).into_iter().filter(|t| !t.is_trivia()).collect();
-    let tree = Tree::build(&tokens);
+    let tree = Tree::build(&tokens, d);
     let r = Resolver { tree: &tree, input: local, dialect, cat, d };
 
     // The word being typed.
@@ -790,7 +814,7 @@ pub fn column_at(input: &str, cursor: usize, dialect: Dialect, cat: &Catalog) ->
     if tokens.get(at + 1).is_some_and(|t| t.is_punct(".") || t.is_punct("(")) {
         return None;
     }
-    let tree = Tree::build(&tokens);
+    let tree = Tree::build(&tokens, d);
     let r = Resolver { tree: &tree, input: local, dialect, cat, d };
     let mut block = 0;
     for (i, b) in tree.blocks.iter().enumerate().skip(1) {
@@ -942,7 +966,16 @@ fn suggest(ctx: &Ctx, r: &Resolver, block: usize, part: &Part, d: &SqlDialect, c
     // Qualified: `alias.` or `alias.par`
     let qualifier = qualifier_path(&ctx.before);
     if !qualifier.is_empty() {
-        return qualified_items(&qualifier, &in_scope, d, partial);
+        let items = qualified_items(&qualifier, &in_scope, d, partial);
+        // Not an alias: `schema.` before a function call.
+        if items.is_empty() && let [schema] = qualifier.as_slice() {
+            return cat
+                .functions()
+                .filter(|(s, f)| d.same(&schema.text, schema.quoted, &s.name) && starts_with_ci(&f.name, partial))
+                .map(|(_, f)| function_item(f, d.ident(&f.name, true), 100))
+                .collect();
+        }
+        return items;
     }
 
     if after_relation {
@@ -1220,17 +1253,27 @@ fn selected_columns(before: &[&Token]) -> HashSet<String> {
     used
 }
 
+fn function_item(f: &FunctionMeta, insert: String, relevance: i32) -> CompletionItem {
+    let mut item = CompletionItem::new(ItemKind::Function, &f.name, insert, relevance);
+    item.detail = f.return_type.clone();
+    item
+}
+
 fn function_items(cat: &Catalog, d: &SqlDialect, partial: &str, relevance: i32) -> Vec<CompletionItem> {
     if partial.is_empty() {
         return vec![];
     }
     let mut out: Vec<CompletionItem> = cat
         .functions()
-        .filter(|f| starts_with_ci(&f.name, partial))
-        .map(|f| {
-            let mut item = CompletionItem::new(ItemKind::Function, &f.name, d.ident(&f.name, true), relevance);
-            item.detail = f.return_type.clone();
-            item
+        .filter(|(_, f)| starts_with_ci(&f.name, partial))
+        .map(|(s, f)| {
+            let name = d.ident(&f.name, true);
+            // SQL Server only calls its functions with the schema; elsewhere it
+            // is needed outside the default one.
+            let in_default = cat.default_schemas.iter().any(|x| x.eq_ignore_ascii_case(&s.name));
+            let qualify = !s.name.is_empty() && (d.dialect == Dialect::SqlServer || !in_default && !SYSTEM_SCHEMAS.contains(&s.name.to_lowercase().as_str()));
+            let insert = if qualify { format!("{}.{name}", d.ident(&s.name, true)) } else { name };
+            function_item(f, insert, relevance)
         })
         .collect();
     for f in BUILTIN_FUNCTIONS.iter().filter(|f| starts_with_ci(f, partial)) {

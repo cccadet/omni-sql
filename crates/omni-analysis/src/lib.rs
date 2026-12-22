@@ -2162,7 +2162,7 @@ pub fn preview_csv(request: CsvPreviewRequest) -> Result<CsvPreview, String> {
         return Err("CSV preview must contain between 1 and 1024 columns".into());
     }
     let columns = header.fields().iter().map(|field| field.name().clone()).collect::<Vec<_>>();
-    // Show original text (including leading zeroes); full import still infers column types.
+    // Show original text; the full import infers column types.
     let schema = Arc::new(Schema::new(columns.iter().map(|name| Field::new(name, DataType::Utf8, true)).collect::<Vec<_>>()));
     let mut reader = arrow::csv::ReaderBuilder::new(schema).with_format(format)
         .with_batch_size(ROWS + 1).with_bounds(0, ROWS + 1)
@@ -2182,6 +2182,51 @@ pub fn preview_csv(request: CsvPreviewRequest) -> Result<CsvPreview, String> {
     Ok(preview)
 }
 
+/// Codes such as `01037` look like numbers but would lose their zeros: a
+/// numeric column with one of them anywhere in the file is read as text.
+fn keep_leading_zeros(path: &Path, format: &arrow::csv::reader::Format, schema: arrow::datatypes::Schema) -> Result<arrow::datatypes::Schema, String> {
+    use arrow::array::{Array, StringArray};
+    use arrow::datatypes::{DataType, Field, Schema};
+    let mut numeric: Vec<usize> = (0..schema.fields().len()).filter(|i| schema.field(*i).data_type().is_numeric()).collect();
+    if numeric.is_empty() {
+        return Ok(schema);
+    }
+    let text = Schema::new(schema.fields().iter().map(|f| Field::new(f.name(), DataType::Utf8, true)).collect::<Vec<_>>());
+    let file = File::open(path).map_err(|error| format!("failed to open CSV file: {error}"))?;
+    let reader = arrow::csv::ReaderBuilder::new(Arc::new(text))
+        .with_format(format.clone())
+        .with_batch_size(8_192)
+        .build(file)
+        .map_err(|error| format!("failed to create CSV reader: {error}"))?;
+    let coded = |value: &str| {
+        let digits = value.trim().trim_start_matches(['-', '+']).as_bytes();
+        digits.len() > 1 && digits[0] == b'0' && digits[1].is_ascii_digit()
+    };
+    let mut codes = std::collections::HashSet::new();
+    for batch in reader {
+        // A malformed row is reported by the import itself.
+        let Ok(batch) = batch else { break };
+        numeric.retain(|i| {
+            let values = batch.column(*i).as_any().downcast_ref::<StringArray>().expect("text schema");
+            let found = values.iter().flatten().any(coded);
+            if found {
+                codes.insert(*i);
+            }
+            !found
+        });
+        if numeric.is_empty() {
+            break;
+        }
+    }
+    let fields: Vec<Field> = schema
+        .fields()
+        .iter()
+        .enumerate()
+        .map(|(i, f)| if codes.contains(&i) { Field::new(f.name(), DataType::Utf8, true) } else { f.as_ref().clone() })
+        .collect();
+    Ok(Schema::new(fields))
+}
+
 fn open_file_batches(
     path: &Path,
     format: FileFormat,
@@ -2194,7 +2239,7 @@ fn open_file_batches(
             let (schema, _) = format.infer_schema(&mut file, Some(10_000))
                 .map_err(|error| format!("failed to infer CSV schema: {error}"))?;
             file.rewind().map_err(|error| format!("failed to rewind CSV file: {error}"))?;
-            let schema = Arc::new(schema);
+            let schema = Arc::new(keep_leading_zeros(path, &format, schema)?);
             let reader = arrow::csv::ReaderBuilder::new(schema.clone())
                 .with_format(format)
                 .with_batch_size(1_000)
@@ -4031,6 +4076,27 @@ mod tests {
             }
         }
         std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn csv_import_keeps_leading_zeros() {
+        let engine = DataEngine::open_in_memory().unwrap();
+        let path = std::env::temp_dir().join(format!("omni-csv-zeros-{}.csv", random_id().unwrap()));
+        // The first code with a zero comes after the rows the type is inferred from.
+        let rows: String = (0..10_050).map(|n| format!("{},{n},0.5\n", 20_000 + n)).collect();
+        std::fs::write(&path, format!("zip,n,ratio\n{rows}01037,0,-0.25\n")).unwrap();
+        let dataset = engine.import_file(FileImportRequest { delimiter: None,
+            operation_id: "zeros".into(),
+            workspace_id: "zeros".into(),
+            name: "zeros".into(),
+            path: path.clone(),
+            format: FileFormat::Csv,
+            selection: ImportSelection::Full,
+        }).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let types: Vec<&str> = dataset.columns.iter().map(|c| c.data_type.as_str()).collect();
+        assert_eq!(types, ["VARCHAR", "BIGINT", "DOUBLE"]);
+        assert_eq!(dataset.row_count, 10_051);
     }
 
     #[test]

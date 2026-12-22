@@ -13,9 +13,12 @@ description = "Local analysis for omni-sql: DuckDB datasets, files, S3, DuckLake
 bundled-duckdb = ["duckdb/bundled"]
 
 [dependencies]
-# DuckDB 2 (1.20001 = DuckDB 2.0.1). It opens the previous app's 1.x local.duckdb;
+# DuckDB 2 (1.20000 = DuckDB 2.0.0). MongoDB's SQL mode needs the community
+# `mongo` extension built for this exact DuckDB version: before moving up, check
+# https://community-extensions.duckdb.org/v<version>/windows_amd64/mongo.duckdb_extension.gz
+# (not published for 2.0.1). It opens the previous app's 1.x local.duckdb;
 # once written by 2.x, that file may no longer open in the previous app.
-duckdb = { version = "~1.20001.0", features = ["appender-arrow"] }
+duckdb = { version = "~1.20000.2", features = ["appender-arrow"] }
 arrow.workspace = true
 parquet = { version = "60", default-features = false, features = ["arrow", "snap"] }
 serde.workspace = true

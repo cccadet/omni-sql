@@ -555,6 +555,7 @@
   "The connection details typed here are lost.": "此处输入的连接信息将会丢失。",
   "The datasets imported on this computer: query results, files and tables copied for joins. They are kept in local.duckdb.": "在本机导入的数据集：查询结果、文件以及为联接复制的表。它们保存在 local.duckdb 中。",
   "The local endpoint could not start.": "本地端点无法启动。",
+  "Could not confirm which table {table} the query read, so its rows cannot be edited safely.": "无法确认查询读取的是哪个 {table} 表，因此无法安全地编辑这些行。",
   "The primary key column {column} is not in the result.": "主键列 {column} 不在结果中。",
   "The query could not be parsed.": "无法解析该查询。",
   "The query does not read from a single table.": "该查询不是从单个表读取。",

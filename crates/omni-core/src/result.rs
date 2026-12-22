@@ -51,6 +51,8 @@ struct Inner {
     messages: Vec<String>,
     /// MongoDB: the documents behind the rows, as returned.
     documents: Option<Arc<Vec<DocValue>>>,
+    /// The schema the session read the statement's only table from.
+    source_schema: Option<String>,
 }
 
 /// A MongoDB value as returned, for the read-only document view.
@@ -101,6 +103,7 @@ impl ResultSet {
                 elapsed: Duration::ZERO,
                 messages: Vec::new(),
                 documents: None,
+                source_schema: None,
             })),
             sql: sql.into(),
             sink: None,
@@ -165,6 +168,12 @@ impl ResultSet {
         self.inner.write().documents = Some(Arc::new(docs));
     }
 
+    /// Where the session resolved the table of a single-table SELECT: the
+    /// session may have changed schema or database (`SET search_path`, `USE`).
+    pub fn set_source_schema(&self, schema: impl Into<String>) {
+        self.inner.write().source_schema = Some(schema.into());
+    }
+
     pub fn add_message(&self, msg: impl Into<String>) {
         self.inner.write().messages.push(msg.into());
     }
@@ -197,6 +206,13 @@ impl ResultSet {
     }
     pub fn documents(&self) -> Option<Arc<Vec<DocValue>>> {
         self.inner.read().documents.clone()
+    }
+    pub fn source_schema(&self) -> Option<String> {
+        self.inner.read().source_schema.clone()
+    }
+    /// Rows the result keeps at most (the Row limit); `usize::MAX` for all.
+    pub fn max_rows(&self) -> usize {
+        self.max_rows
     }
     pub fn messages(&self) -> Vec<String> {
         self.inner.read().messages.clone()

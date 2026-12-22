@@ -74,6 +74,10 @@ services/jvm-sidecar        só JDBC, por stdio
 
 ## Edição de linhas
 
+- **Qual tabela?** Antes de um SELECT de uma tabela só, o engine pergunta à
+  sessão da aba de que schema ela vem (`source_schema`): `SET search_path`,
+  `USE` ou uma tabela temporária mudam o sentido do nome, e a edição roda em
+  outra sessão. Sem resposta segura, o resultado fica só para leitura.
 - **Editável?** `omni_sql::analyze_editability` (polyglot-sql, no lugar do
   `QueryEditabilityAnalyzer` do Calcite): só um SELECT simples sobre uma
   tabela, sem JOIN, DISTINCT, GROUP BY, janela, UNION ou subconsulta no FROM.
