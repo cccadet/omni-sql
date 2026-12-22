@@ -873,11 +873,12 @@ impl DataEngine {
             validate_workspace_id(&request.workspace_id)?;
             validate_dataset_name(&request.name)?;
             validate_selection(&request.selection)?;
+            let (schema, batches) = type_document_text(request.schema, request.batches)?;
             self.import_batches(ImportBatches {
                 workspace_id: request.workspace_id,
                 name: request.name,
-                schema: request.schema,
-                batches: Box::new(request.batches.into_iter().map(Ok)),
+                schema,
+                batches: Box::new(batches.into_iter().map(Ok)),
                 selection: request.selection,
                 truncated: request.rows_more_available,
                 source_connection_id: request.source_connection_id,
@@ -2416,6 +2417,70 @@ fn exact_decimal_target(field: &arrow::datatypes::Field) -> Option<arrow::dataty
     (precision > 0 && precision <= 38 && (0..=precision as i8).contains(&scale)).then_some(DataType::Decimal128(precision, scale))
 }
 
+/// MongoDB sends Decimal128 and dates as text: the type says nothing about
+/// their digits, so all values are read. Columns whose every value fits become
+/// `DECIMAL(p, s)` and `TIMESTAMP` (UTC); the others stay text.
+fn type_document_text(schema: arrow::datatypes::SchemaRef, batches: Vec<RecordBatch>) -> Result<(arrow::datatypes::SchemaRef, Vec<RecordBatch>), String> {
+    use arrow::array::AsArray;
+    use arrow::datatypes::{DataType, TimeUnit};
+    let is_text = |t: &DataType| matches!(t, DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View);
+    let mut fields: Vec<arrow::datatypes::Field> = schema.fields().iter().map(|f| f.as_ref().clone()).collect();
+    let mut dates = Vec::new();
+    let mut changed = false;
+    for (i, field) in fields.iter_mut().enumerate() {
+        let db_type = field.metadata().get("db_type").cloned().unwrap_or_default();
+        if !is_text(field.data_type()) || !matches!(db_type.as_str(), "DECIMAL128" | "TIMESTAMP") {
+            continue;
+        }
+        let (mut integer, mut scale, mut seen, mut fits) = (0usize, 0usize, false, true);
+        for batch in &batches {
+            let text = arrow::compute::cast(batch.column(i), &DataType::LargeUtf8).map_err(|error| error.to_string())?;
+            for value in text.as_string::<i64>().iter().flatten() {
+                seen = true;
+                if db_type == "TIMESTAMP" {
+                    fits &= value.ends_with('Z');
+                } else {
+                    let digits = value.strip_prefix('-').unwrap_or(value);
+                    let (whole, fraction) = digits.split_once('.').unwrap_or((digits, ""));
+                    fits &= !whole.is_empty() && whole.bytes().chain(fraction.bytes()).all(|b| b.is_ascii_digit());
+                    integer = integer.max(whole.trim_start_matches('0').len());
+                    scale = scale.max(fraction.len());
+                }
+            }
+        }
+        if !seen || !fits || integer + scale > 38 {
+            continue;
+        }
+        if db_type == "TIMESTAMP" {
+            dates.push(i);
+        } else {
+            // `conform_batch` casts it; room to spare for what is computed from it.
+            let precision = (integer + scale).max(18);
+            let mut metadata = field.metadata().clone();
+            metadata.insert("db_type".to_string(), format!("DECIMAL({precision},{scale})"));
+            field.set_metadata(metadata);
+        }
+        changed = true;
+    }
+    if !changed {
+        return Ok((schema, batches));
+    }
+    let mut columns: Vec<Vec<arrow::array::ArrayRef>> = batches.iter().map(|b| b.columns().to_vec()).collect();
+    let timestamp = DataType::Timestamp(TimeUnit::Microsecond, None);
+    let options = arrow::compute::CastOptions { safe: false, ..Default::default() };
+    for i in dates {
+        // A date out of range keeps the whole column as text.
+        let Ok(cast) = columns.iter().map(|c| arrow::compute::cast_with_options(&c[i], &timestamp, &options)).collect::<Result<Vec<_>, _>>() else { continue };
+        for (batch, column) in columns.iter_mut().zip(cast) {
+            batch[i] = column;
+        }
+        fields[i].set_data_type(timestamp.clone());
+    }
+    let schema = Arc::new(arrow::datatypes::Schema::new(fields));
+    let batches = columns.into_iter().map(|c| RecordBatch::try_new(schema.clone(), c)).collect::<Result<_, _>>().map_err(|error| error.to_string())?;
+    Ok((schema, batches))
+}
+
 /// Casts the columns `exact_decimal_target` retypes; other columns are kept.
 pub(crate) fn conform_batch(batch: RecordBatch) -> Result<RecordBatch, String> {
     let schema = batch.schema();
@@ -3613,6 +3678,30 @@ mod tests {
         assert!(engine.list_datasets("local-duckdb").unwrap().is_empty());
         drop(engine);
         std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn document_decimals_and_dates_get_their_types() {
+        use arrow::array::StringArray;
+        use arrow::datatypes::{DataType, Field, Schema, TimeUnit};
+        let field = |name: &str, db_type: &str| Field::new(name, DataType::Utf8, true).with_metadata(std::collections::HashMap::from([("db_type".to_string(), db_type.to_string())]));
+        let schema = Arc::new(Schema::new(vec![field("v", "DECIMAL128"), field("d", "TIMESTAMP"), field("odd", "DECIMAL128"), field("when", "TIMESTAMP")]));
+        let batch = |v: [Option<&str>; 2], d: [Option<&str>; 2], odd: [Option<&str>; 2], when: [Option<&str>; 2]| {
+            RecordBatch::try_new(schema.clone(), vec![Arc::new(StringArray::from(v.to_vec())), Arc::new(StringArray::from(d.to_vec())), Arc::new(StringArray::from(odd.to_vec())), Arc::new(StringArray::from(when.to_vec()))]).unwrap()
+        };
+        let batches = vec![
+            batch([Some("29.90"), None], [Some("2024-01-02T03:04:05Z"), None], [Some("1"), Some("NaN")], [Some("2024-01-02"), None]),
+            batch([Some("-5.125"), Some("7")], [Some("2024-01-02T03:04:05.250Z"), None], [None, None], [None, None]),
+        ];
+        let (typed, batches) = type_document_text(schema.clone(), batches).unwrap();
+        assert_eq!(exact_decimal_target(typed.field(0)), Some(DataType::Decimal128(18, 3)));
+        assert_eq!(typed.field(1).data_type(), &DataType::Timestamp(TimeUnit::Microsecond, None));
+        // A value that is not a plain number or a UTC date keeps the column as text.
+        assert_eq!(exact_decimal_target(typed.field(2)), None);
+        assert_eq!(typed.field(3).data_type(), &DataType::Utf8);
+        for b in batches {
+            conform_batch(b).unwrap();
+        }
     }
 
     #[test]

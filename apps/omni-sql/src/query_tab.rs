@@ -186,7 +186,7 @@ impl QueryTab {
             if matches!(event, InputEvent::Change) {
                 this.update_cte_lenses(cx);
                 this.comment_at = None;
-                this.check_sql(None, cx);
+                this.check_sql(vec![], cx);
                 cx.emit(QueryTabEvent::Changed);
             }
         });
@@ -264,13 +264,13 @@ impl QueryTab {
             this.editor.update(cx, |e, cx| e.replace_all(initial, window, cx));
         }
         this.update_cte_lenses(cx);
-        this.check_sql(None, cx);
+        this.check_sql(vec![], cx);
         this
     }
 
-    /// Dialect diagnostics for the editor text, plus `extra` (a conversion
-    /// offered after the database rejected a statement's syntax).
-    fn check_sql(&mut self, extra: Option<crate::sql_diagnostics::Placed>, cx: &mut Context<Self>) {
+    /// Dialect diagnostics for the editor text, plus `extra` (after the
+    /// database rejected a statement: where the error is, and a conversion).
+    fn check_sql(&mut self, extra: Vec<crate::sql_diagnostics::Placed>, cx: &mut Context<Self>) {
         let text = self.editor.read(cx).value().to_string();
         let mut placed = if self.connection().is_some() && !self.mongo_sql { crate::sql_diagnostics::check(&text, self.dialect()) } else { vec![] };
         placed.extend(extra);
@@ -289,14 +289,25 @@ impl QueryTab {
         cx.notify();
     }
 
-    /// After `rs` failed: offer a conversion when the database rejected its syntax.
+    /// After `rs` failed: underline where the database says the error is, and
+    /// offer a conversion when it rejected the syntax.
     fn check_failure(&mut self, rs: &ResultSet, msg: &str, cx: &mut Context<Self>) {
-        let Some(d) = omni_sql::syntax_error_diagnostic(&rs.sql, self.dialect(), msg) else { return };
+        let dialect = self.dialect();
+        let conversion = omni_sql::syntax_error_diagnostic(&rs.sql, dialect, msg);
+        let location = omni_sql::error_location(rs.sql.trim_end(), msg);
+        if conversion.is_none() && location.is_none() {
+            return;
+        }
         let text = self.editor.read(cx).value().to_string();
         let stmt = rs.sql.trim();
         let Some(start) = text.find(stmt) else { return };
         let range = start..start + stmt.len();
-        self.check_sql(Some(crate::sql_diagnostics::Placed { range: range.clone(), statement: range, diagnostic: d }), cx);
+        // The database counts from the text it received, blanks included.
+        let blanks = rs.sql.len() - rs.sql.trim_start().len();
+        let location = location.filter(|l| l.start >= blanks).map(|l| l.start - blanks..l.end - blanks);
+        let mut extra: Vec<_> = location.map(|l| crate::sql_diagnostics::at_error(range.clone(), l, msg, dialect)).into_iter().collect();
+        extra.extend(conversion.map(|diagnostic| crate::sql_diagnostics::Placed { range: range.clone(), statement: range, diagnostic }));
+        self.check_sql(extra, cx);
     }
 
     /// The tab's connection; none once it was removed.
@@ -452,7 +463,7 @@ impl QueryTab {
             }
         }
         self.update_cte_lenses(cx);
-        self.check_sql(None, cx);
+        self.check_sql(vec![], cx);
         cx.emit(QueryTabEvent::Changed);
         cx.notify();
     }
@@ -602,7 +613,7 @@ impl QueryTab {
                 self.cte_preview = Some(preview.name);
                 self.confirm_and_run(preview.sql, window, cx);
             }
-            Err(e) => window.push_notification(e.to_string(), cx),
+            Err(e) => window.push_notification(cte_preview_error(&e), cx),
         }
     }
 
@@ -802,6 +813,8 @@ impl QueryTab {
             self.engine.run_limited(&conn, &self.id, &sql, self.query_limit as usize, notify)
         };
         self.run = Some(run);
+        // The mark of the last run's error is out of date.
+        self.check_sql(vec![], cx);
         self.view = ResultView::Data;
         self.selected_result = 0;
         self.shown_failure = false;
@@ -1356,17 +1369,8 @@ impl QueryTab {
         window.open_dialog(cx, move |dialog, _, _| {
             let dialog = dialog.centered();
             let (name, engine, this, rs, conn) = (name.clone(), engine.clone(), this.clone(), rs.clone(), conn.clone());
-            dialog
-                .title(title)
-                .w(px(460.))
-                .on_ok(crate::chrome::enter_keeps_open)
-                .child(v_flex().gap_2().child(div().text_sm().child(note)).child(Input::new(&name)))
-                .footer(
-                    h_flex()
-                        .gap_2()
-                        .justify_end()
-                        .child(Button::new("to-cancel").outline().label(t("Cancel")).on_click(|_, window, cx| window.close_dialog(cx)))
-                        .child(Button::new("to-ok").primary().label(title).on_click(move |_, window, cx| {
+            let input = name.clone();
+            let send = Rc::new(move |window: &mut Window, cx: &mut App| {
                             let name = name.read(cx).value().trim().to_string();
                             if name.is_empty() {
                                 return;
@@ -1393,7 +1397,22 @@ impl QueryTab {
                                     .ok();
                                 })
                                 .detach();
-                        })),
+            });
+            let entered = send.clone();
+            dialog
+                .title(title)
+                .w(px(460.))
+                .on_ok(move |_, window, cx| {
+                    entered(window, cx);
+                    false
+                })
+                .child(v_flex().gap_2().child(div().text_sm().child(note)).child(Input::new(&input)))
+                .footer(
+                    h_flex()
+                        .gap_2()
+                        .justify_end()
+                        .child(Button::new("to-cancel").outline().label(t("Cancel")).on_click(|_, window, cx| window.close_dialog(cx)))
+                        .child(Button::new("to-ok").primary().label(title).on_click(move |_, window, cx| send(window, cx))),
                 )
         });
     }
@@ -1808,7 +1827,7 @@ impl QueryTab {
                 .into_any_element();
         };
         match (rs.state(), &self.table) {
-            (ResultState::Failed(msg), _) => div().p_3().text_color(theme.danger).child(msg).into_any_element(),
+            (ResultState::Failed(msg), _) => div().p_3().text_color(theme.danger).child(failure_text(&msg)).into_any_element(),
             (_, Some((_, table))) if rs.has_columns() => {
                 let theme = theme.clone();
                 let shortcuts = t("Arrow keys, Home/End and Page Up/Down move between cells. Double-click an editable cell to change it (Enter keeps the value, Escape drops it); changes wait until Apply. The pencil edits the whole row. Escape clears the selection.");
@@ -2191,6 +2210,24 @@ fn statements_around(text: &str, cursor: usize, dialect: Dialect) -> usize {
 }
 
 /// Why the grid is read-only, in the app's language.
+fn cte_preview_error(e: &omni_sql::CtePreviewError) -> String {
+    use omni_sql::CtePreviewError as E;
+    match e {
+        E::NoCte => t("Place the cursor on a CTE of a WITH clause to preview it.").into(),
+        E::Incomplete => t("The CTE under the cursor is not complete yet.").into(),
+        E::Unsupported => t("CTEs with SEARCH or CYCLE cannot be previewed.").into(),
+        E::DataModifying(name) => tr!("{name} changes data, so it is not run as a preview.", name = name),
+    }
+}
+
+/// The app's own refusals in the user's language; what a database says stays as is.
+fn failure_text(message: &str) -> String {
+    if message.ends_with("only SELECT or WITH analytical statements are allowed") {
+        return t("Only SELECT or WITH statements run here: this mode is read-only.").into();
+    }
+    message.to_string()
+}
+
 fn not_editable_text(reason: &omni_engine::NotEditable) -> String {
     use omni_engine::NotEditable as N;
     use omni_sql::NotEditableReason as Q;

@@ -162,7 +162,12 @@ impl TableDialog {
         let Some(e) = &self.existing else { return };
         match self.page {
             Page::Columns => {
-                let cols = e.relation.columns.clone();
+                let mut cols = e.relation.columns.clone();
+                if let (Dialect::MySql | Dialect::MariaDb, Some(Ok(ddl))) = (self.dialect, &e.ddl) {
+                    for c in &mut cols {
+                        c.default_value = table_ddl::mysql_default(ddl, &c.name).or(c.default_value.take());
+                    }
+                }
                 self.cols.clear();
                 for c in cols {
                     let row = ColRow {
@@ -244,7 +249,8 @@ impl TableDialog {
                     return Err(t("Every column needs a name and a type, and names must be unique."));
                 }
                 let pk = e.relation.constraints.iter().find(|c| c.kind == ConstraintKind::Primary).map(|c| c.name.as_str());
-                Ok(table_ddl::alter_table_sql(d, &e.schema, &e.table, &e.relation.columns, &cols, pk))
+                let ddl = e.ddl.as_ref().and_then(|r| r.as_deref().ok());
+                Ok(table_ddl::alter_table_sql(d, &e.schema, &e.table, &e.relation.columns, &cols, pk, ddl))
             }
             (Some(e), Page::Indexes) => {
                 let idx = self.draft_indexes(cx);

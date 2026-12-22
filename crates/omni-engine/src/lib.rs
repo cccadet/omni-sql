@@ -105,10 +105,25 @@ impl std::fmt::Display for EditConflict {
 
 impl std::error::Error for EditConflict {}
 
+/// The result was read before its connection was changed to another
+/// database: writing there would change rows nobody looked at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceChanged;
+
+impl std::fmt::Display for SourceChanged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the connection now points to another database; run the query again before editing its rows")
+    }
+}
+
+impl std::error::Error for SourceChanged {}
+
 /// How an editable result maps to its table.
 #[derive(Debug, Clone)]
 pub struct EditableResult {
     pub dialect: Dialect,
+    /// The connection's endpoint when the result was read: edits go nowhere else.
+    pub endpoint: String,
     pub schema: String,
     pub table: String,
     /// Per result column, the table column it shows (`None`: expression).
@@ -809,7 +824,10 @@ impl Engine {
     /// known, have a primary key, and show every key column.
     pub fn editability(&self, conn_id: &str, rs: &ResultSet) -> std::result::Result<EditableResult, NotEditable> {
         let e = self.entry(conn_id).map_err(|e| NotEditable::Connection(format!("{e:#}")))?;
-        let dialect = e.config.read().dialect;
+        let (dialect, endpoint) = {
+            let c = e.config.read();
+            (c.dialect, c.endpoint.clone())
+        };
         if matches!(dialect, Dialect::MongoDb | Dialect::Jdbc | Dialect::Odbc | Dialect::S3 | Dialect::DuckDb) {
             return Err(NotEditable::Dialect(dialect));
         }
@@ -849,7 +867,7 @@ impl Engine {
                 None => return Err(NotEditable::KeyNotInResult(k.to_string())),
             }
         }
-        Ok(EditableResult { dialect, schema: schema.to_string(), table: relation.name.clone(), columns, key, table_columns: relation.columns.clone() })
+        Ok(EditableResult { dialect, endpoint, schema: schema.to_string(), table: relation.name.clone(), columns, key, table_columns: relation.columns.clone() })
     }
 
     /// Applies one edit in its own transaction: kept only when exactly the
@@ -871,6 +889,12 @@ impl Engine {
                 return Ok(0);
             }
             let e = this.entry(&conn_id)?;
+            {
+                let c = e.config.read();
+                if c.dialect != target.dialect || c.endpoint != target.endpoint {
+                    return Err(SourceChanged.into());
+                }
+            }
             let session = e.sessions.lock().entry(EDIT_SESSION.into()).or_default().clone();
             let mut guard = this.ensure(this.params(&e)?, &session).await?;
             let conn = guard.as_mut().unwrap();

@@ -560,31 +560,38 @@ impl Explorer {
         window.open_alert_dialog(cx, move |alert, _, _| {
             let alert = alert.centered();
             let (this, relation, engine) = (this.clone(), relation.clone(), engine.clone());
+            let title = tr!("Delete dataset “{name}”?", name = relation);
+            let delete = std::rc::Rc::new(move |window: &mut Window, cx: &mut App| {
+                window.close_dialog(cx);
+                let rx = engine.drop_dataset(&relation);
+                let this = this.clone();
+                window
+                    .spawn(cx, async move |cx| {
+                        let result = rx.await;
+                        this.update_in(cx, |this, window, cx| {
+                            if let Ok(Err(e)) = result {
+                                window.push_notification(format!("{e:#}"), cx);
+                            }
+                            this.refresh_analysis(window, cx);
+                        })
+                        .ok();
+                    })
+                    .detach();
+            });
+            let entered = delete.clone();
             alert
-                .title(tr!("Delete dataset “{name}”?", name = relation))
+                .title(title)
+                .on_ok(move |_, window, cx| {
+                    entered(window, cx);
+                    false
+                })
                 .description(t("Its rows are removed from local.duckdb. The source it came from is not touched."))
                 .footer(
                     h_flex()
                         .gap_2()
                         .justify_end()
                         .child(Button::new("drop-cancel").outline().label(t("Cancel")).on_click(|_, window, cx| window.close_dialog(cx)))
-                        .child(Button::new("drop-ok").danger().label(t("Delete")).on_click(move |_, window, cx| {
-                            window.close_dialog(cx);
-                            let rx = engine.drop_dataset(&relation);
-                            let this = this.clone();
-                            window
-                                .spawn(cx, async move |cx| {
-                                    let result = rx.await;
-                                    this.update_in(cx, |this, window, cx| {
-                                        if let Ok(Err(e)) = result {
-                                            window.push_notification(format!("{e:#}"), cx);
-                                        }
-                                        this.refresh_analysis(window, cx);
-                                    })
-                                    .ok();
-                                })
-                                .detach();
-                        })),
+                        .child(Button::new("drop-ok").danger().label(t("Delete")).on_click(move |_, window, cx| delete(window, cx))),
                 )
         });
     }
@@ -766,9 +773,13 @@ impl Explorer {
                                     .cursor_pointer()
                                     .hover(|s| s.bg(theme.list_hover))
                                     .child(Icon::new(Lucide::Table).small().text_color(theme.muted_foreground))
-                                    .child(div().flex_1().min_w_0().truncate().child(d.name.clone()))
+                                    .child(div().flex_1().min_w_0().truncate().child(d.relation_name.clone()))
                                     .child(div().text_xs().text_color(theme.muted_foreground).child(tr!("{count} rows", count = d.row_count)))
-                                    .on_click(move |_, window, cx| {
+                                    .on_click(move |event: &ClickEvent, window, cx| {
+                                        // The second click of a double click opens nothing more.
+                                        if event.click_count() > 1 {
+                                            return;
+                                        }
                                         open_view.update(cx, |this, cx| this.open_dataset(open_rel.clone(), window, cx)).ok();
                                     })
                                     .context_menu(move |menu, _, _| {

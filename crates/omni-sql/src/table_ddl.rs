@@ -80,19 +80,160 @@ fn target(d: Dialect, schema: &str, table: &str) -> String {
     if schema.trim().is_empty() { q(d, table.trim()) } else { format!("{}.{}", q(d, schema.trim()), q(d, table.trim())) }
 }
 
+/// A default as the dialect writes it. MySQL takes an expression only in
+/// parentheses, except the current timestamp; MariaDB accepts them too.
+fn default_sql(d: Dialect, value: &str) -> String {
+    let v = value.trim();
+    if !matches!(d, Dialect::MySql | Dialect::MariaDb) || v.starts_with(['(', '\'', '"']) {
+        return v.to_string();
+    }
+    let name: String = v.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect::<String>().to_ascii_uppercase();
+    let timestamp = matches!(name.as_str(), "CURRENT_TIMESTAMP" | "NOW" | "LOCALTIME" | "LOCALTIMESTAMP");
+    let call = !name.is_empty() && v.ends_with(')') && v[name.len()..].trim_start().starts_with('(');
+    let expression = call || matches!(name.as_str(), "CURRENT_DATE" | "CURRENT_TIME" | "UTC_DATE" | "UTC_TIME" | "UTC_TIMESTAMP") && v.len() == name.len();
+    if expression && !timestamp { format!("({v})") } else { v.to_string() }
+}
+
+/// What MySQL and MariaDB store for a column besides what the dialog edits,
+/// read from `SHOW CREATE TABLE`: MODIFY COLUMN drops whatever it does not repeat.
+#[derive(Debug, Default, PartialEq)]
+struct MySqlColumn {
+    /// CHARACTER SET and COLLATE, part of the type.
+    charset: String,
+    /// The default as SQL (the catalog has a text default without quotes).
+    default: Option<String>,
+    /// AUTO_INCREMENT, ON UPDATE, COMMENT, CHECK…
+    rest: String,
+    generated: bool,
+}
+
+/// Words at the top level: quotes and parentheses stay in one piece.
+fn words(s: &str) -> Vec<&str> {
+    let (mut out, mut start, mut depth, mut quote) = (Vec::new(), None, 0usize, None::<char>);
+    let mut escaped = false;
+    for (i, c) in s.char_indices() {
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' && q != '`' {
+                escaped = true;
+            } else if c == q {
+                quote = None; // A doubled quote opens again at once.
+            }
+            continue;
+        }
+        if c.is_whitespace() && depth == 0 {
+            if let Some(from) = start.take() {
+                out.push(&s[from..i]);
+            }
+            continue;
+        }
+        start.get_or_insert(i);
+        match c {
+            '\'' | '"' | '`' => quote = Some(c),
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    out.extend(start.map(|from| &s[from..]));
+    out
+}
+
+fn mysql_column(ddl: &str, name: &str) -> Option<MySqlColumn> {
+    let quoted = format!("`{}` ", name.replace('`', "``"));
+    let line = ddl.lines().find_map(|l| l.trim_start().strip_prefix(&quoted))?;
+    let words = words(line.trim_end().trim_end_matches(','));
+    let is = |i: usize, w: &str| words.get(i).is_some_and(|x| x.eq_ignore_ascii_case(w));
+    let mut c = MySqlColumn::default();
+    let mut rest: Vec<&str> = Vec::new();
+    let mut in_type = true;
+    let mut i = 0;
+    while i < words.len() {
+        let w = words[i].to_ascii_uppercase();
+        if w == "CHARACTER" && is(i + 1, "SET") {
+            c.charset.push_str(&format!(" CHARACTER SET {}", words.get(i + 2)?));
+            i += 3;
+        } else if w == "COLLATE" {
+            c.charset.push_str(&format!(" COLLATE {}", words.get(i + 1)?));
+            i += 2;
+        } else if w == "NOT" && is(i + 1, "NULL") {
+            i += 2;
+        } else if w == "NULL" {
+            i += 1;
+        } else if w == "DEFAULT" {
+            c.default = Some(words.get(i + 1)?.to_string());
+            i += 2;
+        } else {
+            let attribute = matches!(w.as_str(), "ON" | "AUTO_INCREMENT" | "COMMENT" | "GENERATED" | "AS" | "INVISIBLE" | "SRID" | "WITHOUT" | "COMPRESSED") || w.starts_with("CHECK") || w.starts_with("/*");
+            c.generated |= w == "GENERATED" || w == "AS";
+            // The type's own words end at the first attribute.
+            if attribute || !in_type {
+                rest.push(words[i]);
+                if w == "COMMENT" {
+                    rest.extend(words.get(i + 1));
+                    i += 1;
+                }
+            }
+            i += 1;
+            in_type &= !attribute;
+            continue;
+        }
+        in_type = false;
+    }
+    c.rest = rest.join(" ");
+    Some(c)
+}
+
+/// A MySQL or MariaDB column's default as SQL, from the table's CREATE TABLE:
+/// the catalog has a text default without its quotes.
+pub fn mysql_default(ddl: &str, name: &str) -> Option<String> {
+    mysql_column(ddl, name)?.default.filter(|v| !v.eq_ignore_ascii_case("NULL"))
+}
+
+/// A type that has a character set.
+fn is_text_type(t: &str) -> bool {
+    let t = t.trim().to_ascii_lowercase();
+    ["char", "varchar", "tinytext", "text", "mediumtext", "longtext", "enum", "set"].iter().any(|n| t.strip_prefix(n).is_some_and(|r| !r.starts_with(|c: char| c.is_ascii_alphanumeric())))
+}
+
+/// MODIFY COLUMN keeping what the dialog does not show.
+fn mysql_modify(d: Dialect, t: &str, prev: &ColumnMeta, cur: &DraftColumn, default_changed: bool, ddl: Option<&str>) -> String {
+    let name = cur.quoted(d);
+    let Some(stored) = ddl.and_then(|ddl| mysql_column(ddl, &prev.name)) else {
+        return format!("-- {name} was not changed: the table's definition is needed to keep its other attributes. Open Edit again once the DDL tab has loaded.");
+    };
+    if stored.generated {
+        return format!("-- {name} is a generated column; change it by hand.");
+    }
+    let mut s = format!("ALTER TABLE {t} MODIFY COLUMN {name} {}", cur.data_type.trim());
+    if is_text_type(&cur.data_type) && !cur.data_type.to_ascii_lowercase().contains("collate") {
+        s.push_str(&stored.charset);
+    }
+    s.push_str(if cur.nullable { " NULL" } else { " NOT NULL" });
+    let default = if default_changed { Some(default_sql(d, &cur.default_value)).filter(|v| !v.is_empty()) } else { stored.default };
+    // A column that stopped accepting NULL cannot default to it.
+    if let Some(v) = default.filter(|v| cur.nullable || !v.eq_ignore_ascii_case("NULL")) {
+        s.push_str(&format!(" DEFAULT {v}"));
+    }
+    if !stored.rest.is_empty() {
+        s.push(' ');
+        s.push_str(&stored.rest);
+    }
+    s.push(';');
+    s
+}
+
 pub fn create_table_sql(d: Dialect, schema: &str, table: &str, columns: &[DraftColumn]) -> String {
     let schema_part = if schema.trim().is_empty() { String::new() } else { format!("{}.", q(d, schema.trim())) };
     let mut defs: Vec<String> = columns
         .iter()
         .map(|c| {
-            let mut s = format!("  {} {}", c.quoted(d), c.data_type.trim());
-            if !c.nullable {
-                s.push_str(" NOT NULL");
-            }
-            if !c.default_value.trim().is_empty() {
-                s.push_str(&format!(" DEFAULT {}", c.default_value.trim()));
-            }
-            s
+            let default = if c.default_value.trim().is_empty() { String::new() } else { format!(" DEFAULT {}", default_sql(d, &c.default_value)) };
+            let null = if c.nullable { "" } else { " NOT NULL" };
+            // Oracle wants the default first.
+            let (first, second) = if d == Dialect::Oracle { (default.as_str(), null) } else { (null, default.as_str()) };
+            format!("  {} {}{first}{second}", c.quoted(d), c.data_type.trim())
         })
         .collect();
     let pk: Vec<String> = columns.iter().filter(|c| c.primary_key).map(|c| c.quoted(d)).collect();
@@ -103,16 +244,16 @@ pub fn create_table_sql(d: Dialect, schema: &str, table: &str, columns: &[DraftC
 }
 
 fn column_definition(d: Dialect, c: &DraftColumn, with_default: bool) -> String {
-    let mut s = format!("{} {} {}", c.quoted(d), c.data_type.trim(), if c.nullable { "NULL" } else { "NOT NULL" });
-    if with_default && !c.default_value.trim().is_empty() {
-        s.push_str(&format!(" DEFAULT {}", c.default_value.trim()));
-    }
-    s
+    let null = if c.nullable { " NULL" } else { " NOT NULL" };
+    let default = if with_default && !c.default_value.trim().is_empty() { format!(" DEFAULT {}", default_sql(d, &c.default_value)) } else { String::new() };
+    let (first, second) = if d == Dialect::Oracle { (default.as_str(), null) } else { (null, default.as_str()) };
+    format!("{} {}{first}{second}", c.quoted(d), c.data_type.trim())
 }
 
 /// ALTER statements turning `original` into `draft`. `pk_constraint` is the
-/// primary key's constraint name when the metadata has it.
-pub fn alter_table_sql(d: Dialect, schema: &str, table: &str, original: &[ColumnMeta], draft: &[DraftColumn], pk_constraint: Option<&str>) -> String {
+/// primary key's constraint name when the metadata has it; `ddl` the table's
+/// CREATE TABLE, which MySQL and MariaDB need to change a column.
+pub fn alter_table_sql(d: Dialect, schema: &str, table: &str, original: &[ColumnMeta], draft: &[DraftColumn], pk_constraint: Option<&str>, ddl: Option<&str>) -> String {
     let t = target(d, schema, table);
     let mut out: Vec<String> = Vec::new();
     let renamed = |name: &str| draft.iter().find(|c| c.original.as_deref() == Some(name));
@@ -146,8 +287,11 @@ pub fn alter_table_sql(d: Dialect, schema: &str, table: &str, original: &[Column
         }
         let prev_default = prev.default_value.clone().unwrap_or_default();
         let type_changed = cur.data_type.trim() != prev.data_type;
-        let null_changed = cur.nullable != prev.nullable;
-        let default_changed = cur.default_value.trim() != prev_default.trim();
+        // SQLite lists a key column as nullable; the key decides, not the dialog.
+        let null_changed = cur.nullable != prev.nullable && !(prev.is_primary_key && cur.primary_key);
+        // The dialog shows MySQL's default as SQL, not as the catalog has it.
+        let as_sql = ddl.filter(|_| mysql_like).and_then(|ddl| mysql_default(ddl, &prev.name));
+        let default_changed = cur.default_value.trim() != prev_default.trim() && as_sql.as_deref() != Some(cur.default_value.trim());
         if !(type_changed || null_changed || default_changed) {
             continue;
         }
@@ -166,10 +310,26 @@ pub fn alter_table_sql(d: Dialect, schema: &str, table: &str, original: &[Column
                     out.push(format!("ALTER TABLE {t} ALTER COLUMN {name} {};", if v.is_empty() { "DROP DEFAULT".into() } else { format!("SET DEFAULT {v}") }));
                 }
             }
-            Dialect::MySql | Dialect::MariaDb => out.push(format!("ALTER TABLE {t} MODIFY COLUMN {};", column_definition(d, cur, true))),
-            Dialect::Oracle => out.push(format!("ALTER TABLE {t} MODIFY ({});", column_definition(d, cur, true))),
+            Dialect::MySql | Dialect::MariaDb => out.push(mysql_modify(d, &t, prev, cur, default_changed, ddl)),
+            // Only what changed: Oracle refuses to set NULL or NOT NULL again.
+            Dialect::Oracle => {
+                let mut s = name.clone();
+                if type_changed {
+                    s.push_str(&format!(" {}", cur.data_type.trim()));
+                }
+                if default_changed {
+                    let v = cur.default_value.trim();
+                    s.push_str(&format!(" DEFAULT {}", if v.is_empty() { "NULL" } else { v }));
+                }
+                if null_changed {
+                    s.push_str(if cur.nullable { " NULL" } else { " NOT NULL" });
+                }
+                out.push(format!("ALTER TABLE {t} MODIFY ({s});"));
+            }
             _ => {
-                out.push(format!("ALTER TABLE {t} ALTER COLUMN {};", column_definition(d, cur, false)));
+                if type_changed || null_changed {
+                    out.push(format!("ALTER TABLE {t} ALTER COLUMN {};", column_definition(d, cur, false)));
+                }
                 if default_changed {
                     out.push(format!("-- Review the default of {name} by hand in this dialect."));
                 }
@@ -177,10 +337,10 @@ pub fn alter_table_sql(d: Dialect, schema: &str, table: &str, original: &[Column
         }
     }
     for c in draft.iter().filter(|c| c.original.is_none() && !c.name.trim().is_empty() && !c.data_type.trim().is_empty()) {
-        out.push(if d == Dialect::Oracle {
-            format!("ALTER TABLE {t} ADD ({});", column_definition(d, c, true))
-        } else {
-            format!("ALTER TABLE {t} ADD COLUMN {};", column_definition(d, c, true))
+        out.push(match d {
+            Dialect::Oracle => format!("ALTER TABLE {t} ADD ({});", column_definition(d, c, true)),
+            Dialect::SqlServer => format!("ALTER TABLE {t} ADD {};", column_definition(d, c, true)),
+            _ => format!("ALTER TABLE {t} ADD COLUMN {};", column_definition(d, c, true)),
         });
     }
     if pk_changed && !new_pk.is_empty() && d != Dialect::Sqlite {
@@ -280,13 +440,13 @@ mod tests {
         let original = [meta("id", "integer", false, true), meta("a", "text", true, false), meta("gone", "text", true, false)];
         let changes = [draft(Some("id"), "id", "integer", false, true), draft(Some("a"), "b", "varchar(10)", false, false), draft(None, "c", "int", true, false)];
         assert_eq!(
-            alter_table_sql(Dialect::Postgres, "public", "t", &original, &changes, Some("t_pkey")),
+            alter_table_sql(Dialect::Postgres, "public", "t", &original, &changes, Some("t_pkey"), None),
             "ALTER TABLE public.t RENAME COLUMN a TO b;\nALTER TABLE public.t ALTER COLUMN b TYPE varchar(10);\nALTER TABLE public.t ALTER COLUMN b SET NOT NULL;\nALTER TABLE public.t DROP COLUMN gone;\nALTER TABLE public.t ADD COLUMN c int NULL;"
         );
-        let sql = alter_table_sql(Dialect::SqlServer, "dbo", "t", &original[..2], &changes[..2], None);
+        let sql = alter_table_sql(Dialect::SqlServer, "dbo", "t", &original[..2], &changes[..2], None, None);
         assert!(sql.starts_with("EXEC sp_rename N'dbo.t.a', N'b', 'COLUMN';\nALTER TABLE dbo.t ALTER COLUMN b varchar(10) NOT NULL;"), "{sql}");
-        assert!(alter_table_sql(Dialect::Sqlite, "main", "t", &original[..2], &changes[..2], None).contains("-- SQLite cannot change"));
-        assert_eq!(alter_table_sql(Dialect::Oracle, "S", "T", &original[..1], &changes[..1], None), "");
+        assert!(alter_table_sql(Dialect::Sqlite, "main", "t", &original[..2], &changes[..2], None, None).contains("-- SQLite cannot change"));
+        assert_eq!(alter_table_sql(Dialect::Oracle, "S", "T", &original[..1], &changes[..1], None, None), "");
     }
 
     #[test]
@@ -295,7 +455,7 @@ mod tests {
         assert_eq!(create_table_sql(Dialect::Oracle, "OMNI", "notes", &cols), "CREATE TABLE OMNI.notes (\n  id NUMBER(10) NOT NULL,\n  PRIMARY KEY (id)\n);");
         let original = [meta("Mixed", "text", true, false)];
         let keep = [draft(Some("Mixed"), "Mixed", "varchar(5)", true, false)];
-        assert_eq!(alter_table_sql(Dialect::Postgres, "public", "t", &original, &keep, None), "ALTER TABLE public.t ALTER COLUMN \"Mixed\" TYPE varchar(5);");
+        assert_eq!(alter_table_sql(Dialect::Postgres, "public", "t", &original, &keep, None, None), "ALTER TABLE public.t ALTER COLUMN \"Mixed\" TYPE varchar(5);");
         let idx = [IndexMeta { name: "IX".into(), unique: false, primary: false, columns: vec!["CUSTOMER_ID".into()] }];
         let changed = [DraftIndex { original: Some("IX".into()), name: "IX".into(), columns: vec!["CUSTOMER_ID".into(), "total".into()], unique: false, primary: false }];
         assert_eq!(alter_indexes_sql(Dialect::Oracle, "OMNI", "ORDERS", &idx, &changed), "DROP INDEX OMNI.IX;\nCREATE INDEX IX ON OMNI.ORDERS (CUSTOMER_ID, total);");
@@ -313,5 +473,63 @@ mod tests {
             "ALTER TABLE app.t DROP INDEX ix_a;\nCREATE UNIQUE INDEX ix_a ON app.t (a, b);\nALTER TABLE app.t DROP INDEX ix_gone;\nCREATE INDEX ix_new ON app.t (c);"
         );
         assert!(alter_indexes_sql(Dialect::Sqlite, "main", "t", &[], &changes[1..]).starts_with("CREATE INDEX main.ix_new ON t (c);"));
+    }
+
+    #[test]
+    fn mysql_modify_keeps_what_the_dialog_does_not_show() {
+        let ddl = "CREATE TABLE `t` (\n  `id` int unsigned NOT NULL AUTO_INCREMENT COMMENT 'a, b (c)',\n  `s` varchar(10) CHARACTER SET latin1 COLLATE latin1_bin NOT NULL DEFAULT 'it''s NULL' COMMENT 'x',\n  `at` timestamp NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,\n  `g` int GENERATED ALWAYS AS (`id` + 1) VIRTUAL,\n  `j` varchar(9) DEFAULT NULL,\n  PRIMARY KEY (`id`)\n) ENGINE=InnoDB";
+        let mut s = meta("s", "varchar(10)", false, false);
+        s.default_value = Some("it's NULL".into());
+        let original = [meta("id", "int unsigned", false, true), s, meta("at", "timestamp", true, false), meta("g", "int", true, false), meta("j", "varchar(9)", true, false)];
+        let mut changes = [
+            draft(Some("id"), "id", "bigint unsigned", false, true),
+            draft(Some("s"), "s", "varchar(20)", false, false),
+            draft(Some("at"), "at", "timestamp(3)", true, false),
+            draft(Some("g"), "g", "bigint", true, false),
+            draft(Some("j"), "j", "varchar(9)", false, false),
+        ];
+        changes[1].default_value = "it's NULL".into();
+        assert_eq!(
+            alter_table_sql(Dialect::MySql, "app", "t", &original, &changes, None, Some(ddl)),
+            "ALTER TABLE app.t MODIFY COLUMN id bigint unsigned NOT NULL AUTO_INCREMENT COMMENT 'a, b (c)';\n\
+             ALTER TABLE app.t MODIFY COLUMN s varchar(20) CHARACTER SET latin1 COLLATE latin1_bin NOT NULL DEFAULT 'it''s NULL' COMMENT 'x';\n\
+             ALTER TABLE app.t MODIFY COLUMN at timestamp(3) NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP;\n\
+             -- g is a generated column; change it by hand.\n\
+             ALTER TABLE app.t MODIFY COLUMN j varchar(9) NOT NULL;"
+        );
+        // The default shown as SQL is the same default.
+        assert_eq!(mysql_default(ddl, "s").as_deref(), Some("'it''s NULL'"));
+        assert_eq!(mysql_default(ddl, "j"), None);
+        let mut same = changes[1].clone();
+        (same.data_type, same.default_value) = ("varchar(10)".into(), "'it''s NULL'".into());
+        assert_eq!(alter_table_sql(Dialect::MySql, "app", "t", &original[1..2], &[same], None, Some(ddl)), "");
+        // Without the definition nothing is written that could lose them.
+        assert!(alter_table_sql(Dialect::MySql, "app", "t", &original[..1], &changes[..1], None, None).starts_with("-- id was not changed"));
+    }
+
+    #[test]
+    fn oracle_and_sql_server_get_their_own_forms() {
+        let mut c = draft(None, "c", "NUMBER(10)", false, false);
+        c.default_value = "0".into();
+        assert!(create_table_sql(Dialect::Oracle, "S", "T", std::slice::from_ref(&c)).contains("c NUMBER(10) DEFAULT 0 NOT NULL"));
+        assert_eq!(alter_table_sql(Dialect::Oracle, "S", "T", &[], std::slice::from_ref(&c), None, None), "ALTER TABLE S.T ADD (c NUMBER(10) DEFAULT 0 NOT NULL);");
+        let original = [meta("A", "NUMBER(5)", true, false)];
+        assert_eq!(alter_table_sql(Dialect::Oracle, "S", "T", &original, &[draft(Some("A"), "A", "NUMBER(9)", true, false)], None, None), "ALTER TABLE S.T MODIFY (A NUMBER(9));");
+        assert_eq!(alter_table_sql(Dialect::Oracle, "S", "T", &original, &[draft(Some("A"), "A", "NUMBER(5)", false, false)], None, None), "ALTER TABLE S.T MODIFY (A NOT NULL);");
+        assert_eq!(alter_table_sql(Dialect::SqlServer, "dbo", "t", &[], &[draft(None, "c", "int", true, false)], None, None), "ALTER TABLE dbo.t ADD c int NULL;");
+    }
+
+    #[test]
+    fn mysql_default_expressions_get_parentheses() {
+        for (typed, sql) in [("UUID()", "(UUID())"), ("CURRENT_DATE", "(CURRENT_DATE)"), ("CURRENT_TIMESTAMP(3)", "CURRENT_TIMESTAMP(3)"), ("NOW()", "NOW()"), ("'x()'", "'x()'"), ("0", "0"), ("(UUID())", "(UUID())")] {
+            assert_eq!(default_sql(Dialect::MySql, typed), sql);
+        }
+        assert_eq!(default_sql(Dialect::Postgres, "CURRENT_DATE"), "CURRENT_DATE");
+    }
+
+    #[test]
+    fn a_sqlite_key_without_not_null_is_not_a_change() {
+        let original = [meta("id", "INTEGER", true, true)];
+        assert_eq!(alter_table_sql(Dialect::Sqlite, "main", "t", &original, &[draft(Some("id"), "id", "INTEGER", false, true)], None, None), "");
     }
 }

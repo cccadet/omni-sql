@@ -27,7 +27,7 @@ use crate::explorer::{Explorer, ExplorerEvent};
 use crate::mcp::{McpPanel, McpService, UiRequest};
 use crate::query_tab::{QueryTab, QueryTabEvent};
 
-actions!(omni, [RunStatement, RunAll, Cancel, Explain, PreviewCte, FormatSql, NewTab, CloseTab, ToggleTheme, NextTab, FocusSearch, SaveTab, SwitchConnection]);
+actions!(omni, [RunStatement, RunAll, Cancel, Explain, PreviewCte, FormatSql, NewTab, CloseTab, ReopenTab, ToggleTheme, NextTab, FocusSearch, SaveTab, SwitchConnection]);
 
 pub fn init(cx: &mut App) {
     cx.bind_keys([
@@ -41,6 +41,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-space", gpui_kit::component::input::ShowCompletions, Some("Input && mode == editor")),
         KeyBinding::new("ctrl-t", NewTab, Some("Workspace")),
         KeyBinding::new("ctrl-w", CloseTab, Some("Workspace")),
+        KeyBinding::new("ctrl-shift-t", ReopenTab, Some("Workspace")),
         KeyBinding::new("ctrl-tab", NextTab, Some("Workspace")),
         KeyBinding::new("ctrl-p", FocusSearch, Some("Workspace")),
         KeyBinding::new("ctrl-alt-o", SwitchConnection, Some("Workspace")),
@@ -73,6 +74,8 @@ pub struct Workspace {
     update: UpdateState,
     /// The tabs as last read from or written to the store.
     stored_tabs: Vec<omni_engine::omni_store::TabRecord>,
+    /// Tabs closed in this run and where they were, the last one at the end.
+    closed_tabs: Vec<(usize, omni_engine::omni_store::TabRecord)>,
     /// The question before closing with work in progress is open.
     asking_to_close: bool,
     /// The mouse button went down on the window's close button.
@@ -96,6 +99,9 @@ enum Health {
     Online,
     Offline(String),
 }
+
+/// Closed tabs kept to be reopened.
+const CLOSED_TABS: usize = 20;
 
 /// Whether `at` is over the title bar's close button, its last one.
 fn on_close_button(at: Point<Pixels>, window: &Window) -> bool {
@@ -136,7 +142,7 @@ impl Workspace {
         self.asking_to_close = true;
         let this = cx.entity().downgrade();
         window.open_alert_dialog(cx, move |alert, _, cx| {
-            let (closing, closed) = (this.clone(), this.clone());
+            let (closing, closed, stay) = (this.clone(), this.clone(), this.clone());
             alert
                 .centered()
                 .title(t("Close omni-sql?"))
@@ -155,7 +161,11 @@ impl Workspace {
                     h_flex()
                         .gap_2()
                         .justify_end()
-                        .child(Button::new("close-stay").outline().label(t("Keep open")).on_click(|_, window, cx| window.close_dialog(cx)))
+                        .child(Button::new("close-stay").outline().label(t("Keep open")).on_click(move |_, window, cx| {
+                            // Closing from here does not call `on_close`.
+                            stay.update(cx, |this, _| this.asking_to_close = false).ok();
+                            window.close_dialog(cx);
+                        }))
                         .child(Button::new("close-app").danger().label(t("Close anyway")).on_click(move |_, window, cx| {
                             window.close_dialog(cx);
                             closing.update(cx, |this, cx| this.finish(cx)).ok();
@@ -212,6 +222,7 @@ impl Workspace {
             switcher_open: false,
             update: UpdateState::None,
             stored_tabs: vec![],
+            closed_tabs: vec![],
             asking_to_close: false,
             close_pressed: false,
             _subs: vec![sub, bounds, switcher_sub, focus_lost],
@@ -619,6 +630,13 @@ impl Workspace {
             return;
         }
         let tab = self.tabs.remove(ix);
+        let record = tab.read(cx).record(false, cx);
+        if !record.sql.trim().is_empty() {
+            self.closed_tabs.push((ix, record));
+            if self.closed_tabs.len() > CLOSED_TABS {
+                self.closed_tabs.remove(0);
+            }
+        }
         let (id, conn) = {
             let t = tab.read(cx);
             (t.id.clone(), t.connection())
@@ -633,6 +651,22 @@ impl Workspace {
         self.active = self.active.min(self.tabs.len() - 1);
         self.sync_explorer(cx);
         self.schedule_save(cx);
+        cx.notify();
+    }
+
+    /// Brings back the last closed tab, with its text and connection.
+    fn reopen_tab(&mut self, _: &ReopenTab, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((ix, record)) = self.closed_tabs.pop() else { return };
+        let conn = record.connection_id.clone().filter(|c| self.engine.connection(c).is_some());
+        self.add_tab_with_id(record.id.clone(), record.title.clone(), conn, record.sql.clone(), window, cx);
+        let Some(tab) = self.tabs.pop() else { return };
+        tab.update(cx, |tab, _| tab.restore(&record));
+        let ix = ix.min(self.tabs.len());
+        self.tabs.insert(ix, tab);
+        self.active = ix;
+        self.sync_explorer(cx);
+        self.schedule_save(cx);
+        self.focus_active(window, cx);
         cx.notify();
     }
 
@@ -937,14 +971,18 @@ impl Workspace {
     fn render_app_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let workspace = cx.entity().downgrade();
         let (engine, mcp) = (self.engine.clone(), self.mcp.clone());
+        let can_reopen = !self.closed_tabs.is_empty();
         let dialect = self.active_connection(cx).map_or(Dialect::Postgres, |c| c.dialect);
         Button::new("app-menu").ghost().small().icon(Icon::new(Lucide::Menu)).tooltip(t("Menu")).dropdown_menu(move |menu, _, _| {
             let (w1, w2, w3, w4) = (workspace.clone(), workspace.clone(), workspace.clone(), workspace.clone());
-            let (w5, w6) = (workspace.clone(), workspace.clone());
+            let (w5, w6, w7) = (workspace.clone(), workspace.clone(), workspace.clone());
             let (e1, e2, e3) = (engine.clone(), engine.clone(), engine.clone());
             let mcp = mcp.clone();
             menu.item(PopupMenuItem::new(t("New tab (Ctrl+T)")).icon(IconName::Plus).on_click(move |_, window, cx| {
                 w1.update(cx, |this, cx| this.new_tab(&NewTab, window, cx)).ok();
+            }))
+            .item(PopupMenuItem::new(t("Reopen closed tab (Ctrl+Shift+T)")).icon(Lucide::Undo).disabled(!can_reopen).on_click(move |_, window, cx| {
+                w7.update(cx, |this, cx| this.reopen_tab(&ReopenTab, window, cx)).ok();
             }))
             .item(PopupMenuItem::new(t("History…")).icon(Lucide::Clock).on_click(move |_, window, cx| {
                 w2.update(cx, |this, cx| this.open_history(window, cx)).ok();
@@ -1337,6 +1375,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::new_tab))
             .on_action(cx.listener(Self::switch_connection))
             .on_action(cx.listener(Self::close_tab))
+            .on_action(cx.listener(Self::reopen_tab))
             .on_action(cx.listener(Self::next_tab))
             .on_action(cx.listener(Self::toggle_theme))
             .on_action(cx.listener(Self::focus_search))

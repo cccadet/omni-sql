@@ -26,11 +26,26 @@ fn trusted(engine: &Engine) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// How many connections stopped warning ("Do not warn again").
+pub fn trusted_count(engine: &Engine) -> usize {
+    trusted(engine).iter().filter(|id| engine.connection(id).is_some()).count()
+}
+
+/// Every connection warns again.
+pub fn forget_trusted(engine: &Engine) -> anyhow::Result<()> {
+    engine.store().set_setting(TRUSTED, &Vec::<String>::new())
+}
+
+/// Production always asks: "Do not warn again" does not apply to it.
+fn production(engine: &Engine, connection: &str) -> bool {
+    engine.connection(connection).is_some_and(|c| omni_mcp::is_production(&c))
+}
+
 /// Whether running this needs the dialog on `connection`.
 pub fn needs_confirmation(engine: &Engine, connection: &str, risk: &RiskAnalysis) -> bool {
     match risk.level() {
         RiskLevel::None => false,
-        RiskLevel::Warning => !trusted(engine).iter().any(|c| c == connection),
+        RiskLevel::Warning => production(engine, connection) || !trusted(engine).iter().any(|c| c == connection),
         RiskLevel::Critical => true,
     }
 }
@@ -164,7 +179,7 @@ impl Render for RiskDialog {
             .child(div().text_sm().child(message))
             .children(findings)
             .when(self.object.is_some(), |el| el.child(Input::new(&self.typed)))
-            .when(self.risk.level() == RiskLevel::Warning, |el| {
+            .when(self.risk.level() == RiskLevel::Warning && !production(&self.engine, &self.connection), |el| {
                 el.child(
                     Checkbox::new("risk-trust")
                         .label(t("Do not warn again for warning-level SQL statements on this connection"))

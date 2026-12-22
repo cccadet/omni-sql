@@ -231,6 +231,150 @@ fn edits_follow_the_session() {
     );
 }
 
+/// A result read before its connection moved to another database: applying
+/// its edits there would change rows nobody looked at. Always runs (SQLite).
+#[test]
+fn edits_stay_in_the_database_they_were_read_from() {
+    let engine = engine();
+    let dir = std::env::temp_dir().join(format!("omni-edit-moved-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = |name: &str| dir.join(name).display().to_string();
+    let mut cfg = config(Dialect::Sqlite, &path("a.db"), "");
+    let conn = cfg.id.clone();
+    let setup = "create table t (id integer primary key, name text)";
+    for file in ["b.db", "a.db"] {
+        cfg.endpoint = path(file);
+        engine.save_connection(cfg.clone(), None).unwrap();
+        ok(&engine, &conn, setup);
+        ok(&engine, &conn, "insert into t values (1, 'home')");
+    }
+    futures::executor::block_on(engine.refresh_metadata(&conn)).unwrap().unwrap();
+    let rs = ok(&engine, &conn, "select * from t");
+    let target = engine.editability(&conn, &rs).unwrap();
+    let rename = || RowEdit::Update { key: target.row_key(&rs, 0), set: vec![("name".into(), CellValue::Text("moved".into()))] };
+
+    cfg.endpoint = path("b.db");
+    engine.save_connection(cfg.clone(), None).unwrap();
+    let err = futures::executor::block_on(engine.apply_edit(&conn, &target, rename())).unwrap().unwrap_err();
+    assert!(err.is::<omni_engine::SourceChanged>(), "{err:#}");
+    assert_eq!(names(&ok(&engine, &conn, "select * from t")), ["home"]);
+
+    // Back where it was read, the same edit applies.
+    cfg.endpoint = path("a.db");
+    engine.save_connection(cfg, None).unwrap();
+    assert_eq!(futures::executor::block_on(engine.apply_edit(&conn, &target, rename())).unwrap().unwrap(), 1);
+    engine.disconnect(&conn);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// What the table dialogs write runs on the database: every suggested default,
+/// then a type change, a new column with a default and a new NOT NULL.
+fn table_sql(cfg: ConnectionConfig, password: &str, schema: &str) {
+    use omni_sql::table_ddl::{alter_table_sql, create_table_sql, default_options, type_options, DraftColumn};
+    let (engine, d, conn) = (engine(), cfg.dialect, cfg.id.clone());
+    let mut cfg = cfg;
+    cfg.schemas = vec![schema.to_string()];
+    engine.save_connection(cfg, Some(password.to_string())).unwrap();
+    let column = |name: &str, data_type: &str, default: &str, primary_key: bool| DraftColumn {
+        original: None,
+        name: name.into(),
+        data_type: data_type.into(),
+        nullable: !primary_key,
+        primary_key,
+        default_value: default.into(),
+    };
+    let int = type_options(d)[0];
+    let text = if d == Dialect::Oracle { "VARCHAR2(255)" } else { "varchar(255)" };
+    let id = format!("{}", omni_engine::omni_store::now_ms() % 1_000_000_000);
+    let table = format!("omni_ddl_{id}");
+    let name = format!("{schema}.{table}");
+    // Oracle takes one statement at a time, without the semicolon.
+    let exec = |sql: &str| {
+        for s in sql.split(";\n") {
+            ok(&engine, &conn, s.trim_end_matches(';'));
+        }
+    };
+    for default in default_options(d).iter().filter(|o| !o.contains("sequence_name")) {
+        let data_type = match *default {
+            "true" | "false" if d == Dialect::Postgres => "boolean",
+            "0" | "1" | "true" | "false" => int,
+            "CURRENT_DATE" => "date",
+            "CURRENT_TIMESTAMP" if d != Dialect::Sqlite => "timestamp",
+            "gen_random_uuid()" => "uuid",
+            "NEWID()" | "NEWSEQUENTIALID()" => "uniqueidentifier",
+            "GETDATE()" | "SYSDATETIME()" => "datetime2",
+            "SYSDATE" | "SYSTIMESTAMP" => "TIMESTAMP",
+            "SYS_GUID()" => "RAW(16)",
+            _ => text,
+        };
+        exec(&create_table_sql(d, schema, &table, &[column("id", int, "", true), column("c", data_type, default, false)]));
+        ok(&engine, &conn, &format!("drop table {name}"));
+    }
+
+    let key = match d {
+        Dialect::MySql | Dialect::MariaDb => "int auto_increment primary key comment 'chave, a (b)'",
+        Dialect::Oracle => "number(5) primary key",
+        _ => "int primary key",
+    };
+    ok(&engine, &conn, &format!("create table {name} (id {key}, s {text} default 'it''s' not null, n {int})"));
+    futures::executor::block_on(engine.refresh_metadata(&conn)).unwrap().unwrap();
+    let catalog = engine.catalog(&conn);
+    let relation = catalog.schemas.iter().flat_map(|s| &s.relations).find(|r| r.name.eq_ignore_ascii_case(&table)).unwrap().clone();
+    let ddl = futures::executor::block_on(engine.definition(&conn, omni_core::DefinitionKind::Table, &catalog.schemas[0].name, &relation.name)).unwrap().ok();
+    let mut draft: Vec<DraftColumn> = relation
+        .columns
+        .iter()
+        .map(|c| DraftColumn {
+            original: Some(c.name.clone()),
+            name: c.name.clone(),
+            data_type: c.data_type.clone(),
+            nullable: c.nullable && !c.is_primary_key,
+            primary_key: c.is_primary_key,
+            default_value: c.default_value.clone().unwrap_or_default(),
+        })
+        .collect();
+    // SQL Server cannot change a key column's type; the text column does there.
+    if matches!(d, Dialect::MySql | Dialect::MariaDb) {
+        draft[0].data_type = "bigint".into();
+    }
+    draft[1].data_type = if d == Dialect::Oracle { "VARCHAR2(300)".into() } else { "varchar(300)".into() };
+    draft[2].nullable = false;
+    let mut added = column("added", int, "7", false);
+    added.nullable = false;
+    draft.push(added);
+    let sql = alter_table_sql(d, &catalog.schemas[0].name, &relation.name, &relation.columns, &draft, None, ddl.as_deref());
+    // SQL Server binds a default to the column by name: only the type changes.
+    exec(&sql);
+    if matches!(d, Dialect::MySql | Dialect::MariaDb) {
+        ok(&engine, &conn, &format!("insert into {name} (n) values (1)"));
+        let rs = ok(&engine, &conn, &format!("select id, s, n, added from {name}"));
+        assert_eq!((rs.cell_text(0, 0), rs.cell_text(0, 1), rs.cell_text(0, 3)), (Some("1".into()), Some("it's".into()), Some("7".into())), "{sql}");
+        let after = futures::executor::block_on(engine.definition(&conn, omni_core::DefinitionKind::Table, &catalog.schemas[0].name, &relation.name)).unwrap().unwrap();
+        assert!(after.contains("AUTO_INCREMENT") && after.contains("chave, a (b)"), "{after}");
+    }
+    ok(&engine, &conn, &format!("drop table {name}"));
+    engine.delete_connection(&conn).ok();
+}
+
+#[test]
+fn table_dialog_sql_runs_postgres_mysql_mariadb() {
+    if live() {
+        table_sql(config(Dialect::Postgres, "127.0.0.1:5432/omni_test", "omni"), "omni", "public");
+        table_sql(config(Dialect::MySql, "127.0.0.1:3306/omni_test", "omni"), "omni", "omni_test");
+        table_sql(config(Dialect::MariaDb, "127.0.0.1:3307/omni_test", "omni"), "omni", "omni_test");
+    }
+}
+
+#[test]
+fn table_dialog_sql_runs_mssql_oracle() {
+    if live() {
+        let mut mssql = config(Dialect::SqlServer, "127.0.0.1:1433/master", "sa");
+        mssql.options.insert("trustServerCertificate".into(), OptionValue::Bool(true));
+        table_sql(mssql, "Omni!2024", "dbo");
+        table_sql(config(Dialect::Oracle, "127.0.0.1:1521/XEPDB1", "omni"), "omni", "OMNI");
+    }
+}
+
 #[test]
 fn postgres() {
     if live() {

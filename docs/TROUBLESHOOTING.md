@@ -29,6 +29,18 @@ Java.
 The driver cannot preserve the value's precision. Cast the column to text in the
 source SQL; see [type fidelity](LOCAL-ANALYSIS.md#type-fidelity).
 
+### An antivirus closes omni-sql
+
+The Windows executable is not code-signed, so behavior-based protection may
+stop it: Bitdefender's Advanced Threat Defense did so while about 1 MB of text
+was being copied, in an automated test. The app disappears and
+`omni-sql.exe` stays locked until Windows restarts, when it may be deleted.
+Your data (`%APPDATA%\omni-sql`) is not touched. Reinstall from the
+[releases page](https://github.com/cccadet/omni-sql/releases), checking the
+file against `SHA256SUMS`, and add an exception for `omni-sql.exe` itself, not
+for its shortcut, before opening it. Reporting the false positive to the
+antivirus vendor helps everyone.
+
 ### MCP client cannot connect
 
 The client runs `omni-sql mcp`, which only works while the omni-sql window is
