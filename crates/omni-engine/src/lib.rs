@@ -61,6 +61,9 @@ pub enum NotEditable {
     Query(omni_sql::NotEditableReason),
     /// The table is not in the cached catalog.
     NotCached(String),
+    /// The session could not tell which table the query read (another
+    /// database, a temporary table…), so an edit could reach the wrong one.
+    Unresolved(String),
     /// The relation is a view.
     View(String),
     /// The result columns do not match the query's columns.
@@ -78,6 +81,7 @@ impl std::fmt::Display for NotEditable {
             Self::Dialect(d) => write!(f, "Editing rows is not available for {} connections.", d.label()),
             Self::Query(r) => write!(f, "{r}"),
             Self::NotCached(t) => write!(f, "Table {t} is not in the cached metadata; refresh the connection's metadata."),
+            Self::Unresolved(t) => write!(f, "Could not confirm which table {t} the query read, so its rows cannot be edited safely."),
             Self::View(v) => write!(f, "{v} is a view; only tables can be edited."),
             Self::ColumnsMismatch => f.write_str("The result columns do not match the query."),
             Self::NoPrimaryKey(t) => write!(f, "{t} has no known primary key, so rows cannot be identified safely."),
@@ -140,6 +144,50 @@ fn connect_params(e: &ConnEntry) -> Result<ConnectParams> {
         }
     };
     Ok(ConnectParams { config: e.config.read().clone(), password })
+}
+
+/// The schema the session reads the table of a single-table SELECT from, asked
+/// before the statement runs: `SET search_path`, `USE` and the like change
+/// what an unqualified name means, and edits run in another session. `None`
+/// when `sql` is another kind of statement or the table cannot be told.
+async fn source_schema(conn: &mut Box<dyn Connection>, dialect: Dialect, sql: &str, cancel: &CancellationToken) -> Option<String> {
+    let d = omni_sql::SqlDialect::get(dialect);
+    let first = omni_sql::lexer::tokenize(sql, d).into_iter().find(|t| !t.is_trivia())?;
+    if !(first.is_kw("SELECT") || first.is_kw("WITH")) {
+        return None;
+    }
+    let omni_sql::Editability::Editable { table, .. } = omni_sql::analyze_editability(sql, dialect) else { return None };
+    let text = |s: &str| omni_sql::edit::literal(dialect, &CellValue::Text(s.into()), "text").ok();
+    let ask = match dialect {
+        // A database other than the connection's is out of the edits' reach.
+        Dialect::SqlServer => {
+            let object = text(&dialect.quote_ident(&table.name))?;
+            let catalog = match &table.catalog {
+                Some(c) => text(c)?,
+                None => "DB_NAME()".into(),
+            };
+            let schema = match &table.schema {
+                Some(s) => text(s)?,
+                None => format!("OBJECT_SCHEMA_NAME(OBJECT_ID({object}))"),
+            };
+            format!(
+                "SELECT {schema} WHERE DB_NAME() = {catalog} AND DB_NAME() = COALESCE(NULLIF(ORIGINAL_DB_NAME(), ''), CAST(LOGINPROPERTY(ORIGINAL_LOGIN(), 'DefaultDatabase') AS nvarchar(128)), N'master')"
+            )
+        }
+        _ if table.schema.is_some() => return table.schema,
+        Dialect::Postgres => format!(
+            "SELECT n.nspname::text FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE c.relname = {} AND pg_catalog.pg_table_is_visible(c.oid)",
+            text(&table.name)?
+        ),
+        Dialect::MySql | Dialect::MariaDb => "SELECT DATABASE()".into(),
+        Dialect::Oracle => "SELECT SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') FROM dual".into(),
+        // A temporary table hides the file's own.
+        Dialect::Sqlite => format!("SELECT 'main' WHERE NOT EXISTS (SELECT 1 FROM temp.sqlite_master WHERE lower(name) = lower({}))", text(&table.name)?),
+        _ => return None,
+    };
+    let rs = ResultSet::with_budget(ask.clone(), 1 << 16, 2);
+    conn.execute(&ask, &rs, cancel).await.ok()?;
+    rs.cell_text(0, 0)
 }
 
 fn default_schemas(config: &ConnectionConfig) -> Vec<String> {
@@ -536,7 +584,12 @@ impl Engine {
                 let started = Instant::now();
                 let conn = guard.as_mut().unwrap();
                 let result = tokio::select! {
-                    r = conn.execute(&st, &rs, &out.cancel) => r,
+                    r = async {
+                        if let Some(schema) = source_schema(conn, dialect, &st, &out.cancel).await {
+                            rs.set_source_schema(schema);
+                        }
+                        conn.execute(&st, &rs, &out.cancel).await
+                    } => r,
                     _ = async { out.cancel.cancelled().await; tokio::time::sleep(std::time::Duration::from_secs(5)).await } => Err(anyhow!("query cancelled (the server did not stop in time; the session was reset)")),
                 };
                 let elapsed = started.elapsed();
@@ -662,7 +715,11 @@ impl Engine {
             omni_sql::Editability::NotEditable(reason) => return Err(NotEditable::Query(reason)),
         };
         let catalog = e.catalog.read().clone();
-        let Some((schema, relation)) = catalog.relation(dialect, source.schema.as_deref(), &source.name) else {
+        // The schema the tab's session read, never the connection's default.
+        let Some(read_from) = rs.source_schema() else {
+            return Err(NotEditable::Unresolved(source.name));
+        };
+        let Some((schema, relation)) = catalog.relation_in(dialect, &read_from, &source.name, source.exact) else {
             return Err(NotEditable::NotCached(source.name));
         };
         if relation.kind != RelationKind::Table {

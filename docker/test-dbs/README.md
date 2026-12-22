@@ -69,7 +69,7 @@ credentials above. Tables found: `orders.csv`, `orders.parquet`,
 as a suffix) in `omni-test`, and `customers.csv` in `omni-extra`.
 
 DuckLake: catalog `s3://omni-test/ducklake/omni.ducklake` (a DuckDB catalog
-file, written with DuckDB 2.0.1 like the app) with data under
+file, written with DuckDB 2.0.1) with data under
 `s3://omni-test/ducklake/data/`; it holds table `main.orders`. Choose the
 DuckDB catalog with that path for the DuckLake source.
 

@@ -145,6 +145,58 @@ fn functions_need_a_prefix() {
 }
 
 #[test]
+fn functions_complete_after_their_schema() {
+    assert_eq!(labels("SELECT public.my|(1)"), vec!["my_func"]);
+    assert_eq!(labels("SELECT public.|"), vec!["my_func"]);
+    assert_eq!(labels("SELECT sales.my|"), Vec::<String>::new());
+    // SQL Server cannot call a scalar function without its schema.
+    let c = complete("SELECT my", 9, Dialect::SqlServer, &catalog());
+    assert!(c.items.iter().any(|i| i.insert == "public.my_func"), "{:?}", c.items);
+}
+
+#[test]
+fn oracle_cte_columns_are_not_quoted() {
+    let catalog = Catalog::new(
+        vec![SchemaMeta { name: "APP".into(), relations: vec![table("ORDERS", vec![pk("ID"), col("Odd Name", "varchar2")])], functions: vec![] }],
+        vec!["APP".into()],
+    );
+    let inserts = |sql: &str| -> Vec<String> {
+        let cursor = sql.find('|').unwrap();
+        complete(&sql.replace('|', ""), cursor, Dialect::Oracle, &catalog).items.into_iter().map(|i| i.insert).collect()
+    };
+    assert_eq!(inserts("WITH t AS (SELECT o.id, count(*) AS n, 1 AS \"mixEd\" FROM orders o GROUP BY o.id) SELECT x.| FROM t x"), ["ID", "\"mixEd\"", "N"]);
+    assert_eq!(inserts("WITH t (a, \"b\") AS (SELECT 1, 2 FROM dual) SELECT x.| FROM t x"), ["A", "\"b\""]);
+    // Names from the catalog keep the quotes they need.
+    assert_eq!(inserts("SELECT x.| FROM (SELECT * FROM orders) x"), ["ID", "\"Odd Name\""]);
+}
+
+#[test]
+fn dialect_functions_complete() {
+    assert!(labels("SELECT date_tr| FROM orders").contains(&"DATE_TRUNC".to_string()));
+    let mssql = complete("SELECT datep", 12, Dialect::SqlServer, &catalog());
+    assert!(mssql.items.iter().any(|i| i.label == "DATEPART"));
+    assert!(!labels("SELECT datep|").contains(&"DATEPART".to_string()));
+}
+
+#[test]
+fn strings_and_comments_offer_nothing() {
+    for sql in ["SELECT * FROM users WHERE name = 'na|'", "SELECT * FROM users WHERE name = 'na|", "SELECT * FROM users -- na|", "SELECT /* na| */ id FROM users"] {
+        assert_eq!(labels(sql), Vec::<String>::new(), "{sql}");
+    }
+    assert!(!labels("SELECT * FROM users WHERE name = 'it''s' AND |").is_empty());
+    assert!(!labels("/* note */|").is_empty());
+}
+
+#[test]
+fn insert_lists_the_columns_left() {
+    assert_eq!(labels("INSERT INTO users (|) VALUES (1)"), ["id", "name", "email", "created_at"]);
+    assert_eq!(labels("INSERT INTO public.users (id, email, |"), ["name", "created_at"]);
+    assert_eq!(labels("INSERT INTO users (id, em|)"), ["email"]);
+    assert_eq!(inserts("INSERT INTO \"Mixed\" (|)"), ["\"Value\""]);
+    assert!(!labels("INSERT INTO users (id) SELECT | FROM orders").contains(&"email".to_string()));
+}
+
+#[test]
 fn statement_boundaries_isolate_scope() {
     let l = labels("SELECT * FROM orders;\nSELECT u.| FROM users u");
     assert_eq!(l, vec!["created_at", "email", "id", "name"]);

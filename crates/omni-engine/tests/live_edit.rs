@@ -143,6 +143,94 @@ fn config(dialect: Dialect, endpoint: &str, user: &str) -> ConnectionConfig {
     c
 }
 
+/// The same table name in two places: after the session moves to the other
+/// one, an edit must reach the table that was read, or be refused.
+fn follows_the_session(mut cfg: ConnectionConfig, password: &str, schemas: &[&str], setup: &[&str], moved: &str, expected: Option<&str>, cleanup: &[&str]) {
+    let engine = engine();
+    cfg.schemas = schemas.iter().map(|s| s.to_string()).collect();
+    let conn = cfg.id.clone();
+    let label = cfg.dialect.label();
+    engine.save_connection(cfg, Some(password.to_string())).unwrap();
+    struct Cleanup<'a>(&'a Engine, &'a str, &'a [&'a str]);
+    impl Drop for Cleanup<'_> {
+        fn drop(&mut self) {
+            for sql in self.2 {
+                let _ = run(self.0, self.1, sql);
+            }
+        }
+    }
+    let _cleanup = Cleanup(&engine, &conn, cleanup);
+    for sql in cleanup {
+        run(&engine, &conn, sql);
+    }
+    for sql in setup {
+        ok(&engine, &conn, sql);
+    }
+    futures::executor::block_on(engine.refresh_metadata(&conn)).unwrap().unwrap();
+    ok(&engine, &conn, moved);
+    let rs = ok(&engine, &conn, "select * from omni_same");
+    assert_eq!(rs.cell_text(0, 1).as_deref(), Some("moved"), "{label}");
+    match (engine.editability(&conn, &rs), expected) {
+        (Ok(target), Some(schema)) => {
+            assert_eq!(target.schema, schema, "{label}");
+            let edit = RowEdit::Update { key: target.row_key(&rs, 0), set: vec![(target.columns[1].clone().unwrap(), CellValue::Text("edited".into()))] };
+            futures::executor::block_on(engine.apply_edit(&conn, &target, edit)).unwrap().unwrap();
+            assert_eq!(ok(&engine, &conn, "select * from omni_same").cell_text(0, 1).as_deref(), Some("edited"), "{label}");
+        }
+        (Err(_), None) => {}
+        (got, _) => panic!("{label}: {got:?}"),
+    }
+}
+
+#[test]
+fn edits_follow_the_session() {
+    if !live() {
+        return;
+    }
+    follows_the_session(
+        config(Dialect::Postgres, "127.0.0.1:5432/omni_test", "omni"),
+        "omni",
+        &["public", "omni_other"],
+        &[
+            "create schema omni_other",
+            "create table public.omni_same (id int primary key, name text)",
+            "create table omni_other.omni_same (id int primary key, name text)",
+            "insert into public.omni_same values (1, 'home')",
+            "insert into omni_other.omni_same values (1, 'moved')",
+        ],
+        "set search_path = omni_other, public",
+        Some("omni_other"),
+        &["drop table if exists public.omni_same", "drop schema if exists omni_other cascade"],
+    );
+    // Temporary tables hide the real one and exist only in the tab's session.
+    follows_the_session(
+        config(Dialect::Postgres, "127.0.0.1:5432/omni_test", "omni"),
+        "omni",
+        &["public"],
+        &["create table public.omni_same (id int primary key, name text)", "insert into public.omni_same values (1, 'home')"],
+        "create temporary table omni_same as select 1 as id, 'moved' as name",
+        None,
+        &["drop table if exists pg_temp.omni_same", "drop table if exists public.omni_same"],
+    );
+    // Edits run in the connection's database, not where USE went.
+    let mut mssql = config(Dialect::SqlServer, "127.0.0.1:1433/master", "sa");
+    mssql.options.insert("trustServerCertificate".into(), OptionValue::Bool(true));
+    follows_the_session(
+        mssql,
+        "Omni!2024",
+        &["dbo"],
+        &[
+            "create table dbo.omni_same (id int primary key, name nvarchar(20))",
+            "insert into dbo.omni_same values (1, 'home')",
+            "create table tempdb.dbo.omni_same (id int primary key, name nvarchar(20))",
+            "insert into tempdb.dbo.omni_same values (1, 'moved')",
+        ],
+        "use tempdb",
+        None,
+        &["use master", "drop table if exists master.dbo.omni_same", "drop table if exists tempdb.dbo.omni_same"],
+    );
+}
+
 #[test]
 fn postgres() {
     if live() {

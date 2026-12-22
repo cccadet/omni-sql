@@ -119,6 +119,14 @@ impl MySqlConnection {
     }
 }
 
+/// The server's message once: mysql_async repeats it as its own source.
+fn server_error(e: anyhow::Error) -> anyhow::Error {
+    match e.downcast_ref::<mysql_async::Error>() {
+        Some(mysql_async::Error::Server(s)) => anyhow::anyhow!("{s}"),
+        _ => e,
+    }
+}
+
 fn q(s: &str) -> String {
     format!("'{}'", s.replace('\\', "\\\\").replace('\'', "''"))
 }
@@ -197,7 +205,7 @@ impl Connection for MySqlConnection {
         match res {
             Err(_) if cancel.is_cancelled() => anyhow::bail!("query cancelled"),
             Err(_) if stop.is_cancelled() => Ok(()),
-            r => r,
+            r => r.map_err(server_error),
         }
     }
 

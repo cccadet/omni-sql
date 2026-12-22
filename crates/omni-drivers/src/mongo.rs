@@ -211,6 +211,8 @@ impl Connection for MongoConnection {
         let coll = self.collection(&q);
         match q.operation.as_str() {
             "find" | "aggregate" => {
+                // One document more than the Row limit says whether more exist.
+                let max_docs = out.max_rows().min(BUFFER_DOCS);
                 let mut cursor = if q.operation == "find" {
                     let mut find = coll.find(q.filter.clone()).max_time(MAX_TIME);
                     if let Some(p) = q.projection.clone() {
@@ -219,6 +221,7 @@ impl Connection for MongoConnection {
                     if let Some(s) = q.sort.clone() {
                         find = find.sort(s);
                     }
+                    find = find.limit(max_docs as i64 + 1);
                     or_cancel(cancel, async { find.await }).await?
                 } else {
                     or_cancel(cancel, async { coll.aggregate(q.pipeline.clone()).max_time(MAX_TIME).await }).await?
@@ -227,7 +230,7 @@ impl Connection for MongoConnection {
                 let mut bytes = 0;
                 let mut more = false;
                 while let Some(d) = or_cancel(cancel, cursor.try_next()).await? {
-                    if docs.len() >= BUFFER_DOCS || bytes > BUFFER_BYTES {
+                    if docs.len() >= max_docs || bytes > BUFFER_BYTES {
                         more = true;
                         break;
                     }
@@ -240,7 +243,10 @@ impl Connection for MongoConnection {
                 out.set_documents(docs[..kept].iter().map(document_value).collect());
                 if more {
                     out.mark_truncated();
-                    out.add_message(format!("Showing the first {} documents; refine the filter or add a projection.", docs.len()));
+                    // The grid already tells about the Row limit.
+                    if docs.len() < out.max_rows() {
+                        out.add_message(format!("Showing the first {} documents; refine the filter or add a projection.", docs.len()));
+                    }
                 }
             }
             "insertOne" => {

@@ -78,7 +78,9 @@ fn sql_err(e: oracledb::Error, sql: &str) -> anyhow::Error {
         oracledb::ErrorKind::DbError(db) => db.offset(),
         _ => 0,
     };
-    if offset == 0 || offset >= sql.len() || !sql.is_char_boundary(offset) {
+    // Something missing at the end: the offset is past the text.
+    let offset = offset.min(sql.trim_end().len());
+    if offset == 0 || !sql.is_char_boundary(offset) {
         return ora_err(e);
     }
     let before = &sql[..offset];

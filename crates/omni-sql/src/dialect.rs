@@ -148,6 +148,12 @@ impl SqlDialect {
         }
     }
 
+    /// The name a column or table written as `name` gets in the server:
+    /// folded where the server folds unquoted names, as written elsewhere.
+    pub fn output_name(&self, name: &str, quoted: bool) -> String {
+        if self.folding == Folding::None { name.to_string() } else { self.effective(name, quoted) }
+    }
+
     /// Compares a written identifier with a catalog name.
     pub fn same(&self, written: &str, quoted: bool, catalog: &str) -> bool {
         if quoted { written == catalog } else { written.eq_ignore_ascii_case(catalog) }

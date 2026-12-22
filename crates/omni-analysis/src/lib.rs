@@ -1338,11 +1338,13 @@ impl DataEngine {
             let uri = mongo_connection_uri(&credentials)?;
             let remote = Connection::open_in_memory().map_err(|_| "Unable to open MongoDB SQL engine")?;
             let _guard = self.arm_remote_interrupt(&remote)?;
-            remote.execute_batch(&format!("SET memory_limit = '{}'; SET threads = {DEFAULT_THREADS}; SET allow_unsigned_extensions = false; INSTALL mongo FROM community; LOAD mongo;", self.memory_limit()))
+            remote.execute_batch(&format!("SET memory_limit = '{}'; SET threads = {DEFAULT_THREADS}; SET allow_unsigned_extensions = false; INSTALL json; LOAD json; INSTALL mongo FROM community; LOAD mongo;", self.memory_limit()))
                 .map_err(|_| "Unable to load MongoDB SQL extension. Check network access and DuckDB extension compatibility.")?;
             // The catalog itself is read-only, independently of the SQL guard and UI mode.
-            remote.execute_batch(&format!("ATTACH '{}' AS mongo (TYPE MONGO, READ_ONLY); USE mongo;", uri.replace('\'', "''")))
+            remote.execute_batch(&format!("ATTACH '{}' AS {MONGO_SOURCE} (TYPE MONGO, READ_ONLY); USE {MONGO_SOURCE};", uri.replace('\'', "''")))
                 .map_err(|_| "Unable to connect MongoDB SQL engine. Check URI, credentials, TLS and database permissions.")?;
+            // The text of a failure here may name the URI: never show it.
+            create_mongo_views(&remote, sql, &uri).map_err(|_| "Unable to read the collections of the MongoDB SQL query")?;
             remote.execute_batch("SET mongo_enable_direct_scan = false; SET autoload_known_extensions = false; SET autoinstall_known_extensions = false; SET disabled_filesystems = 'LocalFileSystem'; SET lock_configuration = true;")
                 .map_err(|_| "Unable to enforce MongoDB SQL read-only restrictions")?;
             query(&remote, sql, None)
@@ -2162,7 +2164,7 @@ pub fn preview_csv(request: CsvPreviewRequest) -> Result<CsvPreview, String> {
         return Err("CSV preview must contain between 1 and 1024 columns".into());
     }
     let columns = header.fields().iter().map(|field| field.name().clone()).collect::<Vec<_>>();
-    // Show original text (including leading zeroes); full import still infers column types.
+    // Show original text; the full import infers column types.
     let schema = Arc::new(Schema::new(columns.iter().map(|name| Field::new(name, DataType::Utf8, true)).collect::<Vec<_>>()));
     let mut reader = arrow::csv::ReaderBuilder::new(schema).with_format(format)
         .with_batch_size(ROWS + 1).with_bounds(0, ROWS + 1)
@@ -2182,6 +2184,51 @@ pub fn preview_csv(request: CsvPreviewRequest) -> Result<CsvPreview, String> {
     Ok(preview)
 }
 
+/// Codes such as `01037` look like numbers but would lose their zeros: a
+/// numeric column with one of them anywhere in the file is read as text.
+fn keep_leading_zeros(path: &Path, format: &arrow::csv::reader::Format, schema: arrow::datatypes::Schema) -> Result<arrow::datatypes::Schema, String> {
+    use arrow::array::{Array, StringArray};
+    use arrow::datatypes::{DataType, Field, Schema};
+    let mut numeric: Vec<usize> = (0..schema.fields().len()).filter(|i| schema.field(*i).data_type().is_numeric()).collect();
+    if numeric.is_empty() {
+        return Ok(schema);
+    }
+    let text = Schema::new(schema.fields().iter().map(|f| Field::new(f.name(), DataType::Utf8, true)).collect::<Vec<_>>());
+    let file = File::open(path).map_err(|error| format!("failed to open CSV file: {error}"))?;
+    let reader = arrow::csv::ReaderBuilder::new(Arc::new(text))
+        .with_format(format.clone())
+        .with_batch_size(8_192)
+        .build(file)
+        .map_err(|error| format!("failed to create CSV reader: {error}"))?;
+    let coded = |value: &str| {
+        let digits = value.trim().trim_start_matches(['-', '+']).as_bytes();
+        digits.len() > 1 && digits[0] == b'0' && digits[1].is_ascii_digit()
+    };
+    let mut codes = std::collections::HashSet::new();
+    for batch in reader {
+        // A malformed row is reported by the import itself.
+        let Ok(batch) = batch else { break };
+        numeric.retain(|i| {
+            let values = batch.column(*i).as_any().downcast_ref::<StringArray>().expect("text schema");
+            let found = values.iter().flatten().any(coded);
+            if found {
+                codes.insert(*i);
+            }
+            !found
+        });
+        if numeric.is_empty() {
+            break;
+        }
+    }
+    let fields: Vec<Field> = schema
+        .fields()
+        .iter()
+        .enumerate()
+        .map(|(i, f)| if codes.contains(&i) { Field::new(f.name(), DataType::Utf8, true) } else { f.as_ref().clone() })
+        .collect();
+    Ok(Schema::new(fields))
+}
+
 fn open_file_batches(
     path: &Path,
     format: FileFormat,
@@ -2194,7 +2241,7 @@ fn open_file_batches(
             let (schema, _) = format.infer_schema(&mut file, Some(10_000))
                 .map_err(|error| format!("failed to infer CSV schema: {error}"))?;
             file.rewind().map_err(|error| format!("failed to rewind CSV file: {error}"))?;
-            let schema = Arc::new(schema);
+            let schema = Arc::new(keep_leading_zeros(path, &format, schema)?);
             let reader = arrow::csv::ReaderBuilder::new(schema.clone())
                 .with_format(format)
                 .with_batch_size(1_000)
@@ -2899,10 +2946,87 @@ fn analytical_result_type(logical_type: &duckdb::core::LogicalTypeHandle) -> Str
 fn validate_mongo_sql(sql: &str) -> Result<&str, String> {
     let sql = validate_read_only_sql(sql)?;
     let tokens = sql_tokens_with_identifiers(sql, true)?;
-    if tokens.iter().any(|token| matches!(token.as_str(), "query" | "query_table" | "mongo_scan" | "mongo_clear_cache" | "duckdb_secrets" | "duckdb_views")) {
+    if tokens.iter().any(|token| matches!(token.as_str(), "query" | "query_table" | "mongo_scan" | "mongo_clear_cache" | "duckdb_secrets" | "duckdb_views"
+        // These show the connection URI, password included.
+        | "duckdb_databases" | "pragma_database_list" | "information_schema" | "pg_catalog" | "pg_views" | "pg_get_viewdef"
+        | "sqlite_master" | "sqlite_schema" | "sqlite_temp_master" | "sqlite_temp_schema")) {
         return Err("MongoDB SQL must query registered collections using SELECT or WITH".to_string());
     }
     Ok(sql)
+}
+
+/// The attached MongoDB; queries see `mongo`, an in-memory catalog with one
+/// view for each collection they read.
+const MONGO_SOURCE: &str = "__omni_mongo";
+
+/// Creates the views a MongoDB SQL query reads. The extension returns 0 for a
+/// Decimal128 inside a list, so lists with numbers are read as VARIANT, which
+/// keeps the value, and converted here to the type the extension inferred.
+fn create_mongo_views(remote: &Connection, sql: &str, uri: &str) -> duckdb::Result<()> {
+    let text = |value: &str| format!("'{}'", value.replace('\'', "''"));
+    let ident = |value: &str| format!("\"{}\"", value.replace('"', "\"\""));
+    let default_schema: String = remote.query_row("SELECT current_schema()", [], |row| row.get(0))?;
+    remote.execute_batch(&format!("ATTACH ':memory:' AS mongo; CREATE SCHEMA IF NOT EXISTS mongo.{0}; USE mongo.{0};", ident(&default_schema)))?;
+    // Tables named in the statement, CTE names included; the parser's own tree.
+    let tree: String = remote.query_row("SELECT json_serialize_sql(?)::VARCHAR", [sql], |row| row.get(0))?;
+    let mut tables = std::collections::BTreeSet::new();
+    collect_base_tables(&serde_json::from_str(&tree).unwrap_or_default(), &mut tables);
+    for (schema, table) in tables {
+        let schema = if schema.is_empty() { default_schema.clone() } else { schema };
+        let source = format!("{MONGO_SOURCE}.{}.{}", ident(&schema), ident(&table));
+        // Not a collection: a CTE, or a name the query itself will report.
+        let Ok(mut described) = remote.prepare(&format!("DESCRIBE {source}")) else { continue };
+        let Ok(rows) = described.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))) else { continue };
+        let Ok(columns) = rows.collect::<duckdb::Result<Vec<_>>>() else { continue };
+        let lossy = |data_type: &str| data_type.ends_with("[]") && data_type.contains("DOUBLE");
+        let body = if columns.iter().any(|(_, data_type)| lossy(data_type)) {
+            let scan = format!("mongo_scan({}, {}, {}", text(uri), text(&schema), text(&table));
+            // The extension names nested fields `parent_child`; documents give the path back.
+            let mut paths = HashMap::new();
+            let mut sample = remote.prepare(&format!("SELECT CAST(doc AS JSON)::VARCHAR FROM {scan}, raw := true) LIMIT 1000"))?;
+            for document in sample.query_map([], |row| row.get::<_, String>(0))? {
+                collect_document_paths(&serde_json::from_str(&document?).unwrap_or_default(), "", "", &mut paths);
+            }
+            let specs: Vec<String> = columns.iter().map(|(name, data_type)| {
+                let read = if lossy(data_type) { "VARIANT" } else { data_type };
+                format!("{}: {{'type': {}, 'path': {}}}", text(name), text(read), text(paths.get(name).unwrap_or(name)))
+            }).collect();
+            let fields: Vec<String> = columns.iter().map(|(name, data_type)| {
+                let name = ident(name);
+                if lossy(data_type) { format!("TRY_CAST(CAST({name} AS JSON) AS {data_type}) AS {name}") } else { name }
+            }).collect();
+            format!("SELECT {} FROM {scan}, columns := {{{}}})", fields.join(", "), specs.join(", "))
+        } else {
+            format!("SELECT * FROM {source}")
+        };
+        remote.execute_batch(&format!("CREATE SCHEMA IF NOT EXISTS mongo.{0}; CREATE VIEW mongo.{0}.{1} AS {body};", ident(&schema), ident(&table)))?;
+    }
+    Ok(())
+}
+
+fn collect_base_tables(node: &JsonValue, out: &mut std::collections::BTreeSet<(String, String)>) {
+    match node {
+        JsonValue::Object(fields) => {
+            if fields.get("type").and_then(JsonValue::as_str) == Some("BASE_TABLE") {
+                let name = |key: &str| fields.get(key).and_then(JsonValue::as_str).unwrap_or_default().to_string();
+                out.insert((name("schema_name"), name("table_name")));
+            }
+            fields.values().for_each(|child| collect_base_tables(child, out));
+        }
+        JsonValue::Array(items) => items.iter().for_each(|child| collect_base_tables(child, out)),
+        _ => {}
+    }
+}
+
+/// `a_b` → `a.b` for every field of a document outside its lists.
+fn collect_document_paths(node: &JsonValue, name: &str, path: &str, out: &mut HashMap<String, String>) {
+    let JsonValue::Object(fields) = node else { return };
+    for (key, child) in fields {
+        let (name, path) = if name.is_empty() { (key.clone(), key.clone()) } else { (format!("{name}_{key}"), format!("{path}.{key}")) };
+        collect_document_paths(child, &name, &path, out);
+        // A top-level field wins over a nested one with the same joined name.
+        if !path.contains('.') { out.insert(name, path); } else { out.entry(name).or_insert(path); }
+    }
 }
 
 fn query_mongo_snapshot(connection: &Connection, source: MongoSqlSource, limit: usize, explain: bool) -> Result<AnalysisQueryResult, String> {
@@ -4031,6 +4155,27 @@ mod tests {
             }
         }
         std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn csv_import_keeps_leading_zeros() {
+        let engine = DataEngine::open_in_memory().unwrap();
+        let path = std::env::temp_dir().join(format!("omni-csv-zeros-{}.csv", random_id().unwrap()));
+        // The first code with a zero comes after the rows the type is inferred from.
+        let rows: String = (0..10_050).map(|n| format!("{},{n},0.5\n", 20_000 + n)).collect();
+        std::fs::write(&path, format!("zip,n,ratio\n{rows}01037,0,-0.25\n")).unwrap();
+        let dataset = engine.import_file(FileImportRequest { delimiter: None,
+            operation_id: "zeros".into(),
+            workspace_id: "zeros".into(),
+            name: "zeros".into(),
+            path: path.clone(),
+            format: FileFormat::Csv,
+            selection: ImportSelection::Full,
+        }).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let types: Vec<&str> = dataset.columns.iter().map(|c| c.data_type.as_str()).collect();
+        assert_eq!(types, ["VARCHAR", "BIGINT", "DOUBLE"]);
+        assert_eq!(dataset.row_count, 10_051);
     }
 
     #[test]
