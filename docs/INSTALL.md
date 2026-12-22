@@ -25,7 +25,8 @@ version is out, a button in the status bar downloads it, checks its signature
 and installs it. Each release is submitted to WinGet automatically and usually
 appears there within a day.
 
-To try beta versions, turn on **Settings → Receive beta versions**.
+To try beta versions, turn on **Settings → Receive beta versions**; it is
+already on in an installed beta.
 
 The `x64-portable.zip` archive runs without an installer or administrator
 rights. Extract the whole `omni-sql` folder (running it from inside the ZIP does
