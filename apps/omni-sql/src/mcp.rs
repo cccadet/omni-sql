@@ -85,12 +85,13 @@ pub struct McpService {
 
 impl McpService {
     /// Starts the server and the local endpoint. Returns the requests the
-    /// window must answer, and a tick for each recorded call.
+    /// window must answer, and a tick for each recorded call and each client
+    /// that connects or leaves.
     pub fn start(engine: &Engine) -> (Self, mpsc::UnboundedReceiver<UiRequest>, mpsc::UnboundedReceiver<()>) {
         let (tx, rx) = mpsc::unbounded();
         let (changed, changed_rx) = mpsc::unbounded();
         let history: Arc<Mutex<VecDeque<CallRecord>>> = Arc::default();
-        let host = Arc::new(AppHost { tx, history: history.clone(), changed });
+        let host = Arc::new(AppHost { tx, history: history.clone(), changed: changed.clone() });
         let skills = match omni_mcp::install_skills(&omni_mcp::default_skills_dir()) {
             Ok(s) => Some(Arc::new(s)),
             Err(e) => {
@@ -103,8 +104,14 @@ impl McpService {
             .runtime()
             .block_on(transport::start_local(server.clone(), &transport::default_endpoint_file()))
             .map_err(|e| format!("{e:#}"));
-        if let Err(e) = &local {
-            tracing::warn!("MCP local endpoint: {e}");
+        match &local {
+            Ok(l) => {
+                let mut clients = l.client_changes();
+                engine.runtime().spawn(async move {
+                    while clients.changed().await.is_ok() && changed.unbounded_send(()).is_ok() {}
+                });
+            }
+            Err(e) => tracing::warn!("MCP local endpoint: {e}"),
         }
         (Self { engine: engine.clone(), server, history, local, http: None }, rx, changed_rx)
     }
@@ -254,6 +261,7 @@ impl Render for ApprovalView {
 fn outcome_label(code: &str) -> String {
     match code {
         "rejected" => t("Rejected").into(),
+        "read_only" => t("Read-only").into(),
         "invalid" => t("Invalid request").into(),
         "unavailable" => t("Unavailable").into(),
         "timeout" => t("No answer in time").into(),

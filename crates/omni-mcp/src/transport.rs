@@ -24,6 +24,7 @@ use rmcp::transport::streamable_http_server::session::local::LocalSessionManager
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt as _, AsyncWriteExt, BufReader};
+use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 use crate::OmniSqlMcp;
@@ -204,12 +205,16 @@ pub struct LocalServer {
     file: PathBuf,
     endpoint: Endpoint,
     stop: CancellationToken,
-    clients: Arc<AtomicUsize>,
+    clients: watch::Sender<usize>,
 }
 
 impl LocalServer {
     pub fn connected_clients(&self) -> usize {
-        self.clients.load(Ordering::Relaxed)
+        *self.clients.borrow()
+    }
+    /// Changes each time a client connects or leaves.
+    pub fn client_changes(&self) -> watch::Receiver<usize> {
+        self.clients.subscribe()
     }
     pub fn stop(&self) {
         self.stop.cancel();
@@ -244,7 +249,7 @@ where
 pub async fn start_local(server: OmniSqlMcp, file: &Path) -> Result<LocalServer> {
     let token: Arc<str> = random_token().into();
     let stop = CancellationToken::new();
-    let clients = Arc::new(AtomicUsize::new(0));
+    let clients = watch::Sender::new(0);
     let address = listen(server, token.clone(), stop.clone(), clients.clone())?;
     let endpoint = Endpoint { address, token: token.to_string(), pid: std::process::id() };
     write_private(file, &serde_json::to_vec_pretty(&endpoint)?)?;
@@ -252,24 +257,28 @@ pub async fn start_local(server: OmniSqlMcp, file: &Path) -> Result<LocalServer>
     Ok(LocalServer { file: file.to_path_buf(), endpoint, stop, clients })
 }
 
-fn spawn_client<S>(stream: S, token: Arc<str>, server: OmniSqlMcp, stop: CancellationToken, clients: Arc<AtomicUsize>)
+fn spawn_client<S>(stream: S, token: Arc<str>, server: OmniSqlMcp, stop: CancellationToken, clients: watch::Sender<usize>)
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + 'static,
 {
-    if clients.fetch_add(1, Ordering::AcqRel) >= MAX_PIPE_CLIENTS {
-        clients.fetch_sub(1, Ordering::AcqRel);
+    let accepted = clients.send_if_modified(|n| {
+        let room = *n < MAX_PIPE_CLIENTS;
+        *n += room as usize;
+        room
+    });
+    if !accepted {
         return;
     }
     tokio::spawn(async move {
         if let Err(e) = serve_client(stream, token, server, stop).await {
             tracing::debug!("local MCP client: {e:#}");
         }
-        clients.fetch_sub(1, Ordering::AcqRel);
+        clients.send_modify(|n| *n -= 1);
     });
 }
 
 #[cfg(windows)]
-fn listen(server: OmniSqlMcp, token: Arc<str>, stop: CancellationToken, clients: Arc<AtomicUsize>) -> Result<String> {
+fn listen(server: OmniSqlMcp, token: Arc<str>, stop: CancellationToken, clients: watch::Sender<usize>) -> Result<String> {
     use tokio::net::windows::named_pipe::ServerOptions;
     let address = format!(r"\\.\pipe\omni-sql-mcp-{}", uuid::Uuid::new_v4().simple());
     let mut next = ServerOptions::new().first_pipe_instance(true).reject_remote_clients(true).create(&address)?;
@@ -300,7 +309,7 @@ fn listen(server: OmniSqlMcp, token: Arc<str>, stop: CancellationToken, clients:
 }
 
 #[cfg(unix)]
-fn listen(server: OmniSqlMcp, token: Arc<str>, stop: CancellationToken, clients: Arc<AtomicUsize>) -> Result<String> {
+fn listen(server: OmniSqlMcp, token: Arc<str>, stop: CancellationToken, clients: watch::Sender<usize>) -> Result<String> {
     use std::os::unix::fs::PermissionsExt;
     let dir = dirs::runtime_dir().unwrap_or_else(std::env::temp_dir);
     let path = dir.join(format!("omni-sql-mcp-{}.sock", uuid::Uuid::new_v4().simple()));
