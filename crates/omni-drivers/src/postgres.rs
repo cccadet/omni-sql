@@ -7,6 +7,11 @@
 //! statement on the server, so they also work behind a transaction pooler.
 
 use std::error::Error as StdError;
+use std::io;
+use std::net::SocketAddr;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use std::task::Poll;
 use std::time::Duration;
 
 use anyhow::{bail, Context as _, Result};
@@ -14,7 +19,10 @@ use async_trait::async_trait;
 use futures::{pin_mut, TryStreamExt};
 use omni_core::*;
 use postgres_native_tls::MakeTlsConnector;
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, ReadBuf};
+use tokio::net::TcpStream;
 use tokio_postgres::config::{Host, SslMode};
+use tokio_postgres::tls::MakeTlsConnect;
 use tokio_postgres::types::{FromSql, Kind as PgKind, ToSql, Type};
 use tokio_postgres::{Row, SimpleQueryMessage};
 
@@ -224,7 +232,7 @@ impl Driver for PostgresDriver {
     async fn connect(&self, p: &ConnectParams) -> Result<Box<dyn Connection>> {
         let s = build_config(p)?;
         let connector = tls(s.verify, s.root_cert.as_deref())?;
-        let (client, conn) = match tokio::time::timeout(CONNECT_TIMEOUT, s.cfg.connect(connector.clone())).await {
+        let (client, conn, server) = match tokio::time::timeout(CONNECT_TIMEOUT, open(&s.cfg, &connector)).await {
             Ok(r) => r.map_err(|e| connect_error(e, &s))?,
             Err(_) => bail!("the server did not answer within {} s", CONNECT_TIMEOUT.as_secs()),
         };
@@ -237,7 +245,7 @@ impl Driver for PostgresDriver {
             let _ = client.batch_execute("SET DateStyle = 'ISO'").await;
         }
         let read_only = p.config.option_bool("readOnly").unwrap_or(false);
-        let mut c = PgConnection { client, connector, flavor: Flavor::Postgres, version: 0, pooled: s.pooled, read_only, open_transaction: false };
+        let mut c = PgConnection { client, connector, server, flavor: Flavor::Postgres, version: 0, pooled: s.pooled, read_only, open_transaction: false };
         // Servers with a partial catalog stay plain PostgreSQL.
         if let Ok(rows) = c.rows("SELECT version()::text, current_setting('server_version_num')::text", &[]).await
             && let Some(row) = rows.first()
@@ -266,6 +274,76 @@ fn flavor_of(version: &str) -> Flavor {
     } else {
         Flavor::Postgres
     }
+}
+
+/// The addresses of a server with a single host name. A session opened on one
+/// of them can send its cancel to the same place.
+async fn addresses(cfg: &tokio_postgres::Config) -> Option<(String, Vec<SocketAddr>)> {
+    let ([Host::Tcp(host)], [], ports) = (cfg.get_hosts(), cfg.get_hostaddrs(), cfg.get_ports()) else { return None };
+    let port = match ports {
+        [] => 5432,
+        [port] => *port,
+        _ => return None,
+    };
+    let found: Vec<_> = tokio::net::lookup_host((host.as_str(), port)).await.ok()?.collect();
+    let plain = |a: &SocketAddr| !matches!(a, SocketAddr::V6(a) if a.scope_id() != 0);
+    (!found.is_empty() && found.iter().all(plain)).then(|| (host.clone(), found))
+}
+
+type PgWorker = tokio_postgres::Connection<tokio_postgres::Socket, postgres_native_tls::TlsStream<tokio_postgres::Socket>>;
+
+/// Connects, and says the host name and address it reached when known.
+async fn open(cfg: &tokio_postgres::Config, connector: &MakeTlsConnector) -> Result<(tokio_postgres::Client, PgWorker, Option<(String, SocketAddr)>), tokio_postgres::Error> {
+    let mut failed = None;
+    if let Some((host, addresses)) = addresses(cfg).await {
+        for address in addresses {
+            match cfg.clone().hostaddr(address.ip()).connect(connector.clone()).await {
+                Ok((client, worker)) => return Ok((client, worker, Some((host, address)))),
+                Err(e) => failed = Some(e),
+            }
+        }
+    }
+    match failed {
+        Some(e) => Err(e),
+        None => cfg.connect(connector.clone()).await.map(|(client, worker)| (client, worker, None)),
+    }
+}
+
+/// The connection that carries a cancel, still readable after the request is
+/// sent and its TLS session is gone.
+#[derive(Clone)]
+struct Shared(Arc<Mutex<TcpStream>>);
+
+impl AsyncRead for Shared {
+    fn poll_read(self: Pin<&mut Self>, cx: &mut std::task::Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut *self.0.lock().unwrap()).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for Shared {
+    fn poll_write(self: Pin<&mut Self>, cx: &mut std::task::Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
+        Pin::new(&mut *self.0.lock().unwrap()).poll_write(cx, buf)
+    }
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut *self.0.lock().unwrap()).poll_flush(cx)
+    }
+    /// Left to the server, which closes once it has acted.
+    fn poll_shutdown(self: Pin<&mut Self>, _: &mut std::task::Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+}
+
+/// Asks the server to stop the running statement and waits for it to act: it
+/// signals the statement before closing the connection, so the cancel cannot
+/// reach the next statement (libpq waits the same way).
+async fn send_cancel(token: tokio_postgres::CancelToken, mut connector: MakeTlsConnector, server: Option<(String, SocketAddr)>) -> Result<()> {
+    let Some((host, address)) = server else { return Ok(token.cancel_query(connector).await?) };
+    let mut socket = Shared(Arc::new(Mutex::new(TcpStream::connect(address).await?)));
+    let tls = MakeTlsConnect::<Shared>::make_tls_connect(&mut connector, &host)?;
+    token.cancel_query_raw(socket.clone(), tls).await?;
+    // Closed, or reset by a server that did not read everything.
+    while socket.read(&mut [0; 256]).await.is_ok_and(|n| n > 0) {}
+    Ok(())
 }
 
 /// A failed connect, with what the user can do about the usual causes.
@@ -317,6 +395,8 @@ fn describe(e: tokio_postgres::Error) -> anyhow::Error {
 pub struct PgConnection {
     client: tokio_postgres::Client,
     connector: MakeTlsConnector,
+    /// The host name and address of the session, where its cancels go.
+    server: Option<(String, SocketAddr)>,
     flavor: Flavor,
     /// `server_version_num`; 0 when unknown.
     version: i32,
@@ -1598,7 +1678,7 @@ impl PgConnection {
             bail!("query cancelled");
         }
         let token = self.client.cancel_token();
-        let connector = self.connector.clone();
+        let (connector, server) = (self.connector.clone(), self.server.clone());
         let local = CancellationToken::new();
         let watcher = {
             let (cancel, local) = (cancel.clone(), local.clone());
@@ -1607,7 +1687,7 @@ impl PgConnection {
                     _ = cancel.cancelled() => {}
                     _ = local.cancelled() => {}
                 }
-                let _ = tokio::time::timeout(CANCEL_WAIT, token.cancel_query(connector)).await;
+                let _ = tokio::time::timeout(CANCEL_WAIT, send_cancel(token, connector, server)).await;
             })
         };
         let result = tokio::select! {
@@ -1617,7 +1697,8 @@ impl PgConnection {
         };
         if cancel.is_cancelled() || local.is_cancelled() {
             // Sent late, the request would stop the next statement.
-            let _ = tokio::time::timeout(Duration::from_millis(400), watcher).await;
+            let wait = if cancel.is_cancelled() { Duration::from_millis(400) } else { CANCEL_WAIT };
+            let _ = tokio::time::timeout(wait, watcher).await;
         } else {
             watcher.abort();
         }

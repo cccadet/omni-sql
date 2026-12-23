@@ -433,7 +433,8 @@ impl<'a> Tree<'a> {
             let derived = self.block_at_open(i)?;
             let next = self.skip(i, end);
             (Source { path: vec![], name: Name { text: String::new(), quoted: false }, alias: Name { text: String::new(), quoted: false }, derived: Some(derived), columns_override: vec![], at: t[i].start }, next)
-        } else if t[i].kind == TokenKind::Ident || t[i].kind == TokenKind::QuotedIdent {
+        } else if t[i].is_name() && !STRUCTURAL.contains(&t[i].text.as_str()) {
+            // A word the dialect knows can name a table too (`FROM role r`).
             let mut names = vec![Name::of(&t[i])];
             let mut j = i + 1;
             while j + 1 < end && t[j].is_punct(".") && t[j + 1].is_name() {

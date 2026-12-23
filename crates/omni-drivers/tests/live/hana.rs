@@ -72,6 +72,8 @@ async fn hana_catalog_and_transactions() {
     )
     .await;
     run(&mut c, &format!("CREATE INDEX {schema}.CHILD_I ON {schema}.CHILD (AMOUNT, B)")).await;
+    run(&mut c, &format!("CREATE TABLE {schema}.COPIED AS (SELECT 1 AS N FROM DUMMY)")).await;
+    run(&mut c, &format!("DROP TABLE {schema}.COPIED")).await;
     run(&mut c, &format!("CREATE VIEW {schema}.V AS SELECT ID, NAME FROM {schema}.PARENT")).await;
     run(&mut c, &format!("CREATE FUNCTION {schema}.TWICE (N INTEGER) RETURNS R INTEGER LANGUAGE SQLSCRIPT AS BEGIN R := :N * 2; END")).await;
     assert_eq!(run(&mut c, &format!("INSERT INTO {schema}.PARENT VALUES (1, 'um')")).await.rows_affected(), Some(1));

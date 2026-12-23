@@ -811,7 +811,7 @@ impl QueryTab {
             let _ = tx.unbounded_send(());
         });
         let run = if self.mongo_sql && self.dialect() == Dialect::MongoDb {
-            self.engine.run_mongo_sql_limited(&conn, &sql, self.query_limit as usize, notify)
+            self.engine.run_mongo_sql_limited(&conn, &self.id, &sql, self.query_limit as usize, notify)
         } else {
             self.engine.run_limited(&conn, &self.id, &sql, self.query_limit as usize, notify)
         };

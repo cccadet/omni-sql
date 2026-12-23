@@ -66,6 +66,16 @@ async fn stops_at_the_limit(c: &mut Conn, sql: &str) {
     assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
 }
 
+/// The request that stops a result at the limit never reaches the statement
+/// after it, even when the first one ends by itself meanwhile.
+async fn limit_spares_the_next_statement(c: &mut Conn) {
+    for n in 0..150 {
+        let sql = "select g, repeat('x', 200) from generate_series(1, 3000) g";
+        c.execute(sql, &ResultSet::with_budget(sql, usize::MAX, 500), &CancellationToken::new()).await.unwrap();
+        attempt(c, "select count(*) from generate_series(1, 20000)").await.unwrap_or_else(|e| panic!("after {n}: {e}"));
+    }
+}
+
 /// `config` opened read-only reads `table` and refuses every one of `writes`.
 async fn read_only(config: &Config, password: &str, table: &str, writes: &[String]) {
     let mut c = open(config, password).await;
@@ -153,6 +163,7 @@ async fn postgres_family(config: &Config, password: &str) {
     assert!(!dump.create.contains("FOREIGN KEY") && dump.foreign_keys.len() == 1 && dump.foreign_keys[0].1.contains("FOREIGN KEY"), "{dump:?}");
 
     stops_at_the_limit(&mut c, "select generate_series(1, 5000000)").await;
+    limit_spares_the_next_statement(&mut c).await;
     cancels(&mut c, "select pg_sleep(30)").await;
     let writes = [
         format!("insert into {parent} values (3, 'x')"),

@@ -290,3 +290,11 @@ fn cql_offers_no_joins() {
     assert!(next.contains(&"WHERE".to_string()) && !next.iter().any(|l| l.contains("JOIN")), "{next:?}");
     assert!(!labels_in(Dialect::Cassandra, "select * from public.users inn|").iter().any(|l| l.contains("JOIN")));
 }
+
+#[test]
+fn a_word_of_the_dialect_can_name_a_source() {
+    let sql = "with totals as (select user_id, count(*) as n from orders group by user_id) select t.| from totals t";
+    assert_eq!(labels_in(Dialect::ClickHouse, sql), ["n", "user_id"]);
+    let sql = "with stage as (select user_id, count(*) as n from orders group by user_id) select s.| from stage s";
+    assert_eq!(labels_in(Dialect::Snowflake, sql), ["N", "user_id"]);
+}

@@ -185,6 +185,12 @@ fn mysql_column(ddl: &str, name: &str) -> Option<MySqlColumn> {
     Some(c)
 }
 
+/// Whether `ddl` is SingleStore's: its tables have a shard key, except the
+/// reference ones.
+fn is_singlestore(ddl: &str) -> bool {
+    ddl.split('`').next().is_some_and(|head| head.contains(" REFERENCE TABLE ")) || ddl.lines().any(|l| l.trim_start_matches([' ', ',']).starts_with("SHARD KEY "))
+}
+
 /// A MySQL or MariaDB column's default as SQL, from the table's CREATE TABLE:
 /// the catalog has a text default without its quotes.
 pub fn mysql_default(ddl: &str, name: &str) -> Option<String> {
@@ -281,6 +287,9 @@ pub fn alter_table_sql(d: Dialect, schema: &str, table: &str, original: &[Column
             if d == Dialect::SqlServer {
                 let path = [schema, table, &prev.name].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(".").replace('\'', "''");
                 out.push(format!("EXEC sp_rename N'{path}', N'{}', 'COLUMN';", cur.name.replace('\'', "''")));
+            } else if mysql_like && ddl.is_some_and(is_singlestore) {
+                // It renames only this way.
+                out.push(format!("ALTER TABLE {t} CHANGE {} {};", q(d, &prev.name), cur.quoted(d)));
             } else {
                 out.push(format!("ALTER TABLE {t} RENAME COLUMN {} TO {};", q(d, &prev.name), cur.quoted(d)));
             }
@@ -517,6 +526,15 @@ mod tests {
         assert_eq!(alter_table_sql(Dialect::Oracle, "S", "T", &original, &[draft(Some("A"), "A", "NUMBER(9)", true, false)], None, None), "ALTER TABLE S.T MODIFY (A NUMBER(9));");
         assert_eq!(alter_table_sql(Dialect::Oracle, "S", "T", &original, &[draft(Some("A"), "A", "NUMBER(5)", false, false)], None, None), "ALTER TABLE S.T MODIFY (A NOT NULL);");
         assert_eq!(alter_table_sql(Dialect::SqlServer, "dbo", "t", &[], &[draft(None, "c", "int", true, false)], None, None), "ALTER TABLE dbo.t ADD c int NULL;");
+    }
+
+    #[test]
+    fn singlestore_renames_with_change() {
+        let sql = |ddl| alter_table_sql(Dialect::MySql, "app", "t", &[meta("a", "int(11)", true, false)], &[draft(Some("a"), "b", "int(11)", true, false)], None, Some(ddl));
+        assert_eq!(sql("CREATE REFERENCE TABLE `t` (\n  `a` int(11) DEFAULT NULL\n)"), "ALTER TABLE app.t CHANGE a b;");
+        assert_eq!(sql("CREATE TABLE `t` (\n  `a` int DEFAULT NULL COMMENT 'SHARD KEY for routing'\n)"), "ALTER TABLE app.t RENAME COLUMN a TO b;");
+        assert_eq!(sql("CREATE TABLE `t` (\n  `a` int(11) DEFAULT NULL,\n  SORT KEY `__UNORDERED` ()\n  , SHARD KEY () \n)"), "ALTER TABLE app.t CHANGE a b;");
+        assert_eq!(sql("CREATE TABLE `t` (\n  `a` int(11) DEFAULT NULL\n)"), "ALTER TABLE app.t RENAME COLUMN a TO b;");
     }
 
     #[test]

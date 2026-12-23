@@ -484,9 +484,15 @@ fn column_spec(i: usize, field: &FieldMetadata) -> ColSpec {
 /// Runs one statement. Between requests it stops by itself when `cancel`
 /// fires, so it always ends in step with the server.
 async fn run(conn: &Hdb, sql: &str, out: &ResultSet, cancel: &CancellationToken) -> Result<()> {
-    let response = conn.statement(sql).await.map_err(hdb_err)?;
+    let response = match conn.statement(sql).await {
+        Ok(response) => Some(response),
+        // CREATE TABLE AS answers with the rows it copied; the crate takes any
+        // count in a DDL reply for an error, after the server has finished.
+        Err(HdbError::Impl(text)) if text.contains("affected-row-count > 0") => None,
+        Err(e) => return Err(hdb_err(e)),
+    };
     let (mut shown, mut affected) = (false, None);
-    for part in response {
+    for part in response.into_iter().flatten() {
         match part {
             HdbReturnValue::ResultSet(rows) if !shown => {
                 shown = true;

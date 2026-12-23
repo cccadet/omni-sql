@@ -35,6 +35,9 @@ use crate::http::{self, Backoff, CANCEL_TIMEOUT};
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a page is asked for again while the server or a proxy is busy.
 const RETRY_FOR: Duration = Duration::from_secs(60);
+/// The same while nothing answers at the address: a coordinator that stopped
+/// takes its queries with it.
+const RETRY_UNREACHABLE: Duration = Duration::from_secs(10);
 const BATCH_BYTES: usize = 8 << 20;
 /// Functions are listed with one statement per schema.
 const MAX_FUNCTION_SCHEMAS: usize = 50;
@@ -492,15 +495,15 @@ impl TrinoConnection {
         let (started, mut backoff) = (Instant::now(), Backoff::default());
         loop {
             let retry = started.elapsed() < RETRY_FOR;
-            match http::send(self.http.get(self.address(uri)).headers(self.headers.clone())).await {
+            match self.http.get(self.address(uri)).headers(self.headers.clone()).send().await {
                 Ok(r) if retry && matches!(r.status(), StatusCode::BAD_GATEWAY | StatusCode::SERVICE_UNAVAILABLE | StatusCode::GATEWAY_TIMEOUT) => {}
                 Ok(r) if retry && r.status() == StatusCode::TOO_MANY_REQUESTS => {
                     let seconds = r.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok()).unwrap_or(0u64);
                     tokio::time::sleep(Duration::from_secs(seconds.min(30))).await;
                 }
                 Ok(r) => return read_page(r).await,
-                Err(e) if retry => tracing::debug!("Trino page asked for again: {e:#}"),
-                Err(e) => return Err(e),
+                Err(e) if retry && !(e.is_connect() && started.elapsed() > RETRY_UNREACHABLE) => tracing::debug!("Trino page asked for again: {e:#}"),
+                Err(e) => return Err(http::transport_error(e)),
             }
             backoff.wait().await;
         }
