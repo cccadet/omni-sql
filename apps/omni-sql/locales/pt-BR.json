@@ -348,6 +348,7 @@
   "Map a bucket or a lake root (the DuckLake data path) to the catalog that names its tables. The most specific prefix wins.": "Mapeie um bucket ou uma raiz de lake (o caminho de dados do DuckLake) para o catálogo que nomeia suas tabelas. O prefixo mais específico vence.",
   "Map a catalog to the lake root to identify its tables. Prefixes covered by a catalog leave this list.": "Mapeie um catálogo na raiz do lake para identificar as tabelas. Prefixos cobertos por um catálogo saem desta lista.",
   "Memory DuckDB may use for local analysis, S3 and MongoDB SQL. Above it, large operations spill to disk. Temporary results are cleared when the limit changes.": "Memória que o DuckDB pode usar na análise local, no S3 e no SQL do MongoDB. Acima disso, operações grandes vão para o disco. Resultados temporários são apagados quando o limite muda.",
+  "Wait for the running local queries to finish before changing the memory limit": "Espere as consultas locais em execução terminarem para alterar o limite de memória",
   "Memory limit": "Limite de memória",
   "Menu": "Menu",
   "Messages": "Mensagens",

@@ -116,9 +116,9 @@ pub(super) fn iceberg_partition_fields(metadata: &JsonValue) -> Vec<String> {
 impl DataEngine {
     pub fn s3_table_info(&self, request: S3TableInfoRequest) -> Result<S3TableInfo, String> {
         let operation_id = request.operation_id.clone();
-        self.run_operation(operation_id, || {
+        self.run_operation(operation_id, |op| {
             let remote = open_s3_reader(&request.uri, request.format, &request.region, request.endpoint.as_deref(), request.access_key_id.as_deref(), request.secret_access_key.as_deref())?;
-            let _remote_guard = self.arm_remote_interrupt(&remote)?;
+            let _remote_guard = op.interruptible(&remote);
             let uri = request.uri.trim().trim_end_matches('/');
             // Iceberg sources may point at a metadata file; the table lives above /metadata/.
             let base = uri.split("/metadata/").next().unwrap_or(uri);

@@ -348,6 +348,7 @@
   "Map a bucket or a lake root (the DuckLake data path) to the catalog that names its tables. The most specific prefix wins.": "将存储桶或湖根路径（DuckLake 数据路径）映射到为其表命名的目录。最具体的前缀优先。",
   "Map a catalog to the lake root to identify its tables. Prefixes covered by a catalog leave this list.": "为湖的根前缀配置目录以识别其表。已被目录覆盖的前缀会从此列表中移除。",
   "Memory DuckDB may use for local analysis, S3 and MongoDB SQL. Above it, large operations spill to disk. Temporary results are cleared when the limit changes.": "DuckDB 在本地分析、S3 和 MongoDB SQL 中可使用的内存。超出后，大型操作会溢写到磁盘。更改上限时会清除临时结果。",
+  "Wait for the running local queries to finish before changing the memory limit": "请等待正在运行的本地查询完成后再更改内存上限",
   "Memory limit": "内存上限",
   "Menu": "菜单",
   "Messages": "消息",
