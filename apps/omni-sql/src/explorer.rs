@@ -708,12 +708,25 @@ impl Explorer {
                     .child(text)
             }))
             .when_some(self.active.clone(), |el, conn| {
+                if loading {
+                    // The button's own size, so the header does not move.
+                    return el.child(
+                        div()
+                            .id("syncing")
+                            .size(px(20.))
+                            .flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .justify_center()
+                            .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new(t("Loading metadata…")).build(window, cx))
+                            .child(crate::loading::loading_disc("syncing-disc", px(18.))),
+                    );
+                }
                 el.child(
                     Button::new("sync")
                         .ghost()
                         .xsmall()
                         .icon(IconName::RefreshCw)
-                        .loading(loading)
                         .tooltip(t("Sync metadata"))
                         .on_click(cx.listener(move |this, _, window, cx| this.confirm_refresh(conn.clone(), window, cx))),
                 )
@@ -820,6 +833,13 @@ impl Render for Explorer {
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(ExplorerEvent::NewConnection))),
                 )
                 .into_any_element()
+        } else if self.active.as_ref().is_some_and(|c| self.loading.contains(c) && self.engine.catalog(c).schemas.is_empty()) {
+            // The first sync: there is no list to keep on screen.
+            div()
+                .flex_1()
+                .min_h_0()
+                .child(crate::loading::loading_panel("loading-objects", t("Loading metadata…"), cx.theme().muted_foreground))
+                .into_any_element()
         } else {
             div()
                 .flex_1()
@@ -839,7 +859,8 @@ impl Render for Explorer {
                             Node::Relation(..) => Some(Icon::new(item.id.rsplit(SEP).next().and_then(format_icon).unwrap_or(Lucide::Table))),
                             Node::Function(..) => Some(Icon::new(Lucide::SquareFunction)),
                             Node::Column | Node::Heading => None,
-                            Node::Placeholder(_) => Some(Icon::new(IconName::RefreshCw)),
+                            // Disabled while its sync runs, which shows the disk instead.
+                            Node::Placeholder(_) => (!item.is_disabled()).then(|| Icon::new(IconName::RefreshCw)),
                             Node::More(_) => Some(Icon::new(IconName::Ellipsis)),
                         };
                         let format = matches!(node, Node::Relation(..))
@@ -891,6 +912,9 @@ impl Render for Explorer {
                                 .text_sm()
                                 .when(bold, |el| el.font_weight(FontWeight::SEMIBOLD))
                                 .when(matches!(node, Node::More(_)), |el| el.text_color(theme.muted_foreground))
+                                .when(matches!(node, Node::Placeholder(_)) && item.is_disabled(), |el| {
+                                    el.child(crate::loading::loading_disc("loading-row", px(16.)))
+                                })
                                 .children(icon.map(|i| i.small().flex_shrink_0().text_color(theme.muted_foreground)))
                                 .child({
                                     // Nested folders share a long prefix: cut the middle, so both ends show.

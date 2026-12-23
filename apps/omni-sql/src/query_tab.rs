@@ -95,6 +95,8 @@ pub struct QueryTab {
     selected_result: usize,
     /// The failed statement was already brought to front for this run.
     shown_failure: bool,
+    /// The run has no statement yet: its session is still being opened.
+    connecting: bool,
     table: Option<(ResultSet, Entity<TableState<ResultTable>>)>,
     /// Whether the shown result can be edited, once it has finished.
     editable: Option<Result<EditableResult, String>>,
@@ -226,6 +228,7 @@ impl QueryTab {
             run: None,
             selected_result: 0,
             shown_failure: false,
+            connecting: false,
             table: None,
             editable: None,
             mongo_sql: false,
@@ -812,7 +815,9 @@ impl QueryTab {
         } else {
             self.engine.run_limited(&conn, &self.id, &sql, self.query_limit as usize, notify)
         };
+        let results = Arc::downgrade(&run.results);
         self.run = Some(run);
+        self.connecting = true;
         // The mark of the last run's error is out of date.
         self.check_sql(vec![], cx);
         self.view = ResultView::Data;
@@ -834,6 +839,7 @@ impl QueryTab {
                 let updated = this.update_in(cx, |this, window, cx| {
                     this.refresh_results(window, cx);
                     let results = this.results();
+                    this.connecting &= results.is_empty();
                     if ddl && !results.is_empty() && !this.running() {
                         ddl = false;
                         if results.iter().any(|r| matches!(r.state(), ResultState::Done | ResultState::Truncated)) {
@@ -853,6 +859,14 @@ impl QueryTab {
                     break;
                 }
             }
+            // Ended without a statement to run, unless a newer run took over.
+            this.update(cx, |this, cx| {
+                if this.run.as_ref().is_some_and(|r| std::ptr::eq(Arc::as_ptr(&r.results), results.as_ptr())) {
+                    this.connecting = false;
+                    cx.notify();
+                }
+            })
+            .ok();
         })
         .detach();
     }
@@ -1650,7 +1664,7 @@ impl QueryTab {
         };
         let (status_icon, status_color, status) = match rs.as_ref().map(|r| r.state()) {
             None => (None, theme.muted_foreground, String::new()),
-            Some(ResultState::Running) => (Some(Lucide::LoaderCircle), theme.muted_foreground, tr!("Running… {count} rows", count = rs.as_ref().map_or(0, |r| r.row_count()))),
+            Some(ResultState::Running) => (None, theme.muted_foreground, tr!("Running… {count} rows", count = rs.as_ref().map_or(0, |r| r.row_count()))),
             Some(ResultState::Failed(_)) => (Some(Lucide::CircleX), theme.danger, t("Failed").into()),
             Some(ResultState::Cancelled) => (Some(Lucide::CircleX), theme.muted_foreground, tr!("Cancelled after {count} rows", count = rs.as_ref().map_or(0, |r| r.row_count()))),
             Some(state) => {
@@ -1750,6 +1764,7 @@ impl QueryTab {
                     .min_w_0()
                     .text_sm()
                     .text_color(theme.muted_foreground)
+                    .when(rs.as_ref().is_some_and(|r| r.state() == ResultState::Running), |el| el.child(crate::loading::loading_disc("running", px(16.))))
                     .children(status_icon.map(|i| Icon::new(i).small().text_color(status_color)))
                     .child(div().truncate().child(status)),
             )
@@ -1817,6 +1832,9 @@ impl QueryTab {
         let switch = has_documents.then(|| self.render_view_switch(cx));
         let theme = cx.theme();
         let Some(rs) = rs else {
+            if self.connecting {
+                return crate::loading::loading_panel("connecting", t("Connecting…"), theme.muted_foreground).into_any_element();
+            }
             return div()
                 .size_full()
                 .flex()
@@ -1826,6 +1844,10 @@ impl QueryTab {
                 .child(t("Run a query with Ctrl+Enter"))
                 .into_any_element();
         };
+        // Nothing to show yet; the first rows replace it.
+        if rs.state() == ResultState::Running && rs.row_count() == 0 {
+            return crate::loading::loading_panel("loading-results", t("Fetching results…"), theme.muted_foreground).into_any_element();
+        }
         match (rs.state(), &self.table) {
             (ResultState::Failed(msg), _) => div().p_3().text_color(theme.danger).child(failure_text(&msg)).into_any_element(),
             (_, Some((_, table))) if rs.has_columns() => {

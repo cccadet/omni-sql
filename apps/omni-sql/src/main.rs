@@ -27,6 +27,7 @@ mod i18n;
 mod info_dialogs;
 mod notify;
 mod plan;
+mod loading;
 mod mcp;
 mod query_tab;
 mod related;
@@ -91,6 +92,7 @@ fn main() {
 
     gpui_kit::application().with_assets(chrome::AppAssets).run(move |cx| {
         gpui_kit::init(cx);
+        loading::follow_system_motion(cx);
         workspace::init(cx);
         let settings = settings::Settings::load(&engine);
         i18n::set(settings.language);
