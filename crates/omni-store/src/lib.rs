@@ -289,12 +289,12 @@ impl Store {
 
     // ───────── metadata cache
 
-    pub fn save_metadata(&self, connection_id: &str, schemas: &[SchemaMeta], replace_all: bool) -> Result<()> {
+    /// Replaces the connection's cached catalog: schemas no longer selected
+    /// for sync, or dropped in the database, leave it.
+    pub fn save_metadata(&self, connection_id: &str, schemas: &[SchemaMeta]) -> Result<()> {
         let mut db = self.db.lock();
         let tx = db.transaction()?;
-        if replace_all {
-            tx.execute("DELETE FROM metadata WHERE connection_id = ?1", [connection_id])?;
-        }
+        tx.execute("DELETE FROM metadata WHERE connection_id = ?1", [connection_id])?;
         let now = now_ms();
         for s in schemas {
             tx.execute(
@@ -545,7 +545,10 @@ mod tests {
             }],
             functions: vec![],
         };
-        s.save_metadata(&c.id, std::slice::from_ref(&schema), true).unwrap();
+        // A later sync of other schemas leaves only those.
+        let unselected = SchemaMeta { name: "old".into(), relations: vec![], functions: vec![] };
+        s.save_metadata(&c.id, &[unselected]).unwrap();
+        s.save_metadata(&c.id, std::slice::from_ref(&schema)).unwrap();
         assert_eq!(s.metadata(&c.id).unwrap().0, vec![schema]);
 
         s.delete_group("g1").unwrap();

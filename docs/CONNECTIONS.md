@@ -79,5 +79,6 @@ preview to choose which connections to bring in:
 
 omni-sql caches schemas, tables, columns and other objects per connection to
 power the sidebar and completion. Refresh a connection's metadata from the
-sidebar after schema changes. With the sidebar open, **Ctrl+P** searches
+sidebar after schema changes. When a connection selects schemas to sync, only
+those are kept; clear the selection to sync all of them. With the sidebar open, **Ctrl+P** searches
 database objects.
