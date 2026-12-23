@@ -17,6 +17,7 @@ below are for investigating one path by hand.
 | `oracle` | `gvenzl/oracle-xe:21-slim` | 1521 | `OMNI` / `omni` (service `XEPDB1`) |
 | `mongo` | `mongo:8` | 27017 | `omni_root` / `omni_root` (admin) |
 | `h2` | local build (`./jdbc-h2/`) | 9092 | `omni` / `omni` |
+| `flight-sql` | `gizmodata/gizmosql` (DuckDB) | 31337 | `omni` / `omni` (schema `sales` only) |
 | `minio` + `minio-fixtures` | MinIO | 9000 | `omni_test` / `omni_test_secret` |
 
 Using the Oracle image means accepting the Oracle license; it is the slowest to

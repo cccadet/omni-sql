@@ -19,7 +19,7 @@ use omni_engine::Engine;
 type OnSaved = Rc<dyn Fn(String, &mut Window, &mut App)>;
 
 /// Dialects with a native driver today.
-const SUPPORTED: [Dialect; 11] = [
+const SUPPORTED: [Dialect; 12] = [
     Dialect::Postgres,
     Dialect::MySql,
     Dialect::MariaDb,
@@ -29,6 +29,7 @@ const SUPPORTED: [Dialect; 11] = [
     Dialect::MongoDb,
     Dialect::Odbc,
     Dialect::Jdbc,
+    Dialect::FlightSql,
     Dialect::DuckDb,
     Dialect::S3,
 ];
@@ -571,6 +572,7 @@ impl ConnectionDialog {
             Dialect::MongoDb => t("mongodb://host:27017/[database][?authSource=admin]  (user and password below)").to_string(),
             Dialect::S3 => "s3://bucket  s3://another-bucket".to_string(),
             Dialect::Jdbc => "jdbc:vendor://host:port/database".to_string(),
+            Dialect::FlightSql => t("grpc://host:32010  or  grpc+tls://host:443").to_string(),
             Dialect::DuckDb => String::new(),
             d => tr!("host:{port}/database  or  {scheme}://…", port = d.default_port().unwrap_or(0), scheme = if d == Dialect::Postgres { "postgres" } else { "mysql" }),
         };
@@ -1128,6 +1130,9 @@ impl Render for ConnectionDialog {
                 )
                 .child(Self::field(t("Driver class"), &self.driver_class))
                 .child(muted(t("JDBC runs in Java 21 or later, started when the connection is first used.")))
+            })
+            .when(dialect == Dialect::FlightSql, |el| {
+                el.child(muted(t("grpc+tls:// encrypts the connection; grpc:// does not. To sign in with a token, leave the user empty and enter the token as the password.")))
             })
             .when(!matches!(dialect, Dialect::Sqlite | Dialect::DuckDb), |el| {
                 let (user, password) = if dialect == Dialect::S3 { (t("Access key ID"), t("Secret access key")) } else { (t("User"), t("Password")) };

@@ -11,7 +11,8 @@ apps/omni-sql          Native app (package omni-sql-app, binary omni-sql): GPUI 
                        `omni-sql mcp` is the MCP stdio bridge
 crates/omni-core       Domain types, Driver/Connection traits, ResultSet (Arrow)
 crates/omni-drivers    tokio-postgres, mysql_async (MySQL/MariaDB), mssql-rs, oracledb (thin),
-                       rusqlite, odbc-api, mongodb (+ SQL translation), JDBC through the JVM
+                       rusqlite, odbc-api, arrow-flight (Flight SQL), mongodb (+ SQL
+                       translation), JDBC through the JVM
 crates/omni-sql        Dialects, lexer, completion, polyglot-sql (CTE scope, diagnostics,
                        editability, risk, formatting)
 crates/omni-store      omni-sql.db (rusqlite) + OS keyring; import of the previous app's data
@@ -54,7 +55,7 @@ index in `docs/README.md`. The migration plan is `docs/RUST_MIGRATION.md`.
 - Build/run: `cargo run -p omni-sql-app` (window), `cargo run -p omni-sql-app -- mcp`
 - Lint and tests: `cargo clippy --workspace --all-targets` and `cargo test --workspace`
 - Live database tests: `OMNI_SQL_LIVE=1 cargo test --workspace --test live` (also
-  `live_edit`, `live_analysis`), fixtures from `docker/test-dbs`; full run with
+  `live_edit`, `live_dump`, `live_analysis`), fixtures from `docker/test-dbs`; full run with
   evidence: `bash scripts/integration-native.sh`
 - JVM: `./gradlew test jar` in `services/jvm-sidecar` (`gradlew.bat` on Windows)
 - Docs site: `pnpm install`, then `pnpm docs:build` (needs Node 22)

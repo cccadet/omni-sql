@@ -36,7 +36,8 @@ crates/
   omni-core                 tipos de domínio, registro de conexões, sessões,
                             execução de consultas, ResultSet (Arrow), eventos
   omni-drivers              trait Driver + Postgres, MySQL/MariaDB, SQL Server,
-                            Oracle, SQLite, ODBC, MongoDB, JDBC (JVM), DuckDB
+                            Oracle, SQLite, ODBC, Flight SQL, MongoDB,
+                            JDBC (JVM), DuckDB
   omni-sql                  dialetos, lexer, autocomplete, polyglot-sql
                             (CTE, diagnósticos, editabilidade, formatação)
   omni-store                rusqlite (omni-sql.db) + keyring
@@ -568,8 +569,8 @@ O `main` está na v0.28.0 (app Tauri); a `rust-version` contém o `main` inteiro
    0.29 (decidido pelo usuário em 2026-12-21): a tag `v0.29.0-beta.1` já
    existia, publicada a partir do PR #80 (Arrow Flight SQL por um addon
    napi-rs no app Tauri), e tags publicadas não se reescrevem. O beta do
-   Flight foi abandonado e o PR #80 fechado; o app nativo não tem Flight,
-   então quem estava nesse beta perde o recurso ao atualizar.
+   Flight foi abandonado e o PR #80 fechado. O Flight SQL voltou ao app
+   nativo em 2026-12-23, como driver (ver RUST_MIGRATION.md).
 5. Versão `0.30.0` e `docs/releases/v0.30.0.md` (link de comparação
    `v0.28.0...v0.30.0`).
 6. PR `rust-version` → `main` com **merge commit** (não squash, para manter

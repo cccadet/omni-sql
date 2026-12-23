@@ -93,7 +93,8 @@ editable: double-click a cell to change it (**Enter** keeps the value,
 **Escape** drops it), use the pencil to edit the whole row, or **Add row** to
 insert one. With quick edit on, one click edits a cell. Edits are held as pending changes until you choose
 **Apply** (or **Discard**), and each update must affect exactly one row or it is
-rolled back. Generic JDBC and ODBC results are read-only.
+rolled back. Generic JDBC, ODBC and Arrow Flight SQL
+results are read-only.
 
 ## Execution plans
 

@@ -10,6 +10,7 @@
 | SQLite | Supported | Built-in `node:sqlite` (no extra driver); opens an existing local file, introspects `main` and attached databases, `EXPLAIN QUERY PLAN`, read-only connection for safe reads. See [SQLite](#sqlite). |
 | Generic JDBC | Experimental | JVM sidecar loads a user-provided driver JAR and `java.sql.Driver` class, then connects through the supplied JDBC URL. |
 | ODBC | Experimental | Generic ODBC adapter with bounded query and stream support. Requires a separately installed 64-bit driver compatible with the target database. |
+| Arrow Flight SQL | Beta | Any Flight SQL server (Dremio, GizmoSQL…) through Apache's `arrow-flight`: no extra driver to install. Queries, statements, cancellation and schema/table/column metadata. See [Arrow Flight SQL](#arrow-flight-sql). |
 | MongoDB | Native + read-only SQL | Extended JSON `find`/`aggregate`, explicit writes, metadata, autocomplete, and `/mongo` SELECT conversion. SQL mode executes supported SELECTs natively, with DuckDB for complex queries. See [MongoDB usage](MONGODB.md). |
 
 ## SQLite
@@ -72,6 +73,29 @@ Limitations are intentional because JDBC drivers differ:
 
 Native adapters should be preferred when available because they provide
 dialect-specific introspection and explain support.
+
+## Arrow Flight SQL
+
+Enter the address as `grpc://host:port` (not encrypted; Dremio's default port
+is 32010) or `grpc+tls://host:port` (the certificate is checked against the
+operating system's trusted roots). With a user, the user and password sign in
+through the Flight handshake; with no user, the password is sent as a bearer
+token, for example a personal access token.
+
+Results stay in Arrow from the server to the grid and to local analysis.
+Schemas, tables and columns come from the server's `information_schema`, or
+from the protocol's table listing when it has none. When the server has more
+than one catalog, only the connection's current catalog is listed.
+
+Long queries have no time limit: cancel them from the editor. The app asks the
+server to stop and closes the stream; whether the work stops at once depends on
+the server.
+
+Flight SQL has no read-only transaction, so read-only MCP access relies on the
+SQL check alone. Not supported: execution plans, primary keys, indexes, object
+definitions, result-grid edits, transactions across statements, extra gRPC
+headers, session cookies (`USE` may not last beyond its statement), results
+served from another address, custom CA certificates and mutual TLS.
 
 ## ODBC
 

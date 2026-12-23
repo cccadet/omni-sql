@@ -79,10 +79,11 @@ See the [MCP guide](docs/MCP.md) for setup and the security model.
 | <img src="docs/images/database-icons/sqlite.svg" alt="" width="18" height="18" /> SQLite | ✅ | ✅ | ✅ |
 | MongoDB | ✅ | ✅ Sampled fields | Native Extended JSON + read-only SQL |
 | <img src="docs/images/database-icons/jdbc-generic.svg" alt="" width="18" height="18" /> Generic JDBC | 🧪 Experimental | Driver-dependent | Driver-dependent |
+| Arrow Flight SQL (Dremio, GizmoSQL…) | 🧪 Beta | ✅ | ✅ |
 | ODBC | 🧪 Experimental | Driver-dependent | Driver-dependent |
 
 Generic JDBC needs a user-supplied driver JAR; ODBC needs a separately installed
-64-bit driver. Neither offers plans, definitions or row editing. Details and
+64-bit driver. Neither they nor Flight SQL offer plans, definitions or row editing. Details and
 limitations: [Database support](docs/DATABASE-SUPPORT.md).
 
 ## Install

@@ -341,3 +341,129 @@ async fn jdbc() {
     let wrong = driver.connect(&ConnectParams { config: cfg, password: Some("wrong-pass".into()) }).await.err().expect("login fails");
     assert!(!format!("{wrong:#}").contains("wrong-pass"), "{wrong:#}");
 }
+const FLIGHT: &str = "grpc://127.0.0.1:31337";
+
+async fn flight_connection() -> Box<dyn omni_core::Connection> {
+    let driver = omni_drivers::driver_for(Dialect::FlightSql).expect("driver");
+    driver.connect(&ConnectParams { config: config(Dialect::FlightSql, FLIGHT, "omni"), password: Some("omni".into()) }).await.expect("connect")
+}
+
+/// Arrow Flight SQL against the GizmoSQL (DuckDB) fixture.
+#[tokio::test]
+async fn flight_sql() {
+    if !live() {
+        return;
+    }
+    let mut c = flight_connection().await;
+    c.ping().await.unwrap();
+    let go = CancellationToken::new();
+
+    let sql = "select id, name, big, amount, created, null as nothing from sales.customers order by id";
+    let rs = ResultSet::new(sql);
+    c.execute(sql, &rs, &go).await.unwrap();
+    assert_eq!(rs.row_count(), 3);
+    assert_eq!(rs.columns().iter().map(|c| c.data_type.clone()).collect::<Vec<_>>()[..5], ["INTEGER", "VARCHAR", "BIGINT", "DECIMAL(10,2)", "TIMESTAMP"]);
+    assert_eq!(rs.cell_text(0, 2).as_deref(), Some("9007199254740993"));
+    assert_eq!(rs.cell_text(0, 3).as_deref(), Some("10.50"), "exact decimals");
+    assert_eq!(rs.cell_text(0, 4).as_deref(), Some("2026-01-02T03:04:05"));
+    assert!(rs.is_null(1, 3) && rs.is_null(0, 5));
+
+    // No rows still has columns.
+    let empty = ResultSet::new("");
+    c.execute("select id from sales.customers where id < 0", &empty, &go).await.unwrap();
+    assert_eq!((empty.row_count(), empty.columns().len()), (0, 1));
+
+    // Many batches, a row limit, and a message over gRPC's default 4 MB.
+    let many = ResultSet::new("");
+    c.execute("select range as n from range(300000) order by n", &many, &go).await.unwrap();
+    assert_eq!(many.cell_text(299_999, 0).as_deref(), Some("299999"));
+    let few = ResultSet::with_budget("", usize::MAX, 10);
+    c.execute("select range as n from range(300000)", &few, &go).await.unwrap();
+    assert_eq!(few.row_count(), 10);
+    let wide = ResultSet::new("");
+    c.execute("select repeat('x', 6000000) as x", &wide, &go).await.unwrap();
+    assert_eq!(wide.cell_text(0, 0).map(|s| s.len()), Some(6_000_000));
+
+    let table = format!("omni_flight_{}", std::process::id());
+    c.execute(&format!("create table sales.{table} (id integer, label varchar)"), &ResultSet::new(""), &go).await.unwrap();
+    let ins = ResultSet::new("");
+    c.execute(&format!("insert into sales.{table} values (1, 'ação'), (2, 'b')"), &ins, &go).await.unwrap();
+    assert_eq!(ins.rows_affected(), Some(2));
+
+    // Only the connection's own catalog: DuckDB also lists system and temp.
+    let schemas = c.list_schemas().await.unwrap();
+    assert!(schemas.contains(&"sales".to_string()), "{schemas:?}");
+    let all = c.introspect(&[]).await.unwrap();
+    assert!(all.iter().any(|s| s.name == "sales"), "{:?}", all.iter().map(|s| &s.name).collect::<Vec<_>>());
+    let meta = c.introspect(&["sales".to_string()]).await.unwrap();
+    assert_eq!(meta.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["sales"]);
+    let relation = |name: &str| meta[0].relations.iter().find(|r| r.name == name).unwrap_or_else(|| panic!("{name} in metadata"));
+    assert_eq!(relation("customer_names").kind, omni_core::RelationKind::View);
+    let columns: Vec<_> = relation("customers").columns.iter().map(|c| (c.name.as_str(), c.data_type.as_str(), c.nullable)).collect();
+    assert_eq!(columns, [("id", "INTEGER", false), ("name", "VARCHAR", false), ("big", "BIGINT", true), ("amount", "DECIMAL(10,2)", true), ("created", "TIMESTAMP", true)]);
+    assert_eq!(relation(&table).columns.len(), 2);
+    c.execute(&format!("drop table sales.{table}"), &ResultSet::new(""), &go).await.unwrap();
+
+    let err = c.execute("select * from no_such_table_xyz", &ResultSet::new(""), &go).await.unwrap_err();
+    assert!(format!("{err:#}").contains("no_such_table_xyz"), "{err:#}");
+    c.ping().await.expect("usable after an error");
+
+    // A cancel stops the wait at once and leaves the server answering.
+    let cancel = CancellationToken::new();
+    let stop = cancel.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        stop.cancel();
+    });
+    let started = std::time::Instant::now();
+    let slow = "select count(*) from range(4000000) a, range(100000) b where hash(a.range + b.range) % 7 = 0";
+    assert!(c.execute(slow, &ResultSet::new(""), &cancel).await.is_err());
+    assert!(started.elapsed() < std::time::Duration::from_secs(4), "{:?}", started.elapsed());
+    c.ping().await.expect("usable after a cancel");
+
+    let driver = omni_drivers::driver_for(Dialect::FlightSql).unwrap();
+    let wrong = driver.connect(&ConnectParams { config: config(Dialect::FlightSql, FLIGHT, "omni"), password: Some("wrong-pass".into()) }).await.err().expect("login fails");
+    let wrong = format!("{wrong:#}");
+    assert!(wrong.contains("authentication failed") && !wrong.contains("wrong-pass"), "{wrong}");
+    let offline = driver.connect(&ConnectParams { config: config(Dialect::FlightSql, "grpc://127.0.0.1:1", ""), password: None }).await.err().expect("nothing listens");
+    assert!(format!("{offline:#}").contains("cannot connect"), "{offline:#}");
+}
+
+/// gRPC servers close the connection of a client that pings more than once
+/// every 5 minutes (`too_many_pings`), which killed Dremio queries after 90 s.
+/// The GizmoSQL fixture tolerates pings, so this counts them: a server that
+/// never answers, and a query waiting on it for over a minute.
+#[tokio::test]
+async fn flight_sql_sends_no_pings() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    if !live() {
+        return;
+    }
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let frames = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+    let seen = frames.clone();
+    tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        socket.read_exact(&mut [0; 24]).await.unwrap(); // the HTTP/2 preface
+        socket.write_all(&[0, 0, 0, 4, 0, 0, 0, 0, 0]).await.unwrap(); // empty SETTINGS
+        let mut header = [0; 9];
+        while socket.read_exact(&mut header).await.is_ok() {
+            let length = u32::from_be_bytes([0, header[0], header[1], header[2]]) as usize;
+            socket.read_exact(&mut vec![0; length]).await.unwrap();
+            seen.lock().unwrap().push(header[3]);
+        }
+    });
+    let driver = omni_drivers::driver_for(Dialect::FlightSql).unwrap();
+    let mut c = driver.connect(&ConnectParams { config: config(Dialect::FlightSql, &format!("grpc://{address}"), ""), password: None }).await.unwrap();
+    let cancel = CancellationToken::new();
+    let stop = cancel.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(65)).await;
+        stop.cancel();
+    });
+    assert!(c.execute("select 1", &ResultSet::new(""), &cancel).await.is_err());
+    let frames = frames.lock().unwrap().clone();
+    assert!(frames.contains(&1), "the query reached the server: {frames:?}");
+    assert!(!frames.contains(&6), "PING frames sent: {frames:?}");
+}

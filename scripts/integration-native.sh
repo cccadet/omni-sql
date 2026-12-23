@@ -30,7 +30,7 @@ trap cleanup EXIT
   echo "s3 server: $s3_server"
 } > "$artifact_dir/run.txt"
 
-"${compose[@]}" up -d --build --wait postgres mysql mariadb mssql oracle h2 mongo minio
+"${compose[@]}" up -d --build --wait postgres mysql mariadb mssql oracle h2 mongo minio flight-sql
 "${compose[@]}" run --rm mssql-init
 "${compose[@]}" run --rm h2-init
 "${compose[@]}" run --rm minio-fixtures

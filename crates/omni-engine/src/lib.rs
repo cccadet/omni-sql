@@ -828,7 +828,7 @@ impl Engine {
             let c = e.config.read();
             (c.dialect, c.endpoint.clone())
         };
-        if matches!(dialect, Dialect::MongoDb | Dialect::Jdbc | Dialect::Odbc | Dialect::S3 | Dialect::DuckDb) {
+        if matches!(dialect, Dialect::MongoDb | Dialect::Jdbc | Dialect::Odbc | Dialect::FlightSql | Dialect::S3 | Dialect::DuckDb) {
             return Err(NotEditable::Dialect(dialect));
         }
         let (source, select_star, mapped) = match omni_sql::analyze_editability(&rs.sql, dialect) {

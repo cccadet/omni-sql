@@ -720,5 +720,7 @@
   "{what} copied.": "已复制 {what}。",
   "↑↓ move · Enter switch · Esc close": "↑↓ 移动 · Enter 切换 · Esc 关闭",
   "▶ Preview {name}": "▶ 预览 {name}",
-  "✓ {count} rows": "✓ {count} 行"
+  "✓ {count} rows": "✓ {count} 行",
+  "grpc://host:32010  or  grpc+tls://host:443": "grpc://host:32010  或  grpc+tls://host:443",
+  "grpc+tls:// encrypts the connection; grpc:// does not. To sign in with a token, leave the user empty and enter the token as the password.": "grpc+tls:// 会加密连接，grpc:// 不加密。使用令牌登录时，请将用户留空并在密码中填写令牌。"
 }

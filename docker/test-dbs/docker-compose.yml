@@ -157,6 +157,23 @@ services:
       - ./init/05-h2.sql:/init.sql:ro
     restart: "no"
 
+  # Arrow Flight SQL (GizmoSQL v1.42.5 on DuckDB, in-memory). Plaintext gRPC;
+  # the fixture is loaded at startup, so the server is ready when it listens.
+  flight-sql:
+    image: gizmodata/gizmosql@sha256:856230514783affe51673cb2adc6eddc66bd9cee902d81889c6f9747c9983e35
+    entrypoint: ["gizmosql_server"]
+    command: ["--username", "omni", "--password", "omni", "--init-sql-commands-file", "/init.sql"]
+    ports:
+      - "127.0.0.1:31337:31337"
+    volumes:
+      - ./init/06-flight.sql:/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c '</dev/tcp/127.0.0.1/31337'"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 5s
+
   minio:
     image: quay.io/minio/minio:RELEASE.2025-09-07T16-13-09Z
     command: server /data --console-address ":9001"
