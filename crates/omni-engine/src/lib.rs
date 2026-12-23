@@ -579,7 +579,7 @@ impl Engine {
             };
             *e.notes.write() = notes;
             let count = meta.iter().map(|s| s.relations.len()).sum();
-            this.store.save_metadata(&id, &meta, schemas_filter.is_empty())?;
+            this.store.save_metadata(&id, &meta)?;
             let (all, synced) = this.store.metadata(&id)?;
             *e.catalog.write() = Arc::new(Catalog::new(all, default_schemas(&e.config.read())));
             *e.synced_at.write() = synced;

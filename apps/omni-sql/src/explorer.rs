@@ -885,13 +885,29 @@ impl Render for Explorer {
                                     .into_any_element()
                             }
                             _ => h_flex()
+                                .w_full()
+                                .min_w_0()
                                 .gap_1p5()
                                 .text_sm()
                                 .when(bold, |el| el.font_weight(FontWeight::SEMIBOLD))
                                 .when(matches!(node, Node::More(_)), |el| el.text_color(theme.muted_foreground))
-                                .children(icon.map(|i| i.small().text_color(theme.muted_foreground)))
-                                .child(item.label.clone())
-                                .when_some(format, |el, f| el.child(div().text_xs().text_color(theme.muted_foreground).child(f)))
+                                .children(icon.map(|i| i.small().flex_shrink_0().text_color(theme.muted_foreground)))
+                                .child({
+                                    // Nested folders share a long prefix: cut the middle, so both ends show.
+                                    let label = item.label.clone();
+                                    let named = matches!(node, Node::Schema(..) | Node::Relation(..) | Node::Function(..));
+                                    div()
+                                        .id(("explorer-label", ix))
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_ellipsis_middle()
+                                        .child(item.label.clone())
+                                        .when(named, |el| {
+                                            el.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(label.clone()).build(window, cx))
+                                        })
+                                })
+                                .when_some(format, |el, f| el.child(div().flex_shrink_0().text_xs().text_color(theme.muted_foreground).child(f)))
                                 .into_any_element(),
                         };
                         // A chevron on folders (a spacer elsewhere keeps the labels aligned).

@@ -42,16 +42,30 @@ impl Catalog {
         Self { schemas, default_schemas, by_name }
     }
 
-    fn find(&self, d: &SqlDialect, schema: Option<&Name>, name: &Name) -> Option<(&str, &RelationMeta)> {
+    /// Whether `path` (the names written before a relation) reads this
+    /// schema: all of it spells the schema's name (`"Sales"."Gold layer"` for
+    /// the Dremio folder `Sales.Gold layer`), or its last part does when no
+    /// schema is spelled by the whole path (`db.schema`).
+    fn schema_matcher<'a>(&self, d: &'a SqlDialect, path: &'a [Name]) -> impl Fn(&str) -> bool + 'a {
+        let whole = path.len() > 1 && self.schemas.iter().any(|s| spells(d, path, &s.name));
+        move |schema| match path {
+            [] => true,
+            _ if whole => spells(d, path, schema),
+            [.., last] => d.same(&last.text, last.quoted, schema),
+        }
+    }
+
+    fn find(&self, d: &SqlDialect, path: &[Name], name: &Name) -> Option<(&str, &RelationMeta)> {
+        let in_path = self.schema_matcher(d, path);
         let hits = self.by_name.get(&name.text.to_lowercase())?;
         let candidates: Vec<(&SchemaMeta, &RelationMeta)> = hits
             .iter()
             .map(|(si, ri)| (&self.schemas[*si], &self.schemas[*si].relations[*ri]))
             .filter(|(s, r)| {
-                d.same(&name.text, name.quoted, &r.name) && schema.is_none_or(|q| d.same(&q.text, q.quoted, &s.name))
+                d.same(&name.text, name.quoted, &r.name) && in_path(&s.name)
             })
             .collect();
-        let pick = if schema.is_some() || candidates.len() <= 1 {
+        let pick = if !path.is_empty() || candidates.len() <= 1 {
             candidates.first().copied()
         } else {
             self.default_schemas
@@ -67,19 +81,35 @@ impl Catalog {
     pub fn relation(&self, dialect: Dialect, schema: Option<&str>, name: &str) -> Option<(&str, &RelationMeta)> {
         let d = SqlDialect::get(dialect);
         let schema = schema.map(|s| Name { text: s.to_string(), quoted: false });
-        self.find(d, schema.as_ref(), &Name { text: name.to_string(), quoted: false })
+        self.find(d, schema.as_slice(), &Name { text: name.to_string(), quoted: false })
     }
 
     /// [`Self::relation`] with the names as the server reads them: with
     /// `exact`, names that differ only in case are different tables.
     pub fn relation_in(&self, dialect: Dialect, schema: &str, name: &str, exact: bool) -> Option<(&str, &RelationMeta)> {
         let name_of = |text: &str| Name { text: text.to_string(), quoted: exact };
-        self.find(SqlDialect::get(dialect), Some(&name_of(schema)), &name_of(name))
+        self.find(SqlDialect::get(dialect), &[name_of(schema)], &name_of(name))
     }
 
     fn functions(&self) -> impl Iterator<Item = (&SchemaMeta, &FunctionMeta)> {
         self.schemas.iter().flat_map(|s| s.functions.iter().map(move |f| (s, f)))
     }
+}
+
+/// Whether the names of `path`, joined by dots, are `schema`.
+fn spells(d: &SqlDialect, path: &[Name], schema: &str) -> bool {
+    let mut rest = schema;
+    for (i, n) in path.iter().enumerate() {
+        if i > 0 {
+            let Some(after) = rest.strip_prefix('.') else { return false };
+            rest = after;
+        }
+        match rest.split_at_checked(n.text.len()) {
+            Some((head, tail)) if d.same(&n.text, n.quoted, head) => rest = tail,
+            _ => return false,
+        }
+    }
+    rest.is_empty()
 }
 
 // ───────────────────────── output
@@ -144,7 +174,9 @@ impl Name {
 
 #[derive(Debug, Clone)]
 struct Source {
-    schema: Option<Name>,
+    /// The names written before the relation's: `schema`, `db.schema`, or
+    /// nested folders.
+    path: Vec<Name>,
     name: Name,
     alias: Name,
     /// A derived table `(SELECT …) AS alias`: the block index.
@@ -391,7 +423,7 @@ impl<'a> Tree<'a> {
         let (mut source, mut j) = if t[i].is_punct("(") {
             let derived = self.block_at_open(i)?;
             let next = self.skip(i, end);
-            (Source { schema: None, name: Name { text: String::new(), quoted: false }, alias: Name { text: String::new(), quoted: false }, derived: Some(derived), columns_override: vec![], at: t[i].start }, next)
+            (Source { path: vec![], name: Name { text: String::new(), quoted: false }, alias: Name { text: String::new(), quoted: false }, derived: Some(derived), columns_override: vec![], at: t[i].start }, next)
         } else if t[i].kind == TokenKind::Ident || t[i].kind == TokenKind::QuotedIdent {
             let mut names = vec![Name::of(&t[i])];
             let mut j = i + 1;
@@ -404,8 +436,7 @@ impl<'a> Tree<'a> {
                 return None;
             }
             let name = names.pop()?;
-            let schema = names.pop();
-            (Source { schema, alias: name.clone(), name, derived: None, columns_override: vec![], at: t[i].start }, j)
+            (Source { path: names, alias: name.clone(), name, derived: None, columns_override: vec![], at: t[i].start }, j)
         } else {
             return None;
         };
@@ -460,7 +491,7 @@ impl Resolver<'_> {
         }
         let (mut cols, origin) = if let Some(derived) = s.derived {
             (self.block_columns(derived, depth + 1), SourceOrigin::Derived)
-        } else if let Some(cte) = s.schema.is_none().then(|| self.cte_named(b, &s.name)).flatten() {
+        } else if let Some(cte) = s.path.is_empty().then(|| self.cte_named(b, &s.name)).flatten() {
             let mut cols = cte.body.map(|body| self.block_columns(body, depth + 1)).unwrap_or_default();
             for (i, name) in cte.columns.iter().enumerate() {
                 match cols.get_mut(i) {
@@ -470,7 +501,7 @@ impl Resolver<'_> {
             }
             (cols, SourceOrigin::Cte(cte.name.text.clone()))
         } else {
-            let (schema, rel) = self.cat.find(self.d, s.schema.as_ref(), &s.name)?;
+            let (schema, rel) = self.cat.find(self.d, &s.path, &s.name)?;
             (
                 rel.columns.iter().map(|c| OutCol { name: c.name.clone(), data_type: Some(c.data_type.clone()), meta: Some(c.clone()) }).collect(),
                 SourceOrigin::Catalog(schema.to_string(), rel.name.clone()),
@@ -657,12 +688,12 @@ fn source_segment<'t>(before: &[&'t Token]) -> Vec<&'t Token> {
     before[start..].to_vec()
 }
 
-fn is_relation_slot(seg: &[&Token], partial: Option<&Token>) -> bool {
+fn is_relation_slot(seg: &[&Token], partial: Option<&Token>, d: &SqlDialect) -> bool {
     match seg {
         [] => true,
         [.., last] if last.is_punct(".") => {
-            // `schema.` or `db.schema.`
-            seg.iter().filter(|t| t.is_name()).count() <= 2
+            // `schema.` or `db.schema.`; Flight SQL servers nest folders.
+            d.dialect == Dialect::FlightSql || seg.iter().filter(|t| t.is_name()).count() <= 2
         }
         mods if mods.iter().all(|t| t.kind == TokenKind::Keyword && (JOIN_WORDS.contains(&t.text.as_str()) || t.text == "LATERAL" || t.text == "ONLY")) => {
             partial.is_some() || mods.iter().any(|t| t.is_kw("JOIN"))
@@ -815,7 +846,7 @@ fn insert_columns(tree: &Tree, at: usize, partial: &str, cat: &Catalog) -> Optio
     }
     let names: Vec<Name> = t[start..open].iter().filter(|x| x.is_name()).map(Name::of).collect();
     let (name, path) = names.split_last()?;
-    let (_, relation) = cat.find(d, path.last(), name)?;
+    let (_, relation) = cat.find(d, path, name)?;
     let end = tree.close[open].unwrap_or(t.len());
     let listed = |c: &ColumnMeta| t[open + 1..end].iter().enumerate().any(|(i, x)| open + 1 + i != at && x.is_name() && d.same(&x.text, x.quoted(), &c.name));
     let mut items: Vec<CompletionItem> = relation
@@ -1020,7 +1051,7 @@ fn suggest(ctx: &Ctx, r: &Resolver, block: usize, part: &Part, d: &SqlDialect, c
 
     let seg = source_segment(&ctx.before);
     let in_sources = matches!(ctx.clause, Clause::From | Clause::Join);
-    let relation_slot = in_sources && is_relation_slot(&seg, ctx.partial);
+    let relation_slot = in_sources && is_relation_slot(&seg, ctx.partial, d);
     let after_relation = in_sources && !relation_slot;
 
     // Keyword snippets while typing a word.
@@ -1150,13 +1181,11 @@ fn suggest(ctx: &Ctx, r: &Resolver, block: usize, part: &Part, d: &SqlDialect, c
 
 fn relation_items(ctx: &Ctx, r: &Resolver, block: usize, d: &SqlDialect, cat: &Catalog, seg: &[&Token], partial: &str) -> Vec<CompletionItem> {
     // `schema.` qualifier
-    let qualifier = match seg {
-        [.., q, dot] if dot.is_punct(".") && q.is_name() => Some(Name::of(q)),
-        _ => None,
-    };
+    let path = qualifier_path(seg);
+    let in_path = cat.schema_matcher(d, &path);
     let _ = ctx;
     let mut out = Vec::new();
-    if qualifier.is_none() {
+    if path.is_empty() {
         for s in &cat.schemas {
             if partial.is_empty() || starts_with_ci(&s.name, partial) {
                 out.push(CompletionItem::new(ItemKind::Schema, &s.name, d.ident(&s.name, true), 95).detail("schema"));
@@ -1168,6 +1197,9 @@ fn relation_items(ctx: &Ctx, r: &Resolver, block: usize, d: &SqlDialect, cat: &C
             }
         }
     }
+    // A table outside the default schemas needs its schema to be found. Where
+    // the default is not known, only a repeated name gets it.
+    let default_unknown = matches!(d.dialect, Dialect::Jdbc | Dialect::Odbc | Dialect::MongoDb | Dialect::S3);
     let mut name_counts: HashMap<String, usize> = HashMap::new();
     for s in &cat.schemas {
         for rel in &s.relations {
@@ -1175,10 +1207,9 @@ fn relation_items(ctx: &Ctx, r: &Resolver, block: usize, d: &SqlDialect, cat: &C
         }
     }
     for s in &cat.schemas {
-        if let Some(q) = &qualifier
-            && !d.same(&q.text, q.quoted, &s.name) {
-                continue;
-            }
+        if !in_path(&s.name) {
+            continue;
+        }
         let system = SYSTEM_SCHEMAS.contains(&s.name.to_lowercase().as_str());
         for rel in &s.relations {
             if !(partial.is_empty() || starts_with_ci(&rel.name, partial)) {
@@ -1187,7 +1218,7 @@ fn relation_items(ctx: &Ctx, r: &Resolver, block: usize, d: &SqlDialect, cat: &C
             let table = d.ident(&rel.name, true);
             let duplicated = name_counts.get(&rel.name.to_lowercase()).copied().unwrap_or(0) > 1;
             let in_default = cat.default_schemas.iter().any(|x| x.eq_ignore_ascii_case(&s.name));
-            let insert = if qualifier.is_none() && duplicated && !in_default && !s.name.is_empty() {
+            let insert = if path.is_empty() && (duplicated || !default_unknown) && !in_default && !s.name.is_empty() {
                 format!("{}.{table}", d.ident(&s.name, true))
             } else {
                 table

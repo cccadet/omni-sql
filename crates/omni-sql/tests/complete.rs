@@ -220,3 +220,50 @@ fn column_under_the_cursor_resolves_through_aliases() {
     assert_eq!(at("SELECT nope| FROM users"), None);
     assert_eq!(at("SELECT * FROM us|ers"), None);
 }
+
+/// Dremio folders: each one is a schema whose name joins the path with dots.
+#[test]
+fn nested_folders_complete_by_path() {
+    let schema = |name: &str, relations| SchemaMeta { name: name.into(), relations, functions: vec![] };
+    let cat = Catalog::new(
+        vec![
+            schema("Sales", vec![table("orders", vec![pk("id")])]),
+            schema("Sales.Gold layer", vec![table("total by client", vec![col("client", "text"), col("total value", "numeric")])]),
+            schema("Area.Monthly reports.Sub 2026", vec![table("final view", vec![col("month", "int")])]),
+        ],
+        vec![],
+    );
+    let run = |sql: &str| {
+        let cursor = sql.find('|').unwrap();
+        complete(&sql.replace('|', ""), cursor, Dialect::FlightSql, &cat).items
+    };
+    let labels = |sql: &str| run(sql).into_iter().map(|i| i.label).collect::<Vec<_>>();
+
+    // Without its folder the server does not find the view.
+    assert_eq!(run("SELECT * FROM fin|")[0].insert, r#""Area.Monthly reports.Sub 2026"."final view""#);
+    assert_eq!(labels(r#"SELECT * FROM "Sales".|"#), ["orders"]);
+    assert_eq!(labels(r#"SELECT * FROM "Sales"."Gold layer".|"#), ["total by client"]);
+    assert_eq!(labels(r#"SELECT * FROM Sales."Gold layer".tot|"#), ["total by client"]);
+    assert_eq!(labels(r#"SELECT * FROM "Sales.Gold layer".|"#), ["total by client"]);
+    assert_eq!(labels(r#"SELECT * FROM Area."Monthly reports"."Sub 2026".|"#), ["final view"]);
+    assert!(labels(r#"SELECT * FROM "Other"."Gold layer".|"#).is_empty());
+    assert_eq!(labels(r#"SELECT * FROM "Sales"."Gold layer"."total by client" t WHERE t.|"#), ["client", "total value"]);
+    assert_eq!(labels(r#"SELECT v.| FROM Area."Monthly reports"."Sub 2026"."final view" v"#), ["month"]);
+    assert_eq!(labels(r#"WITH c AS (SELECT * FROM "Sales"."Gold layer"."total by client") SELECT c.| FROM c"#), ["client", "total value"]);
+}
+
+#[test]
+fn a_table_outside_the_default_schema_is_inserted_with_it() {
+    let schema = |name: &str, relation: &str| SchemaMeta { name: name.into(), relations: vec![table(relation, vec![pk("id")])], functions: vec![] };
+    let insert = |dialect, sql: &str| {
+        let cat = Catalog::new(vec![schema("public", "users"), schema("sales", "invoices")], vec!["public".into()]);
+        complete(sql, sql.len(), dialect, &cat).items[0].insert.clone()
+    };
+    assert_eq!(insert(Dialect::Postgres, "SELECT * FROM use"), "users");
+    assert_eq!(insert(Dialect::Postgres, "SELECT * FROM invo"), "sales.invoices");
+    assert_eq!(insert(Dialect::Postgres, "SELECT * FROM sales.invo"), "invoices");
+    // The default schema of a generic driver is not known.
+    assert_eq!(insert(Dialect::Jdbc, "SELECT * FROM invo"), "invoices");
+    // `db.schema.` still reads the schema.
+    assert_eq!(insert(Dialect::SqlServer, "SELECT * FROM shop.sales.invo"), "invoices");
+}
