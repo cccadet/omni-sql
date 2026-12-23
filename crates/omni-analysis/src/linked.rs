@@ -874,6 +874,7 @@ impl DataEngine {
         reader: &Connection,
         sql: &str,
         datasets: &[DatasetRef],
+        op: &crate::Operation,
         operation_id: &str,
         refresh: bool,
     ) -> Result<Vec<LinkedFetch>, String> {
@@ -921,7 +922,7 @@ impl DataEngine {
                 (rows, Some(age))
             } else {
                 let staging = format!("omni_linked_fetch_{}", random_id()?.replace('-', ""));
-let rows = self.stream_linked(reader, &staging, &plan.columns, connection_id, &queries, operation_id, plan.row_limit)?;
+let rows = self.stream_linked(reader, &staging, &plan.columns, connection_id, &queries, op, operation_id, plan.row_limit)?;
                 reader.execute_batch(&format!(
                     "INSERT INTO {target} ({column_list}) SELECT {column_list} FROM {}", quote_identifier(&staging)
                 )).map_err(|error| format!("failed to stage linked rows: {error}"))?;
@@ -979,6 +980,7 @@ let rows = self.stream_linked(reader, &staging, &plan.columns, connection_id, &q
         columns: &[DatasetColumn],
         connection_id: &str,
         queries: &[String],
+        op: &crate::Operation,
         operation_id: &str,
         row_limit: Option<usize>,
     ) -> Result<usize, String> {
@@ -1004,7 +1006,7 @@ let rows = self.stream_linked(reader, &staging, &plan.columns, connection_id, &q
                 let mut appender = reader.appender(staging)
                     .map_err(|error| format!("failed to open linked staging: {error}"))?;
                 for batch in stream.batches {
-                    if self.cancel_requested.load(Ordering::Acquire) { return Err("analytical operation cancelled".to_string()); }
+                    if op.cancelled() { return Err("analytical operation cancelled".to_string()); }
                     let mut batch = crate::conform_batch(batch.map_err(|error| format!("linked table query failed: {error}"))?)?;
                     // Returning early drops the stream, which stops the source query.
                     let reached = row_limit.is_some_and(|limit| rows + batch.num_rows() >= limit);
@@ -1015,7 +1017,6 @@ let rows = self.stream_linked(reader, &staging, &plan.columns, connection_id, &q
                         return Err(format!("linked table rows exceed the {MAX_DATASET_BYTES} byte budget; add filters on it"));
                     }
                     appender.append_record_batch(batch).map_err(|error| format!("failed to stage linked rows: {error}"))?;
-                    self.update_progress(rows, rows, bytes);
                     if reached {
                         return appender.flush().map(|_| false).map_err(|error| format!("failed to stage linked rows: {error}"));
                     }

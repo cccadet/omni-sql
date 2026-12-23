@@ -80,6 +80,7 @@ enum Message {
     Failed(String),
 }
 
+/// The running streams: id, operation and how to stop it.
 type Active = Arc<Mutex<Vec<(u64, String, CancellationToken)>>>;
 
 /// The app's saved connections as sources of rows for DuckDB. Each stream
@@ -99,7 +100,7 @@ impl EngineSources {
 }
 
 impl Sources for EngineSources {
-    fn stream(&self, connection_id: &str, sql: &str) -> Result<SourceStream, String> {
+    fn stream(&self, operation_id: &str, connection_id: &str, sql: &str) -> Result<SourceStream, String> {
         let entry = self.entry(connection_id)?;
         let params = crate::connect_params(&entry).map_err(|e| format!("{e:#}"))?;
         let dialect = params.config.dialect;
@@ -132,7 +133,7 @@ impl Sources for EngineSources {
             })
             .map_err(|e| e.to_string())?;
         let id = self.next.fetch_add(1, Ordering::Relaxed);
-        self.active.lock().push((id, connection_id.to_string(), cancel.clone()));
+        self.active.lock().push((id, operation_id.to_string(), cancel.clone()));
         let guard = StreamGuard { id, active: self.active.clone(), cancel };
         let (schema, first) = match rx.recv() {
             Ok(Message::Batch(batch)) => (batch.schema(), Some(batch)),
@@ -144,9 +145,9 @@ impl Sources for EngineSources {
         Ok(SourceStream { schema, batches: Box::new(Batches { first, rx: Some(rx), _guard: guard }) })
     }
 
-    fn cancel(&self, connection_id: &str) {
+    fn cancel(&self, operation_id: &str) {
         for (_, id, token) in self.active.lock().iter() {
-            if id == connection_id {
+            if id == operation_id {
                 token.cancel();
             }
         }

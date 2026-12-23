@@ -74,6 +74,12 @@ before running editor SQL. S3 editor SQL must use registered sources; direct
 file-reader functions and URI literals are rejected. S3 credentials never enter
 provenance or logs.
 
+Concurrency: local, S3 and MongoDB SQL queries run side by side, each on its own
+DuckDB connection, and Cancel stops only its own query. Imports, and queries of
+tables imported for a JOIN (TEMP tables, visible to one connection), take turns
+on the engine's connection; a query started meanwhile waits and can be cancelled.
+The memory limit changes only while no local query runs.
+
 Resources: 512 MB DuckDB memory limit, two threads, a 4 GiB per-dataset budget
 and a 32 MiB reservoir sample budget. These are not a process-wide memory or
 disk guarantee.

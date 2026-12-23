@@ -20,7 +20,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU32, Ordering},
-        Arc, Mutex, OnceLock,
+        Arc, Mutex, OnceLock, RwLock,
     },
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -35,9 +35,9 @@ pub struct SourceStream {
 /// the engine already runs on a thread of its own.
 pub trait Sources: Send + Sync {
     /// Runs `sql` on a saved connection and yields its rows as they arrive.
-    fn stream(&self, connection_id: &str, sql: &str) -> Result<SourceStream, String>;
-    /// Stops what a stream of this connection is running (Cancel).
-    fn cancel(&self, connection_id: &str);
+    fn stream(&self, operation_id: &str, connection_id: &str, sql: &str) -> Result<SourceStream, String>;
+    /// Stops the streams an operation is reading (Cancel).
+    fn cancel(&self, operation_id: &str);
     /// MongoDB SQL mode: the filtered documents a query reads, when its shape
     /// lets the filter run in MongoDB; `None` otherwise.
     fn mongo_source(&self, connection_id: &str, sql: &str, explain: bool) -> Result<Option<MongoSqlSource>, String>;
@@ -650,18 +650,6 @@ pub struct ExportResult {
     pub bytes: u64,
 }
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct OperationStatus {
-    pub operation_id: String,
-    pub state: String,
-    pub scanned_rows: usize,
-    pub retained_rows: usize,
-    pub processed_bytes: usize,
-    pub started_at_ms: u64,
-    pub finished_at_ms: Option<u64>,
-}
-
 struct EngineInner {
     connection: Connection,
     datasets: HashMap<String, DatasetRef>,
@@ -670,29 +658,73 @@ struct EngineInner {
 
 struct TempDirectory(PathBuf);
 
-#[derive(Clone)]
-struct SourceCancellation {
-    operation_id: String,
-    connection_id: String,
+/// One running operation: what Cancel has to stop. Each has its own, so
+/// operations run side by side and cancelling one leaves the others alone.
+pub(crate) struct Operation {
+    cancel_requested: AtomicBool,
+    /// The DuckDB connections it is using now.
+    interrupts: Mutex<Vec<Arc<InterruptHandle>>>,
 }
 
-struct SourceCancellationGuard<'a> {
-    slot: &'a Mutex<Option<SourceCancellation>>,
-}
+impl Operation {
+    fn new() -> Self {
+        Self { cancel_requested: AtomicBool::new(false), interrupts: Mutex::new(Vec::new()) }
+    }
 
-impl Drop for SourceCancellationGuard<'_> {
-    fn drop(&mut self) {
-        if let Ok(mut slot) = self.slot.lock() { *slot = None; }
+    pub(crate) fn cancelled(&self) -> bool {
+        self.cancel_requested.load(Ordering::Acquire)
+    }
+
+    /// Lets Cancel interrupt `connection` until the guard drops.
+    pub(crate) fn interruptible(&self, connection: &Connection) -> InterruptGuard<'_> {
+        let handle = connection.interrupt_handle();
+        self.handles().push(handle.clone());
+        InterruptGuard { operation: self, handle }
+    }
+
+    fn interrupt(&self) {
+        // Held while interrupting: a connection whose guard dropped is never
+        // interrupted afterwards, when another operation may be using it.
+        for handle in self.handles().iter() { handle.interrupt(); }
+    }
+
+    fn handles(&self) -> std::sync::MutexGuard<'_, Vec<Arc<InterruptHandle>>> {
+        self.interrupts.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
-struct RemoteInterruptGuard<'a> {
-    slot: &'a Mutex<Option<Arc<InterruptHandle>>>,
+pub(crate) struct InterruptGuard<'a> {
+    operation: &'a Operation,
+    handle: Arc<InterruptHandle>,
 }
 
-impl Drop for RemoteInterruptGuard<'_> {
+impl Drop for InterruptGuard<'_> {
     fn drop(&mut self) {
-        if let Ok(mut slot) = self.slot.lock() { *slot = None; }
+        self.operation.handles().retain(|handle| !Arc::ptr_eq(handle, &self.handle));
+    }
+}
+
+/// Where a query of the local datasets runs.
+struct LocalReader<'a> {
+    // Declared first: the interrupt is disarmed before the connection is released.
+    _interrupt: InterruptGuard<'a>,
+    connection: LocalConnection<'a>,
+}
+
+enum LocalConnection<'a> {
+    /// Its own connection to the same database.
+    Own(Connection),
+    /// The engine's connection, the only one that sees its TEMP tables.
+    Shared(std::sync::MutexGuard<'a, EngineInner>),
+}
+
+impl std::ops::Deref for LocalReader<'_> {
+    type Target = Connection;
+    fn deref(&self) -> &Connection {
+        match &self.connection {
+            LocalConnection::Own(connection) => connection,
+            LocalConnection::Shared(inner) => &inner.connection,
+        }
     }
 }
 
@@ -705,20 +737,20 @@ impl Drop for TempDirectory {
     }
 }
 
-/// Process-local analytical engine. The mutex establishes a single connection
-/// owner until the dedicated worker/queue is introduced later in M1.
+/// Why the memory limit cannot change now.
+pub const MEMORY_LIMIT_BUSY: &str = "Wait for the running local queries to finish before changing the memory limit";
+
+/// Process-local analytical engine. Queries run side by side, each on its own
+/// DuckDB connection; what needs the engine's connection (imports, TEMP
+/// tables) takes turns on its mutex.
 pub struct DataEngine {
     inner: Mutex<EngineInner>,
-    /// Replaced together with the connection when the memory limit changes.
-    interrupt: Mutex<Arc<InterruptHandle>>,
-    remote_interrupt: Mutex<Option<Arc<InterruptHandle>>>,
     path: Option<PathBuf>,
     memory_limit_mb: AtomicU32,
-    current_operation: Mutex<Option<String>>,
-    operation_status: Mutex<Option<OperationStatus>>,
-    source_cancellation: Mutex<Option<SourceCancellation>>,
+    operations: Mutex<HashMap<String, Arc<Operation>>>,
+    /// Read by every operation; written to reopen the database.
+    reopening: RwLock<()>,
     sources: OnceLock<Arc<dyn Sources>>,
-    cancel_requested: AtomicBool,
     linked_cache: linked::LinkedCache,
     // Declared last so the DuckDB connection is dropped before spill cleanup.
     _temp_directory: TempDirectory,
@@ -811,22 +843,17 @@ impl DataEngine {
                 .collect::<Result<Vec<_>, _>>()?
                 .into_iter().map(|dataset| (dataset.id.clone(), dataset)).collect()
         };
-        let interrupt = connection.interrupt_handle();
         Ok(Self {
             inner: Mutex::new(EngineInner {
                 connection,
                 datasets,
                 result_handles: HashMap::new(),
             }),
-            interrupt: Mutex::new(interrupt),
-            remote_interrupt: Mutex::new(None),
             path: path.map(Path::to_path_buf),
             memory_limit_mb: AtomicU32::new(DEFAULT_MEMORY_LIMIT_MB),
-            current_operation: Mutex::new(None),
-            operation_status: Mutex::new(None),
-            source_cancellation: Mutex::new(None),
+            operations: Mutex::new(HashMap::new()),
+            reopening: RwLock::new(()),
             sources: OnceLock::new(),
-            cancel_requested: AtomicBool::new(false),
             linked_cache: Mutex::new(HashMap::new()),
             _temp_directory: temp_directory,
         })
@@ -857,24 +884,18 @@ impl DataEngine {
         sql: &str,
         read: impl FnOnce(SourceStream) -> Result<T, String>,
     ) -> Result<T, String> {
-        let sources = self.sources()?;
-        *self.source_cancellation.lock().map_err(|_| "source cancellation lock is poisoned")? = Some(SourceCancellation {
-            operation_id: operation_id.to_string(),
-            connection_id: connection_id.to_string(),
-        });
-        let _guard = SourceCancellationGuard { slot: &self.source_cancellation };
-        read(sources.stream(connection_id, sql)?)
+        read(self.sources()?.stream(operation_id, connection_id, sql)?)
     }
 
     /// Imports a result the app already holds, straight from its Arrow batches.
     pub fn import_result(&self, request: ImportResultRequest) -> Result<DatasetRef, String> {
         let operation_id = request.operation_id.clone();
-        self.run_operation(operation_id, || {
+        self.run_operation(operation_id, |op| {
             validate_workspace_id(&request.workspace_id)?;
             validate_dataset_name(&request.name)?;
             validate_selection(&request.selection)?;
             let (schema, batches) = type_document_text(request.schema, request.batches)?;
-            self.import_batches(ImportBatches {
+            self.import_batches(op, ImportBatches {
                 workspace_id: request.workspace_id,
                 name: request.name,
                 schema,
@@ -894,7 +915,7 @@ impl DataEngine {
     /// result. A placeholder table keeps rename/drop/clear uniform; queries in
     /// the local DuckDB tab refuse it (see `ensure_workspace_relations`).
     pub fn link_source(&self, request: SourceLinkRequest) -> Result<DatasetRef, String> {
-        self.run_operation(request.operation_id.clone(), || {
+        self.run_operation(request.operation_id.clone(), |op| {
             validate_dataset_name(&request.name)?;
             let source_sql = request.sql.trim().trim_end_matches(';').trim_end();
             if request.connection_id.is_empty() || source_sql.is_empty() {
@@ -910,7 +931,7 @@ impl DataEngine {
                 return Err("linked table returned no columns".to_string());
             }
             let columns = normalize_arrow_columns(schema.fields())?;
-            let mut inner = self.lock()?;
+            let mut inner = self.lock_for(op)?;
             ensure_dataset_capacity(&inner)?;
             let relation_name = available_relation_name(&inner, &request.name, None);
             inner.connection.execute_batch(&format!(
@@ -950,7 +971,7 @@ impl DataEngine {
     /// without holding the whole result anywhere.
     pub fn import_source(&self, request: SourceImportRequest) -> Result<DatasetRef, String> {
         let operation_id = request.operation_id.clone();
-        self.run_operation(operation_id.clone(), || {
+        self.run_operation(operation_id.clone(), |op| {
             validate_workspace_id(&request.workspace_id)?;
             validate_dataset_name(&request.name)?;
             if request.connection_id.is_empty() || request.sql.trim().is_empty() {
@@ -959,7 +980,7 @@ impl DataEngine {
             validate_selection(&request.selection)?;
             let started_at_ms = now_ms()?;
             self.with_source_stream(&operation_id, &request.connection_id, &request.sql, |stream| {
-                self.import_batches(ImportBatches {
+                self.import_batches(op, ImportBatches {
                     workspace_id: request.workspace_id,
                     name: request.name,
                     schema: stream.schema,
@@ -978,14 +999,15 @@ impl DataEngine {
 
     /// Creates a dataset from Arrow batches (a result, a source stream or a
     /// file), keeping all rows, the first N or a repeatable reservoir sample.
-    fn import_batches(&self, mut import: ImportBatches) -> Result<DatasetRef, String> {
+    fn import_batches(&self, op: &Operation, mut import: ImportBatches) -> Result<DatasetRef, String> {
         let what = import.what;
         if import.schema.fields().is_empty() || import.schema.fields().len() > 1024 {
             return Err(format!("analytical {what} must contain between 1 and 1024 columns"));
         }
         let columns = normalize_arrow_columns(import.schema.fields())?;
         let id = random_id()?;
-        let mut inner = self.lock()?;
+        let mut inner = self.lock_for(op)?;
+        let _interrupt = op.interruptible(&inner.connection);
         ensure_dataset_capacity(&inner)?;
         let relation_name = available_relation_name(&inner, &import.name, None);
         let create_sql = format!(
@@ -1000,7 +1022,6 @@ impl DataEngine {
             .map_err(|error| format!("failed to create {what} dataset: {error}"))?;
         let mut row_count = 0_usize;
         let mut approximate_bytes = 0_usize;
-        let mut scanned_bytes = 0_usize;
         let mut scanned_rows = 0_usize;
         {
             let mut appender = transaction.appender(&relation_name)
@@ -1012,14 +1033,13 @@ impl DataEngine {
             };
             'batches: for batch_result in import.batches.by_ref() {
                 let batch = conform_batch(batch_result?)?;
-                if self.cancel_requested.load(Ordering::Acquire) {
+                if op.cancelled() {
                     return Err(format!("analytical {what} import cancelled"));
                 }
                 if batch.num_columns() != columns.len() {
                     return Err(format!("analytical {what} schema changed during ingestion"));
                 }
                 scanned_rows = scanned_rows.saturating_add(batch.num_rows());
-                scanned_bytes = scanned_bytes.saturating_add(batch.get_array_memory_size());
                 match &import.selection {
                     ImportSelection::Full => {
                         approximate_bytes = approximate_bytes.saturating_add(batch.get_array_memory_size());
@@ -1065,10 +1085,6 @@ impl DataEngine {
                 if approximate_bytes > MAX_DATASET_BYTES {
                     return Err(format!("analytical {what} exceeds the {MAX_DATASET_BYTES} byte dataset budget"));
                 }
-                self.update_progress(scanned_rows, match &import.selection {
-                    ImportSelection::Reservoir { .. } => reservoir.len(),
-                    _ => row_count,
-                }, scanned_bytes);
             }
             if matches!(&import.selection, ImportSelection::Reservoir { .. }) {
                 for row in reservoir {
@@ -1200,20 +1216,21 @@ impl DataEngine {
 
     pub fn query(&self, request: QueryRequest) -> Result<AnalysisQueryResult, String> {
         let operation_id = request.operation_id.clone();
-        self.run_operation(operation_id, || self.query_inner(request))
+        self.run_operation(operation_id, |op| self.query_inner(op, request))
     }
 
     pub fn start_query(&self, request: QueryStartRequest) -> Result<ResultHandleRef, String> {
         let operation_id = request.operation_id.clone();
-        self.run_operation(operation_id, || self.start_query_inner(request))
+        self.run_operation(operation_id, |op| self.start_query_inner(op, request))
     }
 
-    fn start_query_inner(&self, request: QueryStartRequest) -> Result<ResultHandleRef, String> {
+    fn start_query_inner(&self, op: &Operation, request: QueryStartRequest) -> Result<ResultHandleRef, String> {
         validate_workspace_id(&request.workspace_id)?;
         let sql = validate_read_only_sql(&request.sql)?;
         let id = random_id()?;
         let relation_name = format!("result_{}", id.replace('-', ""));
-        let mut inner = self.lock()?;
+        let mut inner = self.lock_for(op)?;
+        let _interrupt = op.interruptible(&inner.connection);
         ensure_workspace_relations(&inner, &request.workspace_id, sql)?;
         if inner.result_handles.len() >= MAX_RESULT_HANDLES {
             return Err(format!("analytical engine reached the {MAX_RESULT_HANDLES} stable result handle limit"));
@@ -1235,13 +1252,13 @@ impl DataEngine {
 
     pub fn query_page(&self, request: QueryPageRequest) -> Result<AnalysisQueryResult, String> {
         let operation_id = request.operation_id.clone();
-        self.run_operation(operation_id, || {
+        self.run_operation(operation_id, |op| {
             validate_workspace_id(&request.workspace_id)?;
             if request.limit == 0 || request.limit > MAX_PREVIEW_ROWS {
                 return Err(format!("page limit must be between 1 and {MAX_PREVIEW_ROWS}"));
             }
             let relation_name = {
-                let inner = self.lock()?;
+                let inner = self.lock_for(op)?;
                 let (handle, relation_name) = inner.result_handles.get(&request.handle_id)
                     .ok_or_else(|| "stable analytical result handle was not found".to_string())?;
                 if handle.workspace_id != request.workspace_id {
@@ -1249,7 +1266,7 @@ impl DataEngine {
                 }
                 relation_name.clone()
             };
-            self.query_inner(QueryRequest {
+            self.query_inner(op, QueryRequest {
                 operation_id: request.operation_id,
                 workspace_id: request.workspace_id,
                 sql: format!("SELECT * FROM {} LIMIT {} OFFSET {}", quote_identifier(&relation_name), request.limit + 1, request.offset),
@@ -1274,17 +1291,17 @@ impl DataEngine {
 
     pub fn export_query(&self, request: ExportRequest) -> Result<ExportResult, String> {
         let operation_id = request.operation_id.clone();
-        self.run_operation(operation_id, || self.export_query_inner(request))
+        self.run_operation(operation_id, |op| self.export_query_inner(op, request))
     }
 
     pub fn import_file(&self, request: FileImportRequest) -> Result<DatasetRef, String> {
         let operation_id = request.operation_id.clone();
-        self.run_operation(operation_id, || self.import_file_inner(request))
+        self.run_operation(operation_id, |op| self.import_file_inner(op, request))
     }
 
     pub fn import_s3(&self, request: S3ImportRequest) -> Result<DatasetRef, String> {
         let operation_id = request.operation_id.clone();
-        self.run_operation(operation_id, || self.import_s3_inner(request))
+        self.run_operation(operation_id, |op| self.import_s3_inner(op, request))
     }
 
     pub fn query_mongo(&self, request: MongoQueryRequest) -> Result<AnalysisQueryResult, String> {
@@ -1324,17 +1341,13 @@ impl DataEngine {
         request: MongoQueryRequest,
         query: impl FnOnce(&Connection, &str, Option<MongoSqlSource>) -> Result<T, String>,
     ) -> Result<T, String> {
-        self.run_operation(request.operation_id.clone(), || {
+        self.run_operation(request.operation_id.clone(), |op| {
             let sql = validate_mongo_sql(&request.sql)?;
             let sources = self.sources()?;
-            *self.source_cancellation.lock().map_err(|_| "source cancellation lock is poisoned")? = Some(SourceCancellation {
-                operation_id: request.operation_id.clone(), connection_id: request.connection_id.clone(),
-            });
-            let _source_guard = SourceCancellationGuard { slot: &self.source_cancellation };
             if let Some(source) = sources.mongo_source(&request.connection_id, sql, request.explain)? {
-                if self.cancel_requested.load(Ordering::Acquire) { return Err("analytical operation cancelled".into()); }
+                if op.cancelled() { return Err("analytical operation cancelled".into()); }
                 let remote = Connection::open_in_memory().map_err(|_| "Unable to open MongoDB SQL engine")?;
-                let _guard = self.arm_remote_interrupt(&remote)?;
+                let _guard = op.interruptible(&remote);
                 remote.execute_batch(&format!("SET memory_limit = '{}'", self.memory_limit()))
                     .map_err(|_| "Unable to configure MongoDB SQL engine")?;
                 return query(&remote, sql, Some(source));
@@ -1342,7 +1355,7 @@ impl DataEngine {
             let credentials = sources.mongo_credentials(&request.connection_id)?;
             let uri = mongo_connection_uri(&credentials)?;
             let remote = Connection::open_in_memory().map_err(|_| "Unable to open MongoDB SQL engine")?;
-            let _guard = self.arm_remote_interrupt(&remote)?;
+            let _guard = op.interruptible(&remote);
             remote.execute_batch(&format!("SET memory_limit = '{}'; SET threads = {DEFAULT_THREADS}; SET allow_unsigned_extensions = false; INSTALL json; LOAD json; INSTALL mongo FROM community; LOAD mongo;", self.memory_limit()))
                 .map_err(|_| "Unable to load MongoDB SQL extension. Check network access and DuckDB extension compatibility.")?;
             // The catalog itself is read-only, independently of the SQL guard and UI mode.
@@ -1359,27 +1372,25 @@ impl DataEngine {
     /// A read-only query of a workspace's datasets for the grid: every row,
     /// as Arrow batches; `on_batch` returning false stops it.
     pub fn query_arrow(&self, operation_id: &str, workspace_id: &str, sql: &str, on_batch: &mut dyn FnMut(RecordBatch) -> bool) -> Result<SchemaRef, String> {
-        self.run_operation(operation_id.to_string(), || {
+        self.run_operation(operation_id.to_string(), |op| {
             validate_workspace_id(workspace_id)?;
             let sql = validate_read_only_sql(sql)?;
-            let inner = self.lock()?;
-            ensure_workspace_relations(&inner, workspace_id, sql)?;
-            stream_query(&inner.connection, sql, on_batch)
+            stream_query(&*self.local_reader(op, workspace_id, sql)?, sql, on_batch)
         })
     }
 
     /// An S3 catalog query for the grid: every row, as Arrow batches.
     pub fn query_s3_catalog_arrow(&self, request: S3CatalogQueryRequest, on_batch: &mut dyn FnMut(RecordBatch) -> bool) -> Result<(SchemaRef, Vec<LinkedFetch>), String> {
         let operation_id = request.operation_id.clone();
-        self.run_operation(operation_id, || {
-            self.with_s3_catalog(&request, |remote, sql, linked_fetches| {
+        self.run_operation(operation_id, |op| {
+            self.with_s3_catalog(op, &request, |remote, sql, linked_fetches| {
                 stream_query(remote, sql, on_batch).map(|schema| (schema, linked_fetches))
             })
         })
     }
     pub fn query_s3(&self, request: S3QueryRequest) -> Result<AnalysisQueryResult, String> {
         let operation_id = request.operation_id.clone();
-        self.run_operation(operation_id, || {
+        self.run_operation(operation_id, |op| {
             validate_workspace_id(&request.workspace_id)?;
             if request.limit == 0 || request.limit > MAX_PREVIEW_ROWS {
                 return Err(format!("preview limit must be between 1 and {MAX_PREVIEW_ROWS}"));
@@ -1388,7 +1399,7 @@ impl DataEngine {
             // Declared before the reader so DuckDB closes its spill files before the directory is removed.
             let spill = self.remote_spill_directory()?;
             let remote = open_s3_reader(&request.uri, request.format, &request.region, request.endpoint.as_deref(), request.access_key_id.as_deref(), request.secret_access_key.as_deref())?;
-            let _remote_guard = self.arm_remote_interrupt(&remote)?;
+            let _remote_guard = op.interruptible(&remote);
             let relation = if matches!(request.format, S3Format::Ducklake) {
                 attach_ducklake(&remote, request.catalog.as_ref().ok_or("DuckLake catalog is required")?, "omni_lake")?;
                 format!("omni_lake.{}", ducklake_relation(request.table_schema.as_deref(), request.table_name.as_deref())?)
@@ -1405,11 +1416,11 @@ impl DataEngine {
 
     pub fn query_s3_catalog(&self, request: S3CatalogQueryRequest) -> Result<AnalysisQueryResult, String> {
         let operation_id = request.operation_id.clone();
-        self.run_operation(operation_id, || {
+        self.run_operation(operation_id, |op| {
             if request.limit == 0 || request.limit > MAX_PREVIEW_ROWS {
                 return Err(format!("preview limit must be between 1 and {MAX_PREVIEW_ROWS}"));
             }
-            self.with_s3_catalog(&request, |remote, sql, linked_fetches| {
+            self.with_s3_catalog(op, &request, |remote, sql, linked_fetches| {
                 let mut result = Self::query_preview(remote, sql, request.limit)?;
                 result.linked_fetches = linked_fetches;
                 Ok(result)
@@ -1419,10 +1430,10 @@ impl DataEngine {
 
     pub fn import_s3_catalog(&self, request: S3CatalogImportRequest) -> Result<DatasetRef, String> {
         let operation_id = request.query.operation_id.clone();
-        self.run_operation(operation_id, || {
+        self.run_operation(operation_id, |op| {
             validate_selection(&request.selection)?;
             let temporary_path = self._temp_directory.0.join(format!("{}.parquet", random_id()?));
-            let staged = self.with_s3_catalog(&request.query, |remote, sql, _| {
+            let staged = self.with_s3_catalog(op, &request.query, |remote, sql, _| {
                 let mut statement = remote.prepare(sql).map_err(|error| format!("invalid S3 query: {error}"))?;
                 let mut batches = statement.stream_arrow([]).map_err(|error| format!("S3 query failed: {error}"))?;
                 let file = File::create_new(&temporary_path).map_err(|error| format!("failed to stage S3 query: {error}"))?;
@@ -1430,14 +1441,13 @@ impl DataEngine {
                     .map_err(|error| format!("failed to stage S3 query: {error}"))?;
                 let mut rows = 0_usize;
                 for batch in batches.by_ref() {
-                    if self.cancel_requested.load(Ordering::Acquire) { return Err("S3 import cancelled".to_string()); }
+                    if op.cancelled() { return Err("S3 import cancelled".to_string()); }
                     let remaining = match &request.selection { ImportSelection::FirstN { rows: limit } => limit.saturating_sub(rows), _ => usize::MAX };
                     if remaining == 0 { break; }
                     let batch = batch.map_err(|error| format!("S3 query failed: {error}"))?;
                     let retained = batch.slice(0, remaining.min(batch.num_rows()));
                     rows += retained.num_rows();
                     writer.write(&retained).map_err(|error| format!("failed to stage S3 query: {error}"))?;
-                    self.update_progress(rows, rows, 0);
                     if std::fs::metadata(&temporary_path).map_err(|error| error.to_string())?.len() > MAX_DATASET_BYTES as u64 {
                         return Err(format!("staged S3 query exceeds the {MAX_DATASET_BYTES} byte dataset budget"));
                     }
@@ -1448,7 +1458,7 @@ impl DataEngine {
                 }
                 Ok(())
             });
-            let imported = staged.and_then(|()| self.import_file_with_origin(FileImportRequest { delimiter: None,
+            let imported = staged.and_then(|()| self.import_file_with_origin(op, FileImportRequest { delimiter: None,
                 operation_id: request.query.operation_id,
                 workspace_id: "local-duckdb".to_string(),
                 name: request.name,
@@ -1463,6 +1473,7 @@ impl DataEngine {
 
     fn with_s3_catalog<T>(
         &self,
+        op: &Operation,
         request: &S3CatalogQueryRequest,
         query: impl FnOnce(&Connection, &str, Vec<LinkedFetch>) -> Result<T, String>,
     ) -> Result<T, String> {
@@ -1475,7 +1486,7 @@ impl DataEngine {
             // Imported JOIN tables may be written as local."x" or, as the local DuckDB tab suggests, plain "x".
             let identifiers = sql_tokens_with_identifiers(sql, true)?.into_iter().collect::<HashSet<_>>();
             let local_datasets = {
-                let inner = self.lock()?;
+                let inner = self.lock_for(op)?;
                 inner.datasets.values()
                     .filter(|dataset| dataset.workspace_id == "local-duckdb" || dataset.workspace_id == "federated")
                     .filter(|dataset| {
@@ -1499,7 +1510,7 @@ impl DataEngine {
                 Some(first) => open_s3_reader(&first.uri, S3Format::Parquet, &request.region, request.endpoint.as_deref(), request.access_key_id.as_deref(), request.secret_access_key.as_deref())?,
                 None => open_local_join_reader()?,
             };
-            let _remote_guard = self.arm_remote_interrupt(&remote)?;
+            let _remote_guard = op.interruptible(&remote);
             if request.sources.iter().any(|source| matches!(source.format, S3Format::Delta)) {
                 remote.execute_batch("INSTALL delta; LOAD delta;").map_err(|error| format!("failed to load Delta support: {error}"))?;
             }
@@ -1586,7 +1597,7 @@ impl DataEngine {
                 }
                 let temporary_path = self._temp_directory.0.join(format!("{}.parquet", random_id()?));
                 let escaped_path = temporary_path.to_string_lossy().replace('\'', "''");
-                let export_result = self.export_query_inner(ExportRequest { delimiter: None,
+                let export_result = self.export_query_inner(op, ExportRequest { delimiter: None,
                     operation_id: request.operation_id.clone(),
                     workspace_id,
                     sql: format!("SELECT * FROM {}", quote_identifier(&relation_name)),
@@ -1619,19 +1630,19 @@ impl DataEngine {
                         .map_err(|error| format!("failed to alias local dataset for S3 join: {error}"))?;
                 }
             }
-            let linked_fetches = self.materialize_linked(&remote, sql, &linked_datasets, &request.operation_id, request.refresh_linked)?;
+            let linked_fetches = self.materialize_linked(&remote, sql, &linked_datasets, op, &request.operation_id, request.refresh_linked)?;
             // Staging local tables already set the spill directory and may have used it.
             restrict_remote_reader(&remote, (!local_datasets_staged).then_some(spill.0.as_path()), &self.memory_limit())?;
             query(&remote, sql, linked_fetches)
     }
 
-    fn import_s3_inner(&self, request: S3ImportRequest) -> Result<DatasetRef, String> {
+    fn import_s3_inner(&self, op: &Operation, request: S3ImportRequest) -> Result<DatasetRef, String> {
         validate_workspace_id(&request.workspace_id)?;
         validate_selection(&request.selection)?;
         let uri = request.uri.trim();
         let escaped_uri = uri.replace('\'', "''");
         let remote = open_s3_reader(uri, request.format, &request.region, request.endpoint.as_deref(), request.access_key_id.as_deref(), request.secret_access_key.as_deref())?;
-        let _remote_guard = self.arm_remote_interrupt(&remote)?;
+        let _remote_guard = op.interruptible(&remote);
         let relation = if matches!(request.format, S3Format::Ducklake) {
             attach_ducklake(&remote, request.catalog.as_ref().ok_or("DuckLake catalog is required")?, "omni_lake")?;
             format!("omni_lake.{}", ducklake_relation(request.table_schema.as_deref(), request.table_name.as_deref())?)
@@ -1661,7 +1672,7 @@ impl DataEngine {
         }
         drop(_remote_guard);
         drop(remote);
-        let imported = self.import_file_with_origin(FileImportRequest { delimiter: None,
+        let imported = self.import_file_with_origin(op, FileImportRequest { delimiter: None,
             operation_id: request.operation_id,
             workspace_id: request.workspace_id,
             name: request.name,
@@ -1673,22 +1684,22 @@ impl DataEngine {
         imported
     }
 
-    fn import_file_inner(&self, request: FileImportRequest) -> Result<DatasetRef, String> {
+    fn import_file_inner(&self, op: &Operation, request: FileImportRequest) -> Result<DatasetRef, String> {
         let source_uri = Some(request.path.to_string_lossy().into_owned());
-        self.import_file_with_origin(request, source_uri)
+        self.import_file_with_origin(op, request, source_uri)
     }
 
-    fn import_file_with_origin(&self, request: FileImportRequest, source_uri: Option<String>) -> Result<DatasetRef, String> {
+    fn import_file_with_origin(&self, op: &Operation, request: FileImportRequest, source_uri: Option<String>) -> Result<DatasetRef, String> {
         validate_workspace_id(&request.workspace_id)?;
         validate_dataset_name(&request.name)?;
         validate_selection(&request.selection)?;
         validate_import_path(&request.path, request.format)?;
         let delimiter = validate_csv_delimiter(request.delimiter.as_deref(), matches!(request.format, FileFormat::Csv))?;
         if matches!(request.format, FileFormat::Json) {
-            return self.import_json_file_inner(request);
+            return self.import_json_file_inner(op, request);
         }
         let (schema, batches) = open_file_batches(&request.path, request.format, delimiter)?;
-        self.import_batches(ImportBatches {
+        self.import_batches(op, ImportBatches {
             workspace_id: request.workspace_id,
             name: request.name,
             schema,
@@ -1703,7 +1714,7 @@ impl DataEngine {
         })
     }
 
-    fn import_json_file_inner(&self, request: FileImportRequest) -> Result<DatasetRef, String> {
+    fn import_json_file_inner(&self, op: &Operation, request: FileImportRequest) -> Result<DatasetRef, String> {
         let temporary_path = self._temp_directory.0.join(format!("{}.parquet", random_id()?));
         let source_uri = request.path.to_string_lossy().into_owned();
         let escaped_source = request.path.to_string_lossy().replace('\'', "''");
@@ -1715,7 +1726,7 @@ impl DataEngine {
                 .map_err(|error| format!("failed to load JSON support: {error}"))?;
             reader.execute_batch(&format!("COPY (SELECT * FROM read_json_auto('{escaped_source}')) TO '{escaped_target}' (FORMAT PARQUET)"))
                 .map_err(|error| format!("failed to read JSON file: {error}"))?;
-            self.import_file_with_origin(FileImportRequest { delimiter: None,
+            self.import_file_with_origin(op, FileImportRequest { delimiter: None,
                 operation_id: request.operation_id, workspace_id: request.workspace_id,
                 name: request.name, path: temporary_path.clone(), format: FileFormat::Parquet,
                 selection: request.selection,
@@ -1725,16 +1736,15 @@ impl DataEngine {
         convert
     }
 
-    fn export_query_inner(&self, request: ExportRequest) -> Result<ExportResult, String> {
+    fn export_query_inner(&self, op: &Operation, request: ExportRequest) -> Result<ExportResult, String> {
         validate_workspace_id(&request.workspace_id)?;
         let sql = validate_read_only_sql(&request.sql)?;
         validate_export_path(&request.path, request.format)?;
         let delimiter = validate_csv_delimiter(request.delimiter.as_deref(), matches!(request.format, ExportFormat::Csv))?;
         let temporary_path = temporary_export_path(&request.path)?;
         let export = (|| {
-            let inner = self.lock()?;
-            ensure_workspace_relations(&inner, &request.workspace_id, sql)?;
-            let mut statement = inner.connection.prepare(sql)
+            let reader = self.local_reader(op, &request.workspace_id, sql)?;
+            let mut statement = reader.prepare(sql)
                 .map_err(|error| format!("invalid analytical export SQL: {error}"))?;
             let mut batches = statement.stream_arrow([])
                 .map_err(|error| format!("analytical export query failed: {error}"))?;
@@ -1746,26 +1756,24 @@ impl DataEngine {
                 ExportFormat::Csv => {
                     let mut writer = arrow::csv::WriterBuilder::new().with_header(true).with_delimiter(delimiter).build(file);
                     for batch in batches.by_ref() {
-                        if self.cancel_requested.load(Ordering::Acquire) {
+                        if op.cancelled() {
                             return Err("analytical export cancelled".to_string());
                         }
                         let batch = batch.map_err(|error| format!("CSV export failed: {error}"))?;
                         rows += batch.num_rows();
                         writer.write(&spreadsheet_safe_batch(&batch)?).map_err(|error| format!("CSV export failed: {error}"))?;
-                        self.update_progress(rows, rows, 0);
                     }
                 }
                 ExportFormat::Parquet => {
                     let mut writer = parquet::arrow::ArrowWriter::try_new(file, schema, None)
                         .map_err(|error| format!("failed to start Parquet export: {error}"))?;
                     for batch in batches.by_ref() {
-                        if self.cancel_requested.load(Ordering::Acquire) {
+                        if op.cancelled() {
                             return Err("analytical export cancelled".to_string());
                         }
                         let batch = batch.map_err(|error| format!("Parquet export failed: {error}"))?;
                         rows += batch.num_rows();
                         writer.write(&batch).map_err(|error| format!("Parquet export failed: {error}"))?;
-                        self.update_progress(rows, rows, 0);
                     }
                     writer.close().map_err(|error| format!("failed to finish Parquet export: {error}"))?;
                 }
@@ -1773,13 +1781,12 @@ impl DataEngine {
                     let mut writer = arrow::ipc::writer::FileWriter::try_new(file, &schema)
                         .map_err(|error| format!("failed to start Arrow IPC export: {error}"))?;
                     for batch in batches.by_ref() {
-                        if self.cancel_requested.load(Ordering::Acquire) {
+                        if op.cancelled() {
                             return Err("analytical export cancelled".to_string());
                         }
                         let batch = batch.map_err(|error| format!("Arrow IPC export failed: {error}"))?;
                         rows += batch.num_rows();
                         writer.write(&batch).map_err(|error| format!("Arrow IPC export failed: {error}"))?;
-                        self.update_progress(rows, rows, 0);
                     }
                     writer.finish().map_err(|error| format!("failed to finish Arrow IPC export: {error}"))?;
                 }
@@ -1800,7 +1807,7 @@ impl DataEngine {
             return Err("analytical provenance destination is not a file".to_string());
         }
         let provenance = {
-            let inner = self.lock()?;
+            let inner = self.lock_for(op)?;
             let datasets = inner.datasets.values()
                 .filter(|dataset| dataset.workspace_id == request.workspace_id
                     || request.workspace_id == "local-duckdb" && dataset.workspace_id == "federated")
@@ -1831,11 +1838,10 @@ impl DataEngine {
         let bytes = std::fs::metadata(&request.path)
             .map_err(|error| format!("failed to inspect analytical export: {error}"))?
             .len();
-        self.update_progress(rows, rows, bytes as usize);
         Ok(ExportResult { path: request.path, provenance_path, rows, bytes })
     }
 
-    fn query_inner(&self, request: QueryRequest) -> Result<AnalysisQueryResult, String> {
+    fn query_inner(&self, op: &Operation, request: QueryRequest) -> Result<AnalysisQueryResult, String> {
         validate_workspace_id(&request.workspace_id)?;
         if request.limit == 0 || request.limit > MAX_PREVIEW_ROWS {
             return Err(format!(
@@ -1843,9 +1849,7 @@ impl DataEngine {
             ));
         }
         let sql = validate_read_only_sql(&request.sql)?;
-        let inner = self.lock()?;
-        ensure_workspace_relations(&inner, &request.workspace_id, sql)?;
-        Self::query_preview(&inner.connection, sql, request.limit)
+        Self::query_preview(&*self.local_reader(op, &request.workspace_id, sql)?, sql, request.limit)
     }
 
     fn query_preview(connection: &Connection, sql: &str, limit: usize) -> Result<AnalysisQueryResult, String> {
@@ -1908,35 +1912,15 @@ impl DataEngine {
     }
 
     pub fn cancel(&self, operation_id: &str) -> Result<bool, String> {
-        let current = self
-            .current_operation
-            .lock()
-            .map_err(|_| "analytical operation lock is poisoned".to_string())?;
-        if current.as_deref() != Some(operation_id) {
-            return Ok(false);
-        }
-        self.cancel_requested.store(true, Ordering::Release);
-        if let Ok(mut status) = self.operation_status.lock()
-            && let Some(status) = status.as_mut().filter(|status| status.operation_id == operation_id) {
-                status.state = "cancelling".to_string();
-            }
-        self.interrupt_all();
-        let source = self.source_cancellation.lock()
-            .map_err(|_| "source cancellation lock is poisoned".to_string())?
-            .as_ref()
-            .filter(|value| value.operation_id == operation_id)
-            .cloned();
-        drop(current);
-        if let (Some(source), Some(sources)) = (source, self.sources.get()) {
-            sources.cancel(&source.connection_id);
-        }
+        let Some(op) = self.operations()?.get(operation_id).cloned() else { return Ok(false) };
+        op.cancel_requested.store(true, Ordering::Release);
+        self.stop(operation_id, &op);
         Ok(true)
     }
 
-    fn interrupt_all(&self) {
-        if let Ok(local) = self.interrupt.lock() { local.interrupt(); }
-        if let Ok(slot) = self.remote_interrupt.lock()
-            && let Some(remote) = slot.as_ref() { remote.interrupt(); }
+    fn stop(&self, operation_id: &str, op: &Operation) {
+        op.interrupt();
+        if let Some(sources) = self.sources.get() { sources.cancel(operation_id); }
     }
 
     pub fn memory_limit_mb(&self) -> u32 {
@@ -1955,8 +1939,9 @@ impl DataEngine {
         }
         if memory_limit_mb == self.memory_limit_mb() { return Ok(memory_limit_mb); }
         let path = self.path.clone().ok_or("the in-memory analytical engine cannot be reopened")?;
-        let operation_id = format!("memory-limit-{}", random_id()?);
-        self.run_operation(operation_id, || {
+        // Every connection to the database has to close first.
+        let Ok(_exclusive) = self.reopening.try_write() else { return Err(MEMORY_LIMIT_BUSY.to_string()) };
+        {
             let mut inner = self.lock()?;
             // DuckDB holds a file lock, so the old connection must close before reopening.
             let placeholder = Connection::open_in_memory()
@@ -1971,11 +1956,10 @@ impl DataEngine {
                     Err(error),
                 ),
             };
-            *self.interrupt.lock().map_err(|_| "analytical interrupt lock is poisoned".to_string())? = connection.interrupt_handle();
             inner.connection = connection;
             if let Ok(value) = applied { self.memory_limit_mb.store(value, Ordering::Release); }
             applied
-        })
+        }
     }
 
     /// A private spill directory per remote reader keeps concurrent readers' DuckDB temp files apart.
@@ -1985,87 +1969,68 @@ impl DataEngine {
         Ok(TempDirectory(path))
     }
 
-    fn arm_remote_interrupt(&self, connection: &Connection) -> Result<RemoteInterruptGuard<'_>, String> {
-        *self.remote_interrupt.lock()
-            .map_err(|_| "remote analytical interrupt lock is poisoned".to_string())? = Some(connection.interrupt_handle());
-        Ok(RemoteInterruptGuard { slot: &self.remote_interrupt })
-    }
-
-    pub fn operation_status(&self, operation_id: &str) -> Result<Option<OperationStatus>, String> {
-        validate_operation_id(operation_id)?;
-        let status = self.operation_status.lock()
-            .map_err(|_| "analytical operation status lock is poisoned".to_string())?;
-        Ok(status.as_ref().filter(|status| status.operation_id == operation_id).cloned())
+    fn operations(&self) -> Result<std::sync::MutexGuard<'_, HashMap<String, Arc<Operation>>>, String> {
+        self.operations.lock().map_err(|_| "analytical operation lock is poisoned".to_string())
     }
 
     fn run_operation<T>(
         &self,
         operation_id: String,
-        operation: impl FnOnce() -> Result<T, String>,
+        operation: impl FnOnce(&Operation) -> Result<T, String>,
     ) -> Result<T, String> {
         validate_operation_id(&operation_id)?;
-        {
-            let mut current = self
-                .current_operation
-                .lock()
-                .map_err(|_| "analytical operation lock is poisoned".to_string())?;
-            if current.is_some() {
-                return Err("another analytical operation is already running".to_string());
-            }
-            self.cancel_requested.store(false, Ordering::Release);
-            *current = Some(operation_id.clone());
+        let _open = self.reopening.read().map_err(|_| "analytical engine lock is poisoned".to_string())?;
+        let op = Arc::new(Operation::new());
+        match self.operations()?.entry(operation_id.clone()) {
+            std::collections::hash_map::Entry::Occupied(_) => return Err("analytical operation identifier is already in use".to_string()),
+            std::collections::hash_map::Entry::Vacant(slot) => { slot.insert(op.clone()); }
         }
-        *self.operation_status.lock()
-            .map_err(|_| "analytical operation status lock is poisoned".to_string())? = Some(OperationStatus {
-                operation_id: operation_id.clone(),
-                state: "running".to_string(),
-                scanned_rows: 0,
-                retained_rows: 0,
-                processed_bytes: 0,
-                started_at_ms: now_ms()?,
-                finished_at_ms: None,
-            });
         let result = std::thread::scope(|scope| {
             let (finished, completion) = std::sync::mpsc::channel::<()>();
+            let (op, operation_id) = (&op, &operation_id);
             scope.spawn(move || {
                 // DuckDB can reset an interrupt between preparation and execution.
                 // Keep cancellation active until this operation actually finishes.
                 while matches!(completion.recv_timeout(std::time::Duration::from_millis(10)),
                     Err(std::sync::mpsc::RecvTimeoutError::Timeout)) {
-                    if self.cancel_requested.load(Ordering::Acquire) {
-                        self.interrupt_all();
-                    }
+                    if op.cancelled() { self.stop(operation_id, op); }
                 }
             });
-            let result = operation();
+            let result = operation(op);
             drop(finished);
             result
         });
-        if let Ok(mut status) = self.operation_status.lock()
-            && let Some(status) = status.as_mut().filter(|status| status.operation_id == operation_id) {
-                status.state = if result.is_ok() {
-                    "succeeded"
-                } else if self.cancel_requested.load(Ordering::Acquire) {
-                    "cancelled"
-                } else {
-                    "failed"
-                }.to_string();
-                status.finished_at_ms = now_ms().ok();
-            }
-        if let Ok(mut current) = self.current_operation.lock()
-            && current.as_deref() == Some(&operation_id) {
-                *current = None;
-            }
+        if let Ok(mut operations) = self.operations() { operations.remove(&operation_id); }
         result
     }
 
-    fn update_progress(&self, scanned_rows: usize, retained_rows: usize, processed_bytes: usize) {
-        if let Ok(mut status) = self.operation_status.lock()
-            && let Some(status) = status.as_mut() {
-                status.scanned_rows = scanned_rows;
-                status.retained_rows = retained_rows;
-                status.processed_bytes = processed_bytes;
+    /// The connection for a read-only query of local datasets: its own, so
+    /// queries run side by side, or the engine's when the query may read a
+    /// TEMP table (an imported JOIN table, a stable result).
+    fn local_reader<'a>(&'a self, op: &'a Operation, workspace_id: &str, sql: &str) -> Result<LocalReader<'a>, String> {
+        let inner = self.lock_for(op)?;
+        ensure_workspace_relations(&inner, workspace_id, sql)?;
+        let lowercase = sql.to_ascii_lowercase();
+        let temporary = inner.datasets.values().filter(|dataset| dataset.workspace_id == "federated").map(|dataset| &dataset.relation_name)
+            .chain(inner.result_handles.values().map(|(_, relation_name)| relation_name))
+            .any(|name| lowercase.contains(&name.to_ascii_lowercase()));
+        if temporary {
+            return Ok(LocalReader { _interrupt: op.interruptible(&inner.connection), connection: LocalConnection::Shared(inner) });
+        }
+        let own = inner.connection.try_clone().map_err(|error| format!("failed to open a DuckDB connection: {error}"))?;
+        Ok(LocalReader { _interrupt: op.interruptible(&own), connection: LocalConnection::Own(own) })
+    }
+
+    /// [`Self::lock`] for an operation: waits its turn, and stops waiting on Cancel.
+    fn lock_for(&self, op: &Operation) -> Result<std::sync::MutexGuard<'_, EngineInner>, String> {
+        loop {
+            if op.cancelled() { return Err("analytical operation cancelled".to_string()); }
+            match self.inner.try_lock() {
+                Ok(inner) => return Ok(inner),
+                Err(std::sync::TryLockError::WouldBlock) => std::thread::sleep(std::time::Duration::from_millis(5)),
+                Err(std::sync::TryLockError::Poisoned(_)) => return Err("DuckDB data engine lock is poisoned".to_string()),
             }
+        }
     }
 
     fn lock(&self) -> Result<std::sync::MutexGuard<'_, EngineInner>, String> {
@@ -3926,7 +3891,7 @@ mod tests {
     }
 
     impl Sources for DuckSources {
-        fn stream(&self, _connection_id: &str, sql: &str) -> Result<SourceStream, String> {
+        fn stream(&self, _operation_id: &str, _connection_id: &str, sql: &str) -> Result<SourceStream, String> {
             self.received.lock().unwrap().push(sql.to_string());
             let source = self.source.lock().unwrap();
             let mut statement = source.prepare(sql).map_err(|error| error.to_string())?;
@@ -3947,7 +3912,7 @@ mod tests {
             }
             Ok(SourceStream { schema, batches: Box::new(batches.into_iter()) })
         }
-        fn cancel(&self, _connection_id: &str) {}
+        fn cancel(&self, _operation_id: &str) {}
         fn mongo_source(&self, _connection_id: &str, _sql: &str, _explain: bool) -> Result<Option<MongoSqlSource>, String> {
             Err("not a MongoDB connection".into())
         }
@@ -4538,7 +4503,7 @@ mod tests {
         });
 
         for _ in 0..100 {
-            if engine.current_operation.lock().unwrap().as_deref() == Some("long-query") {
+            if engine.operations().unwrap().contains_key("long-query") {
                 break;
             }
             std::thread::sleep(Duration::from_millis(5));
@@ -4547,11 +4512,57 @@ mod tests {
         assert!(engine.cancel("long-query").unwrap());
         drop(paused_connection);
         assert!(query.join().unwrap().is_err());
-        assert!(engine.current_operation.lock().unwrap().is_none());
+        assert!(engine.operations().unwrap().is_empty());
         assert_eq!(engine.query(QueryRequest {
             operation_id: "after-cancel".into(), workspace_id: "workspace-a".into(),
             sql: "SELECT 1".into(), limit: 10,
         }).unwrap().rows, vec![vec![JsonValue::from(1)]]);
+    }
+
+    /// Waits until the operation is reading with a connection of its own.
+    fn wait_running(engine: &DataEngine, id: &str) {
+        for _ in 0..1000 {
+            if engine.operations().unwrap().get(id).is_some_and(|op| !op.handles().is_empty()) { return; }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("{id} did not start");
+    }
+
+    #[test]
+    fn queries_run_side_by_side_and_cancel_alone() {
+        let root = create_temp_directory().unwrap();
+        let engine = Arc::new(DataEngine::open_persistent(&root.join("local.duckdb")).unwrap());
+        engine.import_result(ids("local-duckdb", "orders", &[1, 2, 3])).unwrap();
+        engine.import_result(ids("federated", "joined", &[7])).unwrap();
+        let query = |engine: &DataEngine, id: &str, sql: &str| engine.query(QueryRequest {
+            operation_id: id.into(), workspace_id: "local-duckdb".into(), sql: sql.into(), limit: 10,
+        });
+        let long = |id: &'static str| {
+            let worker = Arc::clone(&engine);
+            let running = std::thread::spawn(move || query(&worker, id, "SELECT sum(a.i * b.i) FROM range(1000000) a(i), range(1000000) b(i)"));
+            wait_running(&engine, id);
+            running
+        };
+        let (first, second) = (long("first"), long("second"));
+
+        // Reads of a table, of a TEMP table and an import, with both running.
+        assert_eq!(query(&engine, "short", "SELECT count(*) FROM orders").unwrap().rows, vec![vec![JsonValue::from(3)]]);
+        assert_eq!(query(&engine, "temp", "SELECT count(*) FROM joined").unwrap().rows, vec![vec![JsonValue::from(1)]]);
+        engine.import_result(ids("local-duckdb", "later", &[1])).unwrap();
+        assert_eq!(query(&engine, "new", "SELECT count(*) FROM later").unwrap().rows, vec![vec![JsonValue::from(1)]]);
+        // Reopening the database would close the connections in use.
+        assert_eq!(engine.set_memory_limit_mb(1024).unwrap_err(), MEMORY_LIMIT_BUSY);
+
+        assert!(engine.cancel("first").unwrap());
+        assert!(first.join().unwrap().is_err());
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!second.is_finished(), "cancelling one query stopped another");
+        assert!(engine.cancel("second").unwrap());
+        assert!(second.join().unwrap().is_err());
+        assert_eq!(engine.set_memory_limit_mb(1024).unwrap(), 1024);
+        assert_eq!(query(&engine, "reopened", "SELECT count(*) FROM orders").unwrap().rows, vec![vec![JsonValue::from(3)]]);
+        drop(engine);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

@@ -207,7 +207,11 @@ impl MemoryLimit {
                         (this.on_saved)(cx);
                         window.close_dialog(cx);
                     }
-                    Ok(Err(e)) => this.error = Some(format!("{e:#}")),
+                    Ok(Err(e)) => this.error = Some(match format!("{e:#}") {
+                        busy if busy == omni_engine::omni_analysis::MEMORY_LIMIT_BUSY =>
+                            t("Wait for the running local queries to finish before changing the memory limit").to_string(),
+                        other => other,
+                    }),
                     Err(_) => {}
                 }
                 cx.notify();
