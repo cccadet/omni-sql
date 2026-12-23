@@ -177,6 +177,11 @@ explicado ponto a ponto.
 passando na frente, luz de trás curvada por cima, núcleo preto com anel de
 fótons. O rascunho vetorial precisa de acabamento antes de virar `.ico`/PNG.
 
+**Loading:** o mesmo disco com um brilho girando (`apps/omni-sql/src/loading.rs`,
+quadro "Loading animado" do mockup), no painel de resultados, no
+"Executando…" e na atualização de metadados. Fica parado quando o Windows está
+com os efeitos de animação desligados.
+
 **Mockup** com a base, as seis mudanças numeradas (chave base/proposta) e as
 três propostas de ícone: artefato privado
 <https://claude.ai/artifact/7kD5EAJwPj6vKvFfW1EESQ>.

@@ -253,6 +253,7 @@
   "Exported {count} rows to {path}": "已将 {count} 行导出到 {path}",
   "Export…": "导出…",
   "Failed": "失败",
+  "Fetching results…": "正在获取结果…",
   "File": "文件",
   "Files": "文件",
   "Fill in at least one column.": "请至少填写一列。",
