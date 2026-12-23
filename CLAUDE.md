@@ -54,7 +54,7 @@ index in `docs/README.md`. The migration plan is `docs/RUST_MIGRATION.md`.
 - Build/run: `cargo run -p omni-sql-app` (window), `cargo run -p omni-sql-app -- mcp`
 - Lint and tests: `cargo clippy --workspace --all-targets` and `cargo test --workspace`
 - Live database tests: `OMNI_SQL_LIVE=1 cargo test --workspace --test live` (also
-  `live_edit`, `live_analysis`), fixtures from `docker/test-dbs`; full run with
+  `live_edit`, `live_dump`, `live_analysis`), fixtures from `docker/test-dbs`; full run with
   evidence: `bash scripts/integration-native.sh`
 - JVM: `./gradlew test jar` in `services/jvm-sidecar` (`gradlew.bat` on Windows)
 - Docs site: `pnpm install`, then `pnpm docs:build` (needs Node 22)
