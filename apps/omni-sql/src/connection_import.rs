@@ -18,6 +18,15 @@ use omni_engine::Engine;
 /// Why an entry cannot be imported (`Status::Unsupported`), listed here for translation.
 const _REASONS: [&str; 3] = [n("driver not supported"), n("invalid entry"), n("no address")];
 
+/// Why a file cannot be read (errors of `transfer`), listed here for translation.
+const _FILE_ERRORS: [&str; 5] = [
+    n("not a valid connection file"),
+    n("not an omni-sql connection export"),
+    n("the file comes from a newer omni-sql version"),
+    n("not a DBeaver data-sources.json"),
+    n("not a readable DBeaver credentials-config.json"),
+];
+
 pub type OnImported = Rc<dyn Fn(&mut Window, &mut App)>;
 
 pub struct ConnectionImport {
@@ -95,7 +104,7 @@ impl ConnectionImport {
                         this.message = None;
                         this.reparse();
                     }
-                    Err(e) => this.message = Some((false, format!("{e:#}"))),
+                    Err(e) => this.message = Some((false, t_dyn(&format!("{e:#}")).to_string())),
                 }
                 cx.notify();
             })
@@ -116,7 +125,7 @@ impl ConnectionImport {
             Err(e) => {
                 self.candidates.clear();
                 self.selected.clear();
-                self.message = Some((false, format!("{e:#}")));
+                self.message = Some((false, t_dyn(&format!("{e:#}")).to_string()));
             }
         }
     }
