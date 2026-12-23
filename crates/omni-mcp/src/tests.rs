@@ -150,6 +150,7 @@ async fn serves_tools(engine: Engine) {
     // Schema summary pages.
     let summary = structured(&call(&client, "getSchemaSummary", json!({ "connectionId": reader, "limit": 1 })).await);
     assert_eq!(summary["schemas"][0]["relations"][0]["name"], "t");
+    assert_eq!(summary["schemas"][0]["relations"][0]["primaryKey"], json!(["id"]));
     assert!(summary.get("nextOffset").is_none());
 
     // Auto-approved read on the dev connection (mode auto, write access).
@@ -167,7 +168,7 @@ async fn serves_tools(engine: Engine) {
     // Read access refuses writes before any dialog.
     let before = host.approvals.lock().len();
     let refused = call(&client, "executeSql", json!({ "connectionId": reader, "sql": "update t set name = 'x' where id = 1" })).await;
-    assert_eq!(error_code(&refused), "rejected");
+    assert_eq!(error_code(&refused), "read_only");
     assert_eq!(host.approvals.lock().len(), before);
 
     // A read on the read-only connection asks (mode ask); the user approves on
@@ -192,7 +193,11 @@ async fn serves_tools(engine: Engine) {
     assert_eq!(error_code(&call(&client, "getActiveSql", json!({})).await), "rejected");
 
     assert!(host.calls.lock().iter().any(|c| c.tool == "executeSql" && c.auto_approved));
+    // The window learns when a client comes and goes.
+    let mut changes = local.client_changes();
+    assert_eq!(*changes.borrow_and_update(), 1);
     client.cancel().await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(10), changes.wait_for(|n| *n == 0)).await.unwrap().unwrap();
     local.stop();
     assert!(!file.exists(), "the endpoint file goes away with the server");
 }

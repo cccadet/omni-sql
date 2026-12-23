@@ -465,6 +465,8 @@ impl Workspace {
             }
         })
         .detach();
+        // The status bar shows whether a client is connected.
+        cx.observe(&service, |_, _, cx| cx.notify()).detach();
         let watched = service.downgrade();
         cx.spawn(async move |_, cx| {
             while calls.next().await.is_some() {
@@ -1271,9 +1273,9 @@ impl Workspace {
                 })
         });
         let update = self.render_update(cx);
-        let (mcp_ok, mcp_error) = match &self.mcp.read(cx).local {
-            Ok(_) => (true, None),
-            Err(e) => (false, Some(e.clone())),
+        let (mcp_ok, mcp_clients, mcp_error) = match &self.mcp.read(cx).local {
+            Ok(l) => (true, l.connected_clients(), None),
+            Err(e) => (false, 0, Some(e.clone())),
         };
         h_flex()
             .h(px(26.))
@@ -1295,7 +1297,11 @@ impl Workspace {
                     .cursor_pointer()
                     .text_color(if mcp_ok { theme.foreground } else { theme.danger })
                     .child(div().size(px(7.)).rounded_full().bg(if mcp_ok { theme.success } else { theme.danger }))
-                    .child(if mcp_ok { t("MCP ready · listening") } else { t("MCP unavailable") })
+                    .child(match (mcp_ok, mcp_clients) {
+                        (false, _) => t("MCP unavailable"),
+                        (true, 0) => t("MCP ready · listening"),
+                        (true, _) => t("MCP connected"),
+                    })
                     .tooltip(move |window, cx| {
                         let tip = mcp_error.clone().unwrap_or_else(|| t("MCP server: click for clients, access and history").into());
                         gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx)

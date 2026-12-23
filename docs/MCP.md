@@ -25,7 +25,7 @@ AI client ──HTTP 127.0.0.1:41922/mcp + Bearer token────────�
 | `getActiveSql` | SQL and dialect of the active tab (dialect is `null` without a connection) |
 | `getActiveConnectionContext` | Active connection: id, label, dialect, MCP access level and environment; never endpoint, user or credentials |
 | `listConnections` | Every connection whose MCP access is not Off, with the same safe fields, plus `activeConnectionId` |
-| `getSchemaSummary` | Schemas, relations and columns; accepts `connectionId`, `schema`, `table`, `offset`, `limit` (default 50, max 100) and returns `nextOffset` when more exist |
+| `getSchemaSummary` | Schemas, relations with their `primaryKey`, and columns; accepts `connectionId`, `schema`, `table`, `offset`, `limit` (default 50, max 100) and returns `nextOffset` when more exist |
 | `getTableIndexes` | Indexes of one table; accepts `connectionId` |
 | `explainSql` | Query plan without executing the query; accepts `connectionId` |
 | `getLatestSqlExecutionError` | Latest execution error in the active tab |
@@ -36,7 +36,7 @@ Every tool declares an output schema, so clients receive typed
 `structuredContent`, and annotations: only `proposeSqlEdit` and `executeSql`
 are not read-only, and only `executeSql` is marked destructive. A failed call
 returns `isError` with `{"code", "message"}` (`invalid`, `rejected`,
-`unavailable`, `timeout`, `stale`, `backend_error`).
+`read_only`, `unavailable`, `timeout`, `stale`, `backend_error`).
 
 ### Skills
 
@@ -89,7 +89,7 @@ Each connection has an **MCP access** setting in the connection dialog
 | Write | Any SQL, with desktop approval unless the approval mode below allows it |
 
 Connections without an explicit choice are read-only. Disallowed SQL is refused
-before the approval dialog, and the chosen connection is checked again after
+with the code `read_only` before the approval dialog, and the chosen connection is checked again after
 you approve, so an approval never widens a connection's permission.
 
 Read-only mode rejects statements that write, lock rows or change the session

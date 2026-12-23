@@ -141,6 +141,11 @@ impl ToolError {
     pub fn rejected(message: impl Into<String>) -> Self {
         Self::new("rejected", message)
     }
+    /// The connection allows only reads and the SQL is something else; not a
+    /// decision the user took in the dialog.
+    pub fn read_only(message: impl Into<String>) -> Self {
+        Self::new("read_only", message)
+    }
     pub fn unavailable(message: impl Into<String>) -> Self {
         Self::new("unavailable", message)
     }
@@ -271,6 +276,9 @@ pub struct RelationSummary {
     /// Catalog comment of the table or view.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// Primary key columns, in key order; empty when there is none.
+    #[serde(rename = "primaryKey")]
+    pub primary_key: Vec<String>,
     pub columns: Vec<ColumnSummary>,
 }
 
@@ -597,7 +605,7 @@ impl OmniSqlMcp {
         .await
     }
 
-    /// Read schema summary for a connection (the active one unless connectionId is given): tables and views with column names, types and catalog comments when the database has them. Use schema/table filters and offset/limit to page large databases.
+    /// Read schema summary for a connection (the active one unless connectionId is given): tables and views with primary key, column names, types and catalog comments when the database has them. Use schema/table filters and offset/limit to page large databases.
     #[tool(name = "getSchemaSummary", title = "Read schema summary", annotations(read_only_hint = true, destructive_hint = false, open_world_hint = false))]
     async fn get_schema_summary(&self, Parameters(args): Parameters<SchemaSummaryArgs>) -> Result<Json<SchemaSummaryResult>, ToolError> {
         self.timed("getSchemaSummary", async {
@@ -627,6 +635,7 @@ impl OmniSqlMcp {
                     name: r.name.clone(),
                     kind: if r.kind == RelationKind::View { "view" } else { "table" }.into(),
                     description: r.description.clone(),
+                    primary_key: r.primary_key().into_iter().map(str::to_string).collect(),
                     columns: r
                         .columns
                         .iter()
@@ -717,7 +726,7 @@ impl OmniSqlMcp {
         .await
     }
 
-    /// Execute SQL after explicit approval in the desktop. Runs on the active connection unless connectionId suggests another one; the user can change the connection when approving, and the result's connectionId is the one actually used. Defaults to 100 rows, at most 1000. Results are also byte-limited. May modify data or schema.
+    /// Execute SQL after explicit approval in the desktop. Runs on the active connection unless connectionId suggests another one; the user can change the connection when approving, and the result's connectionId is the one actually used. Defaults to 100 rows, at most 1000. Results are also byte-limited. May modify data or schema only where the connection's mcpAccess is write; with mcpAccess read, SQL that is not read-only is refused with code read_only, without asking the user.
     #[tool(name = "executeSql", title = "Execute SQL (requires approval)", annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = false, open_world_hint = false))]
     async fn execute_sql(&self, Parameters(args): Parameters<ExecuteArgs>, ctx: RequestContext<RoleServer>) -> Result<Json<ExecuteResult>, ToolError> {
         self.timed("executeSql", async {
@@ -728,7 +737,7 @@ impl OmniSqlMcp {
             }
             let suggested = self.target(args.connection_id.as_deref()).await?;
             if let Some(reason) = access_refusal(&suggested, &args.sql) {
-                return Err(ToolError::rejected(reason));
+                return Err(ToolError::read_only(reason));
             }
             let cancel = ctx.ct.child_token();
             let (conn, read_only, auto) = match auto_run(&suggested, &args.sql) {
@@ -749,7 +758,7 @@ impl OmniSqlMcp {
                     // re-read it, it may have changed while the dialog was open.
                     let conn = self.connection(&id)?;
                     if let Some(reason) = access_refusal(&conn, &args.sql) {
-                        return Err(ToolError::rejected(reason));
+                        return Err(ToolError::read_only(reason));
                     }
                     let read_only = conn.mcp_access() == McpAccess::Read;
                     (conn, read_only, false)
