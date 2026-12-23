@@ -253,6 +253,7 @@
   "Exported {count} rows to {path}": "{count} linhas exportadas para {path}",
   "Export…": "Exportar…",
   "Failed": "Falhou",
+  "Fetching results…": "Buscando resultados…",
   "File": "Arquivo",
   "Files": "Arquivos",
   "Fill in at least one column.": "Preencha pelo menos uma coluna.",
