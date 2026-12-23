@@ -238,6 +238,10 @@ pub fn check_read_only(sql: &str, dialect: Dialect) -> Result<(), String> {
     if lead == "EXPLAIN" && word(tokens.get(lead_idx.unwrap() + 1)).is_some_and(|w| w.eq_ignore_ascii_case("PLAN")) {
         return Err("EXPLAIN PLAN writes to the plan table; use explain instead".into());
     }
+    // Some servers end the number of "1.5into" at the first letter.
+    if let Some(t) = tokens.iter().find(|t| t.kind == TokenKind::Number && NON_READ.iter().any(|w| t.text.to_ascii_uppercase().ends_with(w))) {
+        return Err(format!("Read-only access does not allow {}: write a space after the number", t.text));
+    }
     for i in 0..tokens.len() {
         let Some(cur) = word(tokens.get(i)).map(str::to_ascii_uppercase) else { continue };
         if i > 0 && tokens[i - 1].is_punct(".") {
@@ -301,6 +305,7 @@ mod tests {
             "select * from t for update",
             "with d as (delete from t returning *) select * from d",
             "select * into x from t",
+            "select 1.5into outfile 'x'",
             "",
             "select '\\'; delete from t; --'",
         ] {

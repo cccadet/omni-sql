@@ -11,9 +11,11 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
 use async_trait::async_trait;
+use base64::Engine as _;
 use omni_core::{
     CancellationToken, ColumnMeta, ConnectParams, Connection, DefinitionKind, Driver, IndexMeta, Plan, RelationKind, RelationMeta,
     ResultSet, SchemaMeta,
@@ -28,6 +30,10 @@ use crate::batch::{BatchWriter, ColSpec, Kind, Val};
 const PAGE_ROWS: usize = 1000;
 const JAVA_MAJOR: u32 = 21;
 const JAR_NAME: &str = "omni-sql-sidecar.jar";
+/// How long a cancelled statement may take to stop; under the engine's grace.
+const CANCEL_TIMEOUT: Duration = Duration::from_millis(2200);
+/// A cancel can reach the JVM before the statement it is for: it is repeated.
+const CANCEL_RETRY: Duration = Duration::from_millis(500);
 
 type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value>>>>>;
 
@@ -306,27 +312,48 @@ impl Driver for JdbcDriver {
         }
         let jar = config.option_str("jarPath").ok_or_else(|| anyhow!("Choose the driver .jar"))?;
         let class = config.option_str("driverClassName").ok_or_else(|| anyhow!("Enter the driver class"))?;
-        let bridge = bridge().await?;
-        static NEXT: AtomicU64 = AtomicU64::new(1);
-        let id = format!("{}-{}", config.id, NEXT.fetch_add(1, Ordering::Relaxed));
-        bridge
-            .call(json!({
-                "op": "connect",
-                "connectionId": id,
-                "jarPath": jar,
-                "driverClassName": class,
-                "jdbcUrl": url,
-                "user": (!config.user.is_empty()).then_some(&config.user),
-                "password": params.password,
-            }))
-            .await?;
-        Ok(Box::new(JdbcConnection { bridge, id }))
+        let request = json!({
+            "jarPath": jar,
+            "driverClassName": class,
+            "jdbcUrl": url,
+            "user": (!config.user.is_empty()).then_some(&config.user),
+            "password": params.password,
+        });
+        Ok(Box::new(open(&config.id, request).await?))
     }
+}
+
+/// Opens a connection. `request` holds the fields of the `connect` operation
+/// besides `op` and `connectionId`.
+pub(crate) async fn open(config_id: &str, mut request: Value) -> Result<JdbcConnection> {
+    let bridge = bridge().await?;
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let id = format!("{config_id}-{}", NEXT.fetch_add(1, Ordering::Relaxed));
+    request["op"] = json!("connect");
+    request["connectionId"] = json!(id);
+    let (reply, answer) = oneshot::channel();
+    // On its own task: a caller that gives up must not leave the connection
+    // open in the JVM.
+    runtime()?.spawn(async move {
+        let result = bridge.call(request).await.map(|response| {
+            let text = |key: &str| response[key].as_str().unwrap_or_default().to_string();
+            JdbcConnection { product: text("product"), version: text("version"), bridge, id, binary: false, stuck: false }
+        });
+        let _ = reply.send(result);
+    });
+    answer.await.map_err(|_| anyhow!("the JDBC process stopped"))?
 }
 
 pub struct JdbcConnection {
     bridge: Arc<Bridge>,
     id: String,
+    /// What `DatabaseMetaData` says the server is; empty when unknown.
+    pub(crate) product: String,
+    pub(crate) version: String,
+    /// Binary values as bytes instead of the base64 the JVM sends them in.
+    pub(crate) binary: bool,
+    /// A cancelled statement did not stop: the session is still busy.
+    pub(crate) stuck: bool,
 }
 
 impl Drop for JdbcConnection {
@@ -357,8 +384,16 @@ fn db_type(column: &Value) -> String {
     }
 }
 
-fn value_of(v: &Value) -> Val {
+/// `java.sql.Types` the JVM sends as base64: BINARY, VARBINARY, LONGVARBINARY, BLOB.
+fn is_binary(jdbc_type: i64) -> bool {
+    matches!(jdbc_type, -4..=-2 | 2004)
+}
+
+fn value_of(v: &Value, kind: Kind) -> Val {
     match v {
+        Value::String(s) if kind == Kind::Bytes => {
+            base64::engine::general_purpose::STANDARD.decode(s).map_or_else(|_| Val::Text(s.clone()), Val::Bytes)
+        }
         Value::Null => Val::Null,
         Value::Bool(b) => Val::Bool(*b),
         Value::Number(n) => match n.as_i64() {
@@ -371,16 +406,62 @@ fn value_of(v: &Value) -> Val {
 }
 
 impl JdbcConnection {
+    /// Whether the JVM that holds this connection still runs.
+    pub(crate) fn alive(&self) -> bool {
+        self.bridge.alive()
+    }
+
+    /// `begin` turns autocommit off; `commit` and `rollback` end the
+    /// transaction and turn it on again.
+    pub(crate) async fn transaction(&self, action: &str) -> Result<()> {
+        self.bridge.call(json!({ "op": "transaction", "connectionId": self.id, "action": action })).await.map(|_| ())
+    }
+
     /// Runs one request; when `cancel` fires first, asks the JVM to stop the
-    /// statement and fails the run.
-    async fn call_cancellable(&self, request: Value, cancel: &CancellationToken) -> Result<Value> {
+    /// statement, waits for it to stop and fails the run. The wait keeps the
+    /// cancel from reaching the next statement.
+    async fn call_cancellable(&mut self, request: Value, cancel: &CancellationToken) -> Result<Value> {
+        if cancel.is_cancelled() {
+            self.release().await;
+            bail!("query cancelled");
+        }
+        let (bridge, id) = (self.bridge.clone(), self.id.clone());
+        let call = bridge.call(request);
+        tokio::pin!(call);
         tokio::select! {
             biased;
-            _ = cancel.cancelled() => {
-                self.bridge.notify(json!({ "op": "cancel", "connectionId": self.id }));
-                bail!("query cancelled")
+            response = &mut call => return response,
+            _ = cancel.cancelled() => {}
+        }
+        let deadline = tokio::time::Instant::now() + CANCEL_TIMEOUT;
+        let mut stopped = false;
+        while tokio::time::Instant::now() < deadline {
+            let step = deadline.min(tokio::time::Instant::now() + CANCEL_RETRY);
+            let asked = async {
+                if let Err(e) = bridge.call(json!({ "op": "cancel", "connectionId": id })).await {
+                    tracing::debug!("JDBC cancel refused: {e}");
+                }
+            };
+            tokio::pin!(asked);
+            // A cancel without an answer may still strike: wait for it too.
+            let answered = tokio::time::timeout_at(step, &mut asked).await.is_ok();
+            if !stopped {
+                stopped = tokio::time::timeout_at(step, &mut call).await.is_ok();
             }
-            response = self.bridge.call(request) => response,
+            if stopped && (answered || tokio::time::timeout_at(deadline, &mut asked).await.is_ok()) {
+                self.release().await;
+                bail!("query cancelled");
+            }
+        }
+        self.stuck = true;
+        bail!("query cancelled (the database did not stop the statement in time)")
+    }
+
+    /// Closes the open result, if any, before another statement runs.
+    async fn release(&mut self) {
+        let closed = tokio::time::timeout(CANCEL_RETRY, self.bridge.call(json!({ "op": "release", "connectionId": self.id }))).await;
+        if closed.is_err() {
+            self.stuck = true;
         }
     }
 }
@@ -408,25 +489,26 @@ impl Connection for JdbcConnection {
             .map(|(i, c)| ColSpec {
                 name: c["name"].as_str().filter(|n| !n.is_empty()).map_or_else(|| format!("column_{}", i + 1), str::to_string),
                 db_type: db_type(c),
-                kind: kind_of(c["jdbcType"].as_i64().unwrap_or(12)),
+                kind: match c["jdbcType"].as_i64().unwrap_or(12) {
+                    t if self.binary && is_binary(t) => Kind::Bytes,
+                    t => kind_of(t),
+                },
             })
             .collect();
         let mut writer = BatchWriter::new(out, &specs);
         loop {
             for row in page["rows"].as_array().map(Vec::as_slice).unwrap_or_default() {
-                let values = row.as_array().map(|r| r.iter().map(value_of).collect::<Vec<_>>()).unwrap_or_default();
+                let values = row.as_array().map(|r| r.iter().zip(&specs).map(|(v, s)| value_of(v, s.kind)).collect::<Vec<_>>()).unwrap_or_default();
                 if !writer.push_row(values) {
                     // The result is full: drop the rest of the cursor.
-                    self.bridge.notify(json!({ "op": "cancel", "connectionId": self.id }));
+                    if page["done"].as_bool() == Some(false) {
+                        self.release().await;
+                    }
                     return Ok(());
                 }
             }
             if page["done"].as_bool() != Some(false) {
                 return Ok(());
-            }
-            if cancel.is_cancelled() {
-                self.bridge.notify(json!({ "op": "cancel", "connectionId": self.id }));
-                bail!("query cancelled");
             }
             page = self.call_cancellable(json!({ "op": "fetch", "connectionId": self.id, "pageRows": PAGE_ROWS }), cancel).await?;
         }
@@ -508,5 +590,13 @@ mod tests {
         assert_eq!(db_type(&json!({"dataType": "INTEGER", "jdbcType": 4, "precision": 32, "scale": 0})), "INTEGER");
         assert_eq!(kind_of(-5), Kind::Int);
         assert_eq!(kind_of(2), Kind::Text);
+    }
+
+    #[test]
+    fn binary_columns_are_decoded() {
+        assert_eq!(value_of(&json!("AP8="), Kind::Bytes), Val::Bytes(vec![0, 255]));
+        assert_eq!(value_of(&json!("AP8="), Kind::Text), Val::Text("AP8=".into()));
+        assert_eq!(value_of(&json!("NaN"), Kind::Float), Val::Text("NaN".into()));
+        assert!(is_binary(-3) && is_binary(2004) && !is_binary(12) && !is_binary(-1));
     }
 }

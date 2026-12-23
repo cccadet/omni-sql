@@ -1,0 +1,15 @@
+# Seed of the BigQuery emulator (--data-from-yaml).
+projects:
+- id: test
+  datasets:
+  - id: dataset1
+    tables:
+    - id: customers
+      columns:
+      - {name: id, type: INTEGER, mode: REQUIRED}
+      - {name: name, type: STRING}
+      - {name: created_at, type: TIMESTAMP}
+      data:
+      - {id: 1, name: Alice, created_at: "2024-01-01T10:00:00"}
+      - {id: 2, name: "João", created_at: "2024-02-29T23:59:59"}
+      - {id: 3, name: Carla}

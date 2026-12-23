@@ -29,7 +29,16 @@ pub struct Catalog {
     by_name: HashMap<String, Vec<(usize, usize)>>,
 }
 
-const SYSTEM_SCHEMAS: &[&str] = &["information_schema", "pg_catalog", "sys", "mysql", "performance_schema"];
+fn system_schema(dialect: Dialect, name: &str) -> bool {
+    let name = name.to_lowercase();
+    let own: &[&str] = match dialect {
+        Dialect::ClickHouse | Dialect::Cassandra => &["system", "system_schema"],
+        Dialect::Db2 => &["syscat", "sysibm"],
+        Dialect::Postgres => &["crdb_internal"],
+        _ => &[],
+    };
+    ["information_schema", "pg_catalog", "sys", "mysql", "performance_schema"].contains(&name.as_str()) || own.contains(&name.as_str())
+}
 
 impl Catalog {
     pub fn new(schemas: Vec<SchemaMeta>, default_schemas: Vec<String>) -> Self {
@@ -813,8 +822,62 @@ fn dialect_functions(d: Dialect) -> &'static [&'static str] {
             "MOD", "NOW", "QUANTILE_CONT", "RANGE", "REGEXP_EXTRACT", "REGEXP_MATCHES", "REGEXP_REPLACE", "SPLIT_PART", "STRFTIME",
             "STRING_AGG", "STRPTIME", "STRUCT_PACK", "TODAY", "TRY_CAST", "TYPEOF", "UNNEST",
         ],
+        Dialect::BigQuery => &[
+            "ANY_VALUE", "APPROX_COUNT_DISTINCT", "APPROX_QUANTILES", "ARRAY_AGG", "ARRAY_LENGTH", "ARRAY_TO_STRING", "COUNTIF", "CURRENT_DATETIME",
+            "DATE_ADD", "DATE_DIFF", "DATE_SUB", "DATE_TRUNC", "FARM_FINGERPRINT", "FORMAT", "FORMAT_DATE", "FORMAT_TIMESTAMP", "GENERATE_ARRAY",
+            "GENERATE_DATE_ARRAY", "GENERATE_UUID", "IF", "IFNULL", "JSON_QUERY", "JSON_VALUE", "LAST_DAY", "LOGICAL_AND", "LOGICAL_OR", "PARSE_DATE",
+            "PARSE_JSON", "PARSE_TIMESTAMP", "PERCENTILE_CONT", "REGEXP_CONTAINS", "REGEXP_EXTRACT", "REGEXP_REPLACE", "SAFE_CAST", "SAFE_DIVIDE",
+            "SPLIT", "STARTS_WITH", "STRING_AGG", "STRUCT", "TIMESTAMP_ADD", "TIMESTAMP_DIFF", "TIMESTAMP_MILLIS", "TIMESTAMP_SUB", "TIMESTAMP_TRUNC",
+            "TO_JSON_STRING", "UNNEST",
+        ],
+        Dialect::Snowflake => &[
+            "ANY_VALUE", "APPROX_COUNT_DISTINCT", "ARRAY_AGG", "ARRAY_SIZE", "CONVERT_TIMEZONE", "CURRENT_ROLE", "CURRENT_USER", "CURRENT_WAREHOUSE",
+            "DATEADD", "DATEDIFF", "DATE_PART", "DATE_TRUNC", "DECODE", "FLATTEN", "GET_DDL", "GREATEST", "IFF", "IFNULL", "LAST_DAY", "LEAST", "LISTAGG",
+            "MEDIAN", "NVL", "NVL2", "OBJECT_AGG", "OBJECT_CONSTRUCT", "PARSE_JSON", "RATIO_TO_REPORT", "REGEXP_REPLACE", "REGEXP_SUBSTR", "RESULT_SCAN",
+            "SPLIT", "SPLIT_PART", "SYSDATE", "TO_CHAR", "TO_DATE", "TO_NUMBER", "TO_TIMESTAMP", "TO_VARIANT", "TRY_CAST", "TRY_PARSE_JSON",
+            "TRY_TO_NUMBER", "UUID_STRING", "ZEROIFNULL",
+        ],
+        // Function names are case-sensitive here.
+        Dialect::ClickHouse => &[
+            "any", "argMax", "argMin", "arrayFilter", "arrayJoin", "arrayMap", "arraySum", "avgIf", "countIf", "dateDiff", "dictGet", "formatDateTime",
+            "formatReadableSize", "groupArray", "groupUniqArray", "has", "if", "ifNull", "JSONExtractInt", "JSONExtractString", "length", "multiIf",
+            "now", "now64", "parseDateTimeBestEffort", "position", "quantile", "quantiles", "splitByChar", "sumIf", "toDate", "toDateTime",
+            "toDateTime64", "toDecimal64", "toFloat64", "toInt64", "toStartOfDay", "toStartOfHour", "toStartOfInterval", "toStartOfMonth", "toString",
+            "toUInt64", "toUnixTimestamp", "toYYYYMM", "topK", "tupleElement", "uniq", "uniqExact",
+        ],
+        Dialect::Trino => &[
+            "APPROX_DISTINCT", "APPROX_PERCENTILE", "ARBITRARY", "ARRAY_AGG", "ARRAY_JOIN", "AT_TIMEZONE", "CARDINALITY", "COUNT_IF", "DATE_ADD",
+            "DATE_DIFF", "DATE_FORMAT", "DATE_PARSE", "DATE_TRUNC", "ELEMENT_AT", "FORMAT", "FROM_ISO8601_TIMESTAMP", "FROM_UNIXTIME", "GREATEST", "IF",
+            "JSON_EXTRACT", "JSON_EXTRACT_SCALAR", "JSON_PARSE", "LEAST", "LISTAGG", "MAP_AGG", "MAX_BY", "MIN_BY", "NOW", "REGEXP_EXTRACT",
+            "REGEXP_LIKE", "REGEXP_REPLACE", "SEQUENCE", "SPLIT", "SPLIT_PART", "STRPOS", "SUBSTR", "TO_UNIXTIME", "TRANSFORM", "TRY", "TRY_CAST",
+            "UUID",
+        ],
+        Dialect::Cassandra => &[
+            "BLOBASTEXT", "CURRENTDATE", "CURRENTTIME", "CURRENTTIMESTAMP", "CURRENTTIMEUUID", "MAXTIMEUUID", "MINTIMEUUID", "NOW", "TEXTASBLOB",
+            "TODATE", "TOJSON", "TOKEN", "TOTIMESTAMP", "TOUNIXTIMESTAMP", "TTL", "UUID", "WRITETIME",
+        ],
+        Dialect::Hana => &[
+            "ADD_DAYS", "ADD_MONTHS", "ADD_SECONDS", "CURRENT_SCHEMA", "DAYNAME", "DAYS_BETWEEN", "FIRST_VALUE", "GREATEST", "HASH_SHA256", "IFNULL",
+            "INITCAP", "JSON_QUERY", "JSON_VALUE", "LAST_DAY", "LAST_VALUE", "LEAST", "LOCATE", "LPAD", "MAP", "MEDIAN", "MOD", "MONTHNAME",
+            "MONTHS_BETWEEN", "NEWUID", "NVL", "POWER", "REPLACE_REGEXPR", "RPAD", "SECONDS_BETWEEN", "SQRT", "STRING_AGG", "SUBSTR",
+            "SUBSTRING_REGEXPR", "SYSUUID", "TO_CHAR", "TO_DATE", "TO_DECIMAL", "TO_NVARCHAR", "TO_SECONDDATE", "TO_TIMESTAMP", "TO_VARCHAR", "WEEK",
+            "YEAR",
+        ],
+        Dialect::Db2 => &[
+            "ADD_MONTHS", "CHAR", "DATE", "DAY", "DAYOFWEEK", "DAYS", "DECIMAL", "DECODE", "DIGITS", "FIRST_VALUE", "GREATEST", "HEX", "HOUR", "INTEGER",
+            "JSON_OBJECT", "JSON_VALUE", "LAST_DAY", "LAST_VALUE", "LEAST", "LISTAGG", "LOCATE", "LPAD", "MEDIAN", "MOD", "MONTH", "MONTHS_BETWEEN",
+            "NVL", "POWER", "QUARTER", "REGEXP_LIKE", "REGEXP_REPLACE", "REGEXP_SUBSTR", "RPAD", "SQRT", "SUBSTR", "TIMESTAMP", "TIMESTAMPDIFF",
+            "TO_CHAR", "TO_DATE", "TRUNC", "VALUE", "VARCHAR", "VARCHAR_FORMAT", "YEAR",
+        ],
         _ => &[],
     }
+}
+
+/// CQL only has these of the usual functions; the rest are not offered.
+const CQL_FUNCTIONS: &[&str] = &["ABS", "AVG", "CAST", "COUNT", "MAX", "MIN", "ROUND", "SUM"];
+
+fn common_functions(d: Dialect) -> &'static [&'static str] {
+    if d == Dialect::Cassandra { CQL_FUNCTIONS } else { BUILTIN_FUNCTIONS }
 }
 
 /// Whether the cursor is inside a comment or a string, where names mean
@@ -822,6 +885,7 @@ fn dialect_functions(d: Dialect) -> &'static [&'static str] {
 fn inside_text(t: &Token, cursor: usize) -> bool {
     let closed = match t.kind {
         TokenKind::Comment => t.text.starts_with("/*") && t.text.len() > 3 && t.text.ends_with("*/"),
+        TokenKind::String if t.text.starts_with("'''") || t.text.starts_with("\"\"\"") => t.text.len() >= 6 && t.text.ends_with(&t.text[..3]),
         TokenKind::String if !t.text.starts_with('$') => {
             // An odd number of quotes means the closing one is still missing.
             let Some(quote) = t.text.chars().find(|c| matches!(c, '\'' | '"')) else { return false };
@@ -866,6 +930,31 @@ fn insert_columns(tree: &Tree, at: usize, partial: &str, cat: &Catalog) -> Optio
     Some(items)
 }
 
+/// BigQuery quotes a whole path at once (`` `project.dataset.table` ``):
+/// read as the names it holds, each at its own place in the text.
+fn split_paths(tokens: impl Iterator<Item = Token>, dialect: Dialect) -> Vec<Token> {
+    let mut out = Vec::new();
+    for t in tokens {
+        // Names with escapes do not line up with the text; left whole.
+        let closed = t.end - t.start == t.text.len() + 2;
+        if dialect != Dialect::BigQuery || t.kind != TokenKind::QuotedIdent || !t.text.contains('.') || !(closed || t.end - t.start == t.text.len() + 1) {
+            out.push(t);
+            continue;
+        }
+        let mut at = t.start + 1;
+        for (i, part) in t.text.split('.').enumerate() {
+            if i > 0 {
+                out.push(Token { kind: TokenKind::Punct, start: at - 1, end: at, text: ".".into() });
+            }
+            if !part.is_empty() {
+                out.push(Token { kind: TokenKind::QuotedIdent, start: at, end: at + part.len(), text: part.into() });
+            }
+            at += part.len() + 1;
+        }
+    }
+    out
+}
+
 pub fn complete(input: &str, cursor: usize, dialect: Dialect, cat: &Catalog) -> Completion {
     let d = SqlDialect::get(dialect);
     let cursor = cursor.min(input.len());
@@ -885,7 +974,7 @@ pub fn complete(input: &str, cursor: usize, dialect: Dialect, cat: &Catalog) -> 
     if all.iter().any(|t| inside_text(t, lc)) {
         return Completion { items: vec![], replace: cursor..cursor };
     }
-    let tokens: Vec<Token> = all.into_iter().filter(|t| !t.is_trivia()).collect();
+    let tokens: Vec<Token> = split_paths(all.into_iter().filter(|t| !t.is_trivia()), dialect);
     let tree = Tree::build(&tokens, d);
     let r = Resolver { tree: &tree, input: local, dialect, cat, d };
 
@@ -941,7 +1030,7 @@ pub fn column_at(input: &str, cursor: usize, dialect: Dialect, cat: &Catalog) ->
     let span = span_at(input, cursor, d);
     let local = &input[span.clone()];
     let lc = cursor - span.start;
-    let tokens: Vec<Token> = tokenize(local, d).into_iter().filter(|t| !t.is_trivia()).collect();
+    let tokens: Vec<Token> = split_paths(tokenize(local, d).into_iter().filter(|t| !t.is_trivia()), dialect);
     let at = tokens.iter().position(|t| t.start <= lc && lc <= t.end && t.is_name())?;
     if tokens.get(at + 1).is_some_and(|t| t.is_punct(".") || t.is_punct("(")) {
         return None;
@@ -1054,6 +1143,8 @@ fn suggest(ctx: &Ctx, r: &Resolver, block: usize, part: &Part, d: &SqlDialect, c
     let relation_slot = in_sources && is_relation_slot(&seg, ctx.partial, d);
     let after_relation = in_sources && !relation_slot;
 
+    let joins = d.dialect != Dialect::Cassandra;
+
     // Keyword snippets while typing a word.
     if let Some(p) = prefix {
         let mut out = Vec::new();
@@ -1066,8 +1157,8 @@ fn suggest(ctx: &Ctx, r: &Resolver, block: usize, part: &Part, d: &SqlDialect, c
         offer("SELECT", "SELECT * FROM", "SELECT * FROM ", 100, ctx.clause == Clause::Unknown || (ctx.clause == Clause::SelectList && scope_empty && ctx.before.len() <= 1));
         offer("ORDER", "ORDER BY", "ORDER BY ", 80, ctx.clause == Clause::Unknown || ctx.clause == Clause::OrderBy || after_relation);
         offer("GROUP", "GROUP BY", "GROUP BY ", 80, ctx.clause == Clause::Unknown || ctx.clause == Clause::GroupBy || after_relation);
-        offer("LEFT", "LEFT JOIN", "LEFT JOIN ", 75, ctx.clause == Clause::Unknown || after_relation);
-        offer("INNER", "INNER JOIN", "INNER JOIN ", 75, ctx.clause == Clause::Unknown || after_relation);
+        offer("LEFT", "LEFT JOIN", "LEFT JOIN ", 75, joins && (ctx.clause == Clause::Unknown || after_relation));
+        offer("INNER", "INNER JOIN", "INNER JOIN ", 75, joins && (ctx.clause == Clause::Unknown || after_relation));
         if !out.is_empty() {
             return out;
         }
@@ -1111,7 +1202,11 @@ fn suggest(ctx: &Ctx, r: &Resolver, block: usize, part: &Part, d: &SqlDialect, c
     }
 
     if after_relation {
-        let transitions = [("WHERE", "WHERE ", 90), ("JOIN", "JOIN ", 85), ("GROUP BY", "GROUP BY ", 80), ("HAVING", "HAVING ", 70), ("ORDER BY", "ORDER BY ", 80)];
+        let transitions: &[(&str, &str, i32)] = if joins {
+            &[("WHERE", "WHERE ", 90), ("JOIN", "JOIN ", 85), ("GROUP BY", "GROUP BY ", 80), ("HAVING", "HAVING ", 70), ("ORDER BY", "ORDER BY ", 80)]
+        } else {
+            &[("WHERE", "WHERE ", 90), ("ORDER BY", "ORDER BY ", 80), ("GROUP BY", "GROUP BY ", 75), ("LIMIT", "LIMIT ", 70), ("ALLOW FILTERING", "ALLOW FILTERING", 60)]
+        };
         return transitions
             .iter()
             .filter(|(l, _, _)| prefix.is_none_or(|p| starts_with_ci(l, p)))
@@ -1210,7 +1305,7 @@ fn relation_items(ctx: &Ctx, r: &Resolver, block: usize, d: &SqlDialect, cat: &C
         if !in_path(&s.name) {
             continue;
         }
-        let system = SYSTEM_SCHEMAS.contains(&s.name.to_lowercase().as_str());
+        let system = system_schema(d.dialect, &s.name);
         for rel in &s.relations {
             if !(partial.is_empty() || starts_with_ci(&rel.name, partial)) {
                 continue;
@@ -1404,12 +1499,12 @@ fn function_items(cat: &Catalog, d: &SqlDialect, partial: &str, relevance: i32) 
             // SQL Server only calls its functions with the schema; elsewhere it
             // is needed outside the default one.
             let in_default = cat.default_schemas.iter().any(|x| x.eq_ignore_ascii_case(&s.name));
-            let qualify = !s.name.is_empty() && (d.dialect == Dialect::SqlServer || !in_default && !SYSTEM_SCHEMAS.contains(&s.name.to_lowercase().as_str()));
+            let qualify = !s.name.is_empty() && (d.dialect == Dialect::SqlServer || !in_default && !system_schema(d.dialect, &s.name));
             let insert = if qualify { format!("{}.{name}", d.ident(&s.name, true)) } else { name };
             function_item(f, insert, relevance)
         })
         .collect();
-    for f in BUILTIN_FUNCTIONS.iter().chain(dialect_functions(d.dialect)).filter(|f| starts_with_ci(f, partial)) {
+    for f in common_functions(d.dialect).iter().chain(dialect_functions(d.dialect)).filter(|f| starts_with_ci(f, partial)) {
         out.push(CompletionItem::new(ItemKind::Function, *f, *f, relevance - 5));
     }
     out

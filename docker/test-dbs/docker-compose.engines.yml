@@ -1,0 +1,174 @@
+# Databases of the live tests that start one at a time (memory and disk).
+# Every service has a profile, so `up` without a name starts nothing. How to run
+# them, and the licences SAP HANA, Db2 and SingleStore ask for: README.md.
+name: omni-engines
+
+services:
+  cockroachdb:
+    profiles: [cockroachdb]
+    image: cockroachdb/cockroach:v26.2.15
+    command: start-single-node --insecure --cache=256MiB --max-sql-memory=512MiB --store=type=mem,size=1GiB
+    mem_limit: 2g
+    ports: ["127.0.0.1:26257:26257"]
+    healthcheck:
+      test: ["CMD", "cockroach", "sql", "--insecure", "-e", "select 1"]
+      interval: 5s
+      retries: 30
+
+  yugabytedb:
+    profiles: [yugabytedb]
+    image: yugabytedb/yugabyte:2025.2.9.1-b3
+    command: bin/yugabyted start --background=false --ui=false
+    mem_limit: 4g
+    ports: ["127.0.0.1:5434:5433"]
+    healthcheck:
+      test: ["CMD-SHELL", "bin/ysqlsh -h $$(hostname) -U yugabyte -c 'select 1'"]
+      interval: 5s
+      retries: 60
+
+  timescaledb:
+    profiles: [timescaledb]
+    image: timescale/timescaledb:2.32.3-pg18
+    environment:
+      POSTGRES_PASSWORD: omni
+      TIMESCALEDB_TELEMETRY: "off"
+      TS_TUNE_MEMORY: 1GB
+      TS_TUNE_NUM_CPUS: "2"
+    mem_limit: 1g
+    shm_size: 256m
+    ports: ["127.0.0.1:5435:5432"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -h 127.0.0.1"]
+      interval: 5s
+      retries: 30
+
+  supabase:
+    profiles: [supabase]
+    image: supabase/postgres:15.14.1.178
+    environment:
+      POSTGRES_PASSWORD: omni
+    mem_limit: 1g
+    ports: ["127.0.0.1:5436:5432"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -h 127.0.0.1"]
+      interval: 5s
+      retries: 30
+
+  tidb:
+    profiles: [tidb]
+    image: pingcap/tidb:v8.5.8
+    command: --store=unistore --path=/tmp/tidb --host=0.0.0.0
+    mem_limit: 2g
+    ports: ["127.0.0.1:4000:4000"]
+
+  singlestore:
+    profiles: [singlestore]
+    image: ghcr.io/singlestore-labs/singlestoredb-dev:0.2.93
+    environment:
+      ROOT_PASSWORD: omni
+      ENABLE_STUDIO: "0"
+    mem_limit: 5g
+    # The free licence covers up to 8 cores.
+    cpus: 4
+    cpuset: "0-3"
+    ports: ["127.0.0.1:3317:3306"]
+
+  bigquery:
+    profiles: [bigquery]
+    image: ghcr.io/goccy/bigquery-emulator:0.8.1
+    command: --project=test --dataset=dataset1 --data-from-yaml=/seed/data.yaml
+    volumes: ["./init/08-bigquery.yaml:/seed/data.yaml:ro"]
+    mem_limit: 1g
+    ports: ["127.0.0.1:9050:9050"]
+
+  snowflake:
+    profiles: [snowflake]
+    image: ghcr.io/nnnkkk7/snowflake-emulator:0.0.9
+    environment:
+      DB_PATH: /data/TEST_DB.duckdb
+    mem_limit: 1g
+    ports: ["127.0.0.1:8086:8080"]
+
+  clickhouse:
+    profiles: [clickhouse]
+    image: clickhouse/clickhouse-server:26.3.84.3-alpine
+    environment:
+      CLICKHOUSE_USER: omni
+      CLICKHOUSE_PASSWORD: omni
+      CLICKHOUSE_DB: omni_test
+    mem_limit: 2g
+    ulimits:
+      nofile: { soft: 262144, hard: 262144 }
+    ports: ["127.0.0.1:8123:8123"]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8123/ping"]
+      interval: 3s
+      retries: 30
+
+  trino:
+    profiles: [trino]
+    image: trinodb/trino:484
+    mem_limit: 2g
+    ports: ["127.0.0.1:8085:8080"]
+
+  cassandra:
+    profiles: [cassandra]
+    image: cassandra:5.0.9
+    environment:
+      MAX_HEAP_SIZE: 512M
+      HEAP_NEWSIZE: 128M
+    mem_limit: 1536m
+    ports: ["127.0.0.1:9042:9042"]
+    healthcheck:
+      test: ["CMD-SHELL", "cqlsh -e 'describe keyspaces'"]
+      interval: 10s
+      timeout: 15s
+      retries: 30
+
+  scylladb:
+    profiles: [scylladb]
+    image: scylladb/scylla:2026.1.18
+    command: --smp 1 --memory 750M --reserve-memory 100M --overprovisioned 1 --developer-mode 1 --io-setup 0
+    mem_limit: 1500m
+    ports: ["127.0.0.1:9043:9042"]
+    healthcheck:
+      test: ["CMD-SHELL", "cqlsh -e 'describe keyspaces'"]
+      interval: 10s
+      timeout: 15s
+      retries: 30
+
+  hana:
+    profiles: [hana]
+    image: saplabs/hanaexpress:2.00.088.00.20251110.1
+    hostname: hxehost
+    # OMNI_SQL_HANA_LICENSE_FLAG=--agree-to-sap-license accepts SAP's licence.
+    command: --dont-check-system --dont-check-mount-points --master-password Omni2024Test ${OMNI_SQL_HANA_LICENSE_FLAG:-}
+    mem_limit: 8g
+    ulimits:
+      nofile: { soft: 1048576, hard: 1048576 }
+    sysctls:
+      kernel.shmmax: 1073741824
+      kernel.shmmni: 4096
+      kernel.shmall: 8388608
+      net.ipv4.ip_local_port_range: "40000 60999"
+    volumes: ["hana:/hana/mounts"]
+    ports: ["127.0.0.1:39041:39041"]
+
+  db2:
+    profiles: [db2]
+    image: icr.io/db2_community/db2:12.1.6.0
+    hostname: db2server
+    privileged: true
+    environment:
+      # OMNI_SQL_DB2_LICENSE=accept accepts IBM's licence.
+      LICENSE: ${OMNI_SQL_DB2_LICENSE:-}
+      DB2INSTANCE: db2inst1
+      DB2INST1_PASSWORD: omni2024
+      DBNAME: OMNI
+    mem_limit: 4g
+    volumes: ["db2:/database"]
+    ports: ["127.0.0.1:50000:50000"]
+
+volumes:
+  hana:
+  db2:

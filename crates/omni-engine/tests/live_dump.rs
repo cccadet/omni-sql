@@ -33,7 +33,7 @@ fn script(engine: &Engine, conn: &str, sql: &str) -> Result<(), String> {
 }
 
 fn rows(engine: &Engine, conn: &str, sql: &str) -> Vec<Vec<String>> {
-    let rs = futures::executor::block_on(engine.run_bounded(conn, sql, 100, false, CancellationToken::new())).unwrap().unwrap();
+    let rs = futures::executor::block_on(engine.run_bounded(conn, sql, 100, true, CancellationToken::new())).unwrap().unwrap();
     (0..rs.row_count()).map(|r| (0..rs.columns().len()).map(|c| rs.cell_text(r, c).unwrap_or_else(|| "NULL".into())).collect()).collect()
 }
 
@@ -125,7 +125,7 @@ fn postgres() {
         schema: "omni_dump",
         setup: &[
             "create schema omni_dump",
-            "create table omni_dump.omni_dump_b_parent (id serial primary key, name varchar(40) not null default 'x' check (name <> ''), up int references omni_dump.omni_dump_b_parent (id))",
+            "create table omni_dump.omni_dump_b_parent (id serial primary key, name varchar(40) not null default 'x' check (name <> ''), up int references omni_dump.omni_dump_b_parent (id), size int generated always as (length(name)) stored)",
             "create table omni_dump.omni_dump_a_child (id int generated always as identity primary key, parent_id int references omni_dump.omni_dump_b_parent (id) on delete cascade, note text)",
             "create index omni_dump_ix on omni_dump.omni_dump_a_child (parent_id)",
             "comment on column omni_dump.omni_dump_b_parent.name is 'It''s a name'",
@@ -138,6 +138,7 @@ fn postgres() {
     };
     // The self-reference inserts row 1 before row 2.
     restores(case, |engine, conn| {
+        assert_eq!(rows(engine, conn, "select size from omni_dump.omni_dump_b_parent where id = 2"), [["3"]]);
         assert_eq!(rows(engine, conn, "select col_description('omni_dump.omni_dump_b_parent'::regclass, 2)"), [["It's a name"]]);
         // Serial and identity columns go on from where they were.
         script(engine, conn, "insert into omni_dump.omni_dump_b_parent (name) values ('three'); insert into omni_dump.omni_dump_a_child (parent_id) values (3)").unwrap();

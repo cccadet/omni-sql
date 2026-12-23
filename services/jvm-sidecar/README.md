@@ -7,10 +7,12 @@ port and no token. Java 21 or newer is required.
 
 | Operation | Purpose |
 | --- | --- |
-| `connect` | Load the driver `.jar` and class, open a connection |
+| `connect` | Load the driver `.jar` and class, open a connection; answers the server's `product` and `version`. Optional: `properties` for the driver, and `trustServer` (`host`, `port`, `property`) to give it the certificate the server presents |
 | `ping` | `isValid` on an open connection |
-| `execute`, `fetch` | Run SQL and read the result in pages (at most 10,000 rows per page) |
+| `execute`, `fetch` | Run SQL and read the result in pages (at most 10,000 rows per page; wide rows end a page early) |
 | `cancel` | Cancel the running statement and close its cursor |
+| `release` | Close the open cursor |
+| `transaction` | `action`: `begin` (autocommit off), `commit` or `rollback` (then on again) |
 | `close` | Close a connection |
 | `schemas`, `introspect` | Metadata through `DatabaseMetaData` (with the OpenEdge path) |
 

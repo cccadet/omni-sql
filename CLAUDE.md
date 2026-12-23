@@ -12,7 +12,9 @@ apps/omni-sql          Native app (package omni-sql-app, binary omni-sql): GPUI 
 crates/omni-core       Domain types, Driver/Connection traits, ResultSet (Arrow)
 crates/omni-drivers    tokio-postgres, mysql_async (MySQL/MariaDB), mssql-rs, oracledb (thin),
                        rusqlite, odbc-api, arrow-flight (Flight SQL), mongodb (+ SQL
-                       translation), JDBC through the JVM
+                       translation), reqwest (BigQuery, Snowflake, ClickHouse,
+                       Trino), scylla (Cassandra), hdbconnect_async (SAP HANA),
+                       JDBC through the JVM (also Db2)
 crates/omni-sql        Dialects, lexer, completion, polyglot-sql (CTE scope, diagnostics,
                        editability, risk, formatting)
 crates/omni-store      omni-sql.db (rusqlite) + OS keyring; import of the previous app's data

@@ -38,6 +38,24 @@ odbc-api = { version = "28.2", default-features = false, features = ["odbc_versi
 # arrow-flight pins; only its channel types are used here.
 arrow-flight = { version = "60", features = ["flight-sql", "tls-ring", "tls-native-roots"] }
 tonic = { version = "0.14", default-features = false, features = ["channel", "tls-ring", "tls-native-roots"] }
+# BigQuery, Snowflake, ClickHouse and Trino speak HTTP (plan of 2026-12-23);
+# the version and TLS the app already uses.
+reqwest = { version = "0.12", default-features = false, features = ["default-tls", "system-proxy", "json", "stream"] }
+# Signs the JWTs BigQuery and Snowflake sign in with; both were already in the lock.
+ring = "0.17"
+base64 = "0.22"
+# Opens private keys protected by a passphrase (AES, and the 3DES and SHA-1
+# that OpenSSL writes with the options in Snowflake's instructions).
+pkcs8 = { version = "0.11", features = ["encryption", "3des", "sha1-insecure"] }
+# Snowflake compresses result partitions.
+flate2 = "1"
+# Cassandra and ScyllaDB (plan of 2026-12-23).
+rustls-native-certs = "0.8"
+scylla = { version = "1.10", features = ["rustls-023"] }
+# SAP HANA (plan of 2026-12-23). It takes the process's rustls provider, which
+# hana.rs installs because two are compiled in.
+hdbconnect_async = "0.33"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 
 [dev-dependencies]
 omni-sql.workspace = true

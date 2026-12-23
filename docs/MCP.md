@@ -97,6 +97,10 @@ anywhere in the text, ignoring strings, comments and quoted identifiers.
 Side-effecting functions cannot be detected from text, so on PostgreSQL, MySQL
 and MariaDB the statement also runs inside a read-only transaction that is
 always rolled back, and on SQLite it runs on a connection opened read-only.
+On those three, and on BigQuery, Snowflake, ClickHouse, Trino, Cassandra, SAP HANA
+and Db2, it runs on a separate session where the driver refuses writes as well,
+including known functions with effects outside the transaction. TiDB and
+SingleStore have no read-only transaction: the driver's check is their only one.
 SQL Server, Oracle, JDBC, ODBC and Flight SQL rely on the text check alone; use a
 least-privilege database user anyway.
 

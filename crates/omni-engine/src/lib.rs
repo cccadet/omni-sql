@@ -44,6 +44,8 @@ struct ConnEntry {
 const EDIT_SESSION: &str = "__omni_edit__";
 /// Session for SQL run by MCP clients.
 const MCP_SESSION: &str = "__omni_mcp__";
+/// MCP's read-only statements, where the driver itself refuses writes.
+const MCP_READ_SESSION: &str = "__omni_mcp_read__";
 /// Setting with the DuckDB memory limit (MB) the user chose.
 const MEMORY_LIMIT_SETTING: &str = "analysis.memoryLimitMb";
 /// Memory limits offered for local analysis, in MB.
@@ -255,7 +257,13 @@ fn default_schemas(config: &ConnectionConfig) -> Vec<String> {
         Dialect::SqlServer => vec!["dbo".into()],
         Dialect::Sqlite => vec!["main".into()],
         Dialect::Oracle => vec![config.user.to_uppercase()],
-        Dialect::MySql | Dialect::MariaDb => omni_drivers::endpoint::parse_host_endpoint(&config.endpoint).database.into_iter().collect(),
+        Dialect::MySql | Dialect::MariaDb | Dialect::Cassandra => omni_drivers::endpoint::parse_host_endpoint(&config.endpoint).database.into_iter().collect(),
+        Dialect::ClickHouse => vec![omni_drivers::endpoint::parse_host_endpoint(&config.endpoint).database.unwrap_or_else(|| "default".into())],
+        // catalog/schema
+        Dialect::Trino => omni_drivers::endpoint::parse_host_endpoint(&config.endpoint).database.and_then(|d| Some(d.split_once('/')?.1.to_string())).into_iter().collect(),
+        Dialect::BigQuery => config.option_str("dataset").map(str::to_string).into_iter().collect(),
+        Dialect::Snowflake => vec![config.option_str("schema").unwrap_or("PUBLIC").to_string()],
+        Dialect::Hana | Dialect::Db2 => vec![config.option_str("schema").map_or_else(|| config.user.to_uppercase(), str::to_string)],
         _ => vec![],
     }
 }
@@ -755,7 +763,8 @@ impl Engine {
     /// One statement from an MCP client: keeps at most `limit + 1` rows (the
     /// extra row says more exist). `read_only` runs it inside a read-only
     /// transaction that is always rolled back on PostgreSQL, MySQL and
-    /// MariaDB, and on a connection opened read-only for SQLite; other
+    /// MariaDB, and on a connection opened read-only for SQLite and for the
+    /// drivers that enforce it (`Dialect::enforces_read_only`); other
     /// databases rely on the caller's text check alone.
     pub fn run_bounded(&self, conn_id: &str, sql: &str, limit: usize, read_only: bool, cancel: CancellationToken) -> oneshot::Receiver<Result<ResultSet>> {
         let (this, conn_id, sql) = (self.clone(), conn_id.to_string(), sql.to_string());
@@ -772,26 +781,18 @@ impl Engine {
                 let mut c = this.driver(dialect)?.connect(&params).await?;
                 c.execute(&sql, &rs, &cancel).await
             } else {
-                let transaction = match (read_only, dialect) {
-                    (true, Dialect::Postgres) => Some("BEGIN TRANSACTION READ ONLY"),
-                    (true, Dialect::MySql | Dialect::MariaDb) => Some("START TRANSACTION READ ONLY"),
-                    _ => None,
-                };
-                let session = e.sessions.lock().entry(MCP_SESSION.into()).or_default().clone();
+                let own = read_only && dialect.enforces_read_only();
+                if own {
+                    params.config.options.insert("readOnly".into(), OptionValue::Bool(true));
+                }
+                let session = e.sessions.lock().entry(if own { MCP_READ_SESSION } else { MCP_SESSION }.into()).or_default().clone();
                 let mut guard = this.ensure(params, &session).await?;
                 let conn = guard.as_mut().unwrap();
-                if let Some(begin) = transaction {
-                    conn.execute(begin, &ResultSet::new(begin), &cancel).await?;
-                }
                 let result = tokio::select! {
                     r = conn.execute(&sql, &rs, &cancel) => r,
                     _ = async { cancel.cancelled().await; tokio::time::sleep(cancel_grace(dialect)).await } => Err(anyhow!("query cancelled")),
                 };
-                let mut drop_session = result.is_err() && cancel.is_cancelled();
-                if transaction.is_some() && conn.execute("ROLLBACK", &ResultSet::new("ROLLBACK"), &CancellationToken::new()).await.is_err() {
-                    drop_session = true;
-                }
-                if drop_session || (result.is_err() && conn.ping().await.is_err()) {
+                if result.is_err() && (cancel.is_cancelled() || conn.ping().await.is_err()) {
                     *guard = None;
                 }
                 result
@@ -828,7 +829,7 @@ impl Engine {
             let c = e.config.read();
             (c.dialect, c.endpoint.clone())
         };
-        if matches!(dialect, Dialect::MongoDb | Dialect::Jdbc | Dialect::Odbc | Dialect::FlightSql | Dialect::S3 | Dialect::DuckDb) {
+        if !dialect.edits_rows() {
             return Err(NotEditable::Dialect(dialect));
         }
         let (source, select_star, mapped) = match omni_sql::analyze_editability(&rs.sql, dialect) {
@@ -1082,7 +1083,7 @@ impl Engine {
     /// Stops the JDBC JVM; JDBC sessions are dropped and reconnect on next use.
     pub fn stop_jvm(&self) -> bool {
         let stopped = omni_drivers::jdbc::stop_jvm();
-        let jdbc: Vec<String> = self.conns.read().values().map(|e| e.config.read().clone()).filter(|c| c.dialect == Dialect::Jdbc).map(|c| c.id).collect();
+        let jdbc: Vec<String> = self.conns.read().values().map(|e| e.config.read().clone()).filter(|c| matches!(c.dialect, Dialect::Jdbc | Dialect::Db2)).map(|c| c.id).collect();
         for id in jdbc {
             self.disconnect(&id);
         }

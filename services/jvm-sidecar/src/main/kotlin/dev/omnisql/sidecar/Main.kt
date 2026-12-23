@@ -51,7 +51,14 @@ internal fun serve(input: BufferedReader, output: OutputStream) {
                     respond(JSONObject().put("id", JSONObject.NULL).put("ok", false).put("causeTag", "invalid-request").put("message", "invalid JSON request"))
                     continue
                 }
-            pool.execute { respond(handle(request)) }
+            pool.execute {
+                try {
+                    respond(handle(request))
+                } catch (e: Throwable) {
+                    // Every request gets an answer, even without memory for its result.
+                    respond(failure(request.opt("id") ?: JSONObject.NULL, e))
+                }
+            }
         }
     } finally {
         // Answer what is still running, then release every connection.
@@ -73,29 +80,44 @@ internal fun handle(request: JSONObject): JSONObject {
             .put("causeTag", e.causeTag)
             .put("message", e.message)
             .put("sqlState", e.sqlState ?: JSONObject.NULL)
-    } catch (e: Exception) {
-        JSONObject().put("id", id).put("ok", false).put("causeTag", "unknown").put("message", e.message ?: e.javaClass.name)
+    } catch (e: Throwable) {
+        // A driver's jar may also fail to load, or a value not fit in memory.
+        failure(id, e)
     }
+}
+
+private fun failure(id: Any, e: Throwable): JSONObject {
+    val message = if (e is Exception && e.message != null) e.message else e.toString()
+    return JSONObject().put("id", id).put("ok", false).put("causeTag", "unknown").put("message", message)
 }
 
 private fun dispatch(request: JSONObject): JSONObject {
     val connectionId = request.optString("connectionId")
     return when (val op = request.optString("op")) {
         "connect" -> {
-            JdbcConnectionManager.connect(
+            val properties = request.optJSONObject("properties")?.let { p -> p.keySet().associateWith { p.getString(it) } }.orEmpty()
+            val certificate =
+                request.optJSONObject("trustServer")?.let { t ->
+                    val file = JdbcConnectionManager.serverCertificate(t.getString("host"), t.getInt("port"))
+                    mapOf(t.getString("property") to file.path)
+                }
+            val server = JdbcConnectionManager.connect(
                 connectionId = connectionId,
                 jarPath = request.getString("jarPath"),
                 driverClassName = request.getString("driverClassName"),
                 jdbcUrl = request.getString("jdbcUrl"),
                 user = request.optStringOrNull("user"),
                 password = request.optStringOrNull("password"),
+                properties = properties + certificate.orEmpty(),
             )
-            JSONObject()
+            JSONObject().put("product", server.name).put("version", server.version)
         }
         "ping" -> JSONObject().also { JdbcConnectionManager.ping(connectionId) }
         "execute" -> pageJson(JdbcConnectionManager.execute(connectionId, request.getString("sql"), request.optInt("pageRows", 0)))
         "fetch" -> pageJson(JdbcConnectionManager.fetch(connectionId, request.optInt("pageRows", 0)))
         "cancel" -> JSONObject().also { JdbcConnectionManager.cancel(connectionId) }
+        "release" -> JSONObject().also { JdbcConnectionManager.release(connectionId) }
+        "transaction" -> JSONObject().also { JdbcConnectionManager.transaction(connectionId, request.getString("action")) }
         "close" -> JSONObject().also { JdbcConnectionManager.close(connectionId) }
         "schemas" -> JSONObject().put("schemas", JSONArray(JdbcConnectionManager.schemaNames(connectionId)))
         "introspect" -> {

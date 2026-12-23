@@ -81,6 +81,120 @@ class JdbcConnectionManagerTest {
             JdbcConnectionManager.close(connectionId)
         }
     }
+
+    private fun <T> withH2(block: (String) -> T): T {
+        val id = "test-${System.nanoTime()}"
+        JdbcConnectionManager.connect(id, h2JarPath, "org.h2.Driver", "jdbc:h2:mem:$id;DB_CLOSE_DELAY=-1", "sa", "")
+        try {
+            return block(id)
+        } finally {
+            JdbcConnectionManager.close(id)
+        }
+    }
+
+    private fun count(id: String): Any? = JdbcConnectionManager.execute(id, "select count(*) from t", 10).rows[0][0]
+
+    @Test
+    fun `a transaction groups statements until commit or rollback`() =
+        withH2 { id ->
+            JdbcConnectionManager.execute(id, "create table t (n int)", 10)
+            // Nothing is open: no error, nothing changes.
+            JdbcConnectionManager.transaction(id, "commit")
+
+            JdbcConnectionManager.transaction(id, "begin")
+            JdbcConnectionManager.execute(id, "insert into t values (1)", 10)
+            JdbcConnectionManager.transaction(id, "rollback")
+            assertEquals(0L, count(id))
+
+            JdbcConnectionManager.transaction(id, "begin")
+            JdbcConnectionManager.execute(id, "insert into t values (1)", 10)
+            JdbcConnectionManager.transaction(id, "commit")
+            // Autocommit is on again: there is nothing left to roll back.
+            JdbcConnectionManager.execute(id, "insert into t values (2)", 10)
+            JdbcConnectionManager.transaction(id, "rollback")
+            assertEquals(2L, count(id))
+        }
+
+    @Test
+    fun `closing a connection rolls its transaction back`() =
+        withH2 { id ->
+            JdbcConnectionManager.execute(id, "create table t (n int)", 10)
+            val other = "$id-other"
+            JdbcConnectionManager.connect(other, h2JarPath, "org.h2.Driver", "jdbc:h2:mem:$id", "sa", "")
+            JdbcConnectionManager.transaction(other, "begin")
+            JdbcConnectionManager.execute(other, "insert into t values (1)", 10)
+            JdbcConnectionManager.close(other)
+            assertEquals(0L, count(id))
+        }
+
+    @Test
+    fun `release closes the open result and keeps the connection`() =
+        withH2 { id ->
+            assertFalse(JdbcConnectionManager.execute(id, "select x from system_range(1, 100)", 10).done)
+            JdbcConnectionManager.release(id)
+            assertFailsWith<JdbcConnectionManager.JdbcError> { JdbcConnectionManager.fetch(id, 10) }
+            JdbcConnectionManager.release(id)
+            JdbcConnectionManager.ping(id)
+        }
+
+    @Test
+    fun `wide rows end a page early`() =
+        withH2 { id ->
+            val sql = "select repeat('x', 1000000) from system_range(1, 20)"
+            var page = JdbcConnectionManager.execute(id, sql, 1000)
+            assertFalse(page.done)
+            assertTrue(page.rows.size < 20)
+            var rows = page.rows.size
+            while (!page.done) {
+                page = JdbcConnectionManager.fetch(id, 1000)
+                rows += page.rows.size
+            }
+            assertEquals(20, rows)
+        }
+
+    @Test
+    fun `XML and numbers JSON lacks are sent as text`() {
+        java.sql.DriverManager.getConnection("jdbc:h2:mem:xml", "sa", "").use { connection ->
+            val xml = connection.createSQLXML().apply { string = "<a>ação</a>" }
+            assertEquals("<a>ação</a>", JdbcConnectionManager.toJsonValue(xml))
+        }
+        withH2 { id ->
+            val row = JdbcConnectionManager.execute(id, "select cast('NaN' as double precision), cast('-Infinity' as real)", 10).rows[0]
+            assertEquals(listOf<Any?>("NaN", "-Infinity"), row)
+        }
+    }
+
+    @Test
+    fun `reads the certificate a TLS server presents`() {
+        val folder = java.nio.file.Files.createTempDirectory("omni-sql-tls").toFile()
+        val store = java.io.File(folder, "server.p12")
+        val keytool = java.io.File(System.getProperty("java.home"), "bin/keytool").path
+        val made =
+            ProcessBuilder(
+                keytool, "-genkeypair", "-alias", "s", "-keyalg", "RSA", "-dname", "CN=self-signed", "-storetype", "PKCS12",
+                "-keystore", store.path, "-storepass", "changeit",
+            ).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start().waitFor()
+        assertEquals(0, made)
+        try {
+            val keys = java.security.KeyStore.getInstance("PKCS12").apply { store.inputStream().use { load(it, "changeit".toCharArray()) } }
+            val managers =
+                javax.net.ssl.KeyManagerFactory.getInstance(javax.net.ssl.KeyManagerFactory.getDefaultAlgorithm())
+                    .apply { init(keys, "changeit".toCharArray()) }.keyManagers
+            val context = javax.net.ssl.SSLContext.getInstance("TLS").apply { init(managers, null, null) }
+            context.serverSocketFactory.createServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress()).use { server ->
+                val answering = Thread { runCatching { server.accept().use { it.getInputStream().read() } } }.apply { isDaemon = true; start() }
+                val pem = JdbcConnectionManager.serverCertificate(server.inetAddress.hostAddress, server.localPort)
+                val read =
+                    pem.inputStream().use { java.security.cert.CertificateFactory.getInstance("X.509").generateCertificate(it) }
+                assertEquals(keys.getCertificate("s"), read)
+                pem.delete()
+                answering.join(5000)
+            }
+        } finally {
+            folder.deleteRecursively()
+        }
+    }
+
     @Test
     fun `introspect discovers schema, table and columns via DatabaseMetaData`() {
         val connectionId = "test-${System.nanoTime()}"

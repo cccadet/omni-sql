@@ -287,6 +287,30 @@ O que mudou em relação ao addon:
 
 Falta testar com um Dremio real: os testes usam o GizmoSQL (DuckDB).
 
+### Novas bases (decidido e feito em 2026-12-23)
+
+| Bases | Como | Crates |
+| --- | --- | --- |
+| CockroachDB, YugabyteDB, TimescaleDB, Supabase, Neon | driver do PostgreSQL | — |
+| TiDB, SingleStore | driver do MySQL | — |
+| BigQuery, Snowflake, ClickHouse, Trino | HTTP (`http.rs` comum) | `reqwest`; `ring` e `base64` para assinar os JWTs |
+| Cassandra, ScyllaDB | CQL nativo | `scylla` |
+| SAP HANA | protocolo nativo | `hdbconnect_async` |
+| IBM Db2 | JDBC pela JVM, com o jar da IBM escolhido pelo usuário | — |
+
+- **Produto, não dialeto:** uma base compatível é salva como o dialeto de base
+  mais a opção `product` (`PRODUCTS` em `omni-core`), que muda porta padrão,
+  nome, logotipo e exigência de TLS. O resto do app não precisa conhecê-la.
+- **Sem edição na grade nem dump** nos sete dialetos novos
+  (`Dialect::edits_rows` e `Dialect::dumps`).
+- **MCP de leitura:** `Dialect::enforces_read_only` abre uma sessão própria com
+  a opção `readOnly`, e o driver recusa a escrita.
+- **Descartados:** Databricks e Redshift ficaram fora da lista; o driver da IBM
+  não pode ser distribuído com o app.
+- **Limite dos testes:** BigQuery e Snowflake só rodam contra emuladores, que
+  não validam credenciais; Supabase é testado pela imagem do Postgres deles, e
+  o Neon não tem imagem.
+
 ## Testes
 
 - Os testes Node atuais servem de oráculo de comportamento durante o port e

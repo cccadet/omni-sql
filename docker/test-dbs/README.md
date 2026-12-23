@@ -55,6 +55,38 @@ with Windows against the `mssql` fixture; elsewhere set
 `OMNI_SQL_ODBC_CONNECTION` to a connection string, or the test says it was
 skipped.
 
+## One database at a time
+
+`docker-compose.engines.yml` holds the databases that would not fit in memory or
+on disk together. Start one, test it and remove it:
+
+```bash
+docker compose -f docker/test-dbs/docker-compose.engines.yml up -d --wait clickhouse
+OMNI_SQL_LIVE=1 OMNI_SQL_LIVE_ENGINES=clickhouse cargo test --workspace --test live clickhouse
+docker compose -f docker/test-dbs/docker-compose.engines.yml --profile clickhouse down -v
+```
+
+| Service | Port | User / password |
+| --- | --- | --- |
+| `cockroachdb` | 26257 | `root`, no password |
+| `yugabytedb` | 5434 | `yugabyte`, no password |
+| `timescaledb`, `supabase` | 5435, 5436 | `postgres` / `omni` |
+| `tidb` | 4000 | `root`, no password |
+| `singlestore` | 3317 | `root` / `omni` |
+| `bigquery` (emulator) | 9050 | project `test`, no credentials |
+| `snowflake` (emulator) | 8086 | no credentials |
+| `clickhouse` | 8123 | `omni` / `omni` |
+| `trino` | 8085 | any user, no password |
+| `cassandra`, `scylladb` | 9042, 9043 | none |
+| `hana` | 39041 | `SYSTEM` / `Omni2024Test` |
+| `db2` | 50000 | `db2inst1` / `omni2024` |
+
+Three images ask you to accept their vendor's licence. SAP HANA express starts
+only with `OMNI_SQL_HANA_LICENSE_FLAG=--agree-to-sap-license` and Db2 only with
+`OMNI_SQL_DB2_LICENSE=accept`; using the SingleStore development image means
+accepting its terms. HANA needs 8 GB for itself. The Db2 test also needs IBM's
+JDBC driver: put its path in `OMNI_SQL_TEST_DB2_JAR`.
+
 ## S3
 
 MinIO fixtures write CSV, Parquet, Delta, Iceberg and DuckLake to bucket

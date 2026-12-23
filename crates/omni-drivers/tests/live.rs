@@ -4,6 +4,30 @@
 
 use omni_core::{CancellationToken, ConnectParams, ConnectionConfig, Dialect, OptionValue, ResultSet};
 
+#[path = "live/bigquery.rs"]
+mod bigquery;
+#[path = "live/cassandra.rs"]
+mod cassandra;
+#[path = "live/clickhouse.rs"]
+mod clickhouse;
+#[path = "live/compatible.rs"]
+mod compatible;
+#[path = "live/db2.rs"]
+mod db2;
+#[path = "live/hana.rs"]
+mod hana;
+#[path = "live/snowflake.rs"]
+mod snowflake;
+#[path = "live/trino.rs"]
+mod trino;
+
+/// The databases of docker-compose.engines.yml start one at a time (memory):
+/// `OMNI_SQL_LIVE_ENGINES=clickhouse,trino` names the running ones. A named
+/// database that does not answer is a failure.
+fn live_engine(name: &str) -> bool {
+    live() && std::env::var("OMNI_SQL_LIVE_ENGINES").is_ok_and(|v| v.split(',').any(|e| e.trim() == name))
+}
+
 fn live() -> bool {
     std::env::var("OMNI_SQL_LIVE").is_ok_and(|v| v == "1")
 }

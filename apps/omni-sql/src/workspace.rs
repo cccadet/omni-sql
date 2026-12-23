@@ -1044,10 +1044,10 @@ impl Workspace {
                 h_flex()
                     .gap_2()
                     .text_sm()
-                    .child(crate::chrome::dialect_logo(c.dialect, px(16.)))
+                    .child(crate::chrome::connection_logo(c, px(16.)))
                     .child(div().font_weight(FontWeight::SEMIBOLD).max_w(px(220.)).truncate().child(c.label.clone()))
                     .child(sep())
-                    .child(div().text_color(theme.muted_foreground).child(c.dialect.label()))
+                    .child(div().text_color(theme.muted_foreground).child(c.type_label()))
                     .when(!db.is_empty(), |el| el.child(sep()).child(div().text_color(theme.muted_foreground).max_w(px(160.)).truncate().child(db)))
                     .when_some(env, |el, e| el.child(sep()).child(crate::environments::badge(&e)))
                     .child(sep())
@@ -1196,7 +1196,7 @@ impl Workspace {
                 .when(selected, |el| el.bg(theme.background))
                 .cursor_pointer()
                 .hover(|s| s.bg(theme.list_hover))
-                .children(conn.as_ref().map(|c| crate::chrome::dialect_logo(c.dialect, px(16.))))
+                .children(conn.as_ref().map(|c| crate::chrome::connection_logo(c, px(16.))))
                 .child(
                     v_flex()
                         .max_w(px(200.))
@@ -1303,7 +1303,7 @@ impl Workspace {
             .bg(theme.title_bar)
             .text_color(theme.muted_foreground)
             .child(match &conn {
-                Some(c) => h_flex().gap_1p5().child(crate::chrome::dialect_logo(c.dialect, px(12.))).child(c.dialect.label()).into_any_element(),
+                Some(c) => h_flex().gap_1p5().child(crate::chrome::connection_logo(c, px(12.))).child(c.type_label()).into_any_element(),
                 None => div().child(t("No connection")).into_any_element(),
             })
             .child(
