@@ -300,6 +300,15 @@ fn folder_path(folder: &str, folders: &Map<String, Value>) -> String {
     parts.join(" / ")
 }
 
+/// "Trust server certificate" of a DBeaver SQL Server connection: its own
+/// checkbox, the driver property, or the JDBC URL.
+fn trusts_certificate(cfg: &Map<String, Value>, url: &str) -> bool {
+    let on = |section: &str, name: &str| cfg.get(section).and_then(|s| s.get(name)).is_some_and(|v| v == &Value::Bool(true) || text(Some(v)).eq_ignore_ascii_case("true"));
+    on("provider-properties", "sslTrustServerCertificate")
+        || on("properties", "trustServerCertificate")
+        || url.split(';').filter_map(|kv| kv.split_once('=')).any(|(k, v)| k.trim().eq_ignore_ascii_case("trustServerCertificate") && v.trim().eq_ignore_ascii_case("true"))
+}
+
 fn parse_dbeaver(doc: &Value, credentials: &HashMap<String, SavedLogin>) -> Result<Vec<Candidate>> {
     let Some(conns) = doc.get("connections").and_then(Value::as_object) else { bail!("not a DBeaver data-sources.json") };
     let empty = Map::new();
@@ -347,6 +356,9 @@ fn parse_dbeaver(doc: &Value, credentials: &HashMap<String, SavedLogin>) -> Resu
             });
             if ssl {
                 c.options.insert("ssl".into(), OptionValue::Text("require".into()));
+            }
+            if dialect == Dialect::SqlServer && trusts_certificate(cfg, &url) {
+                c.options.insert("trustServerCertificate".into(), OptionValue::Bool(true));
             }
             let environment = match text(cfg.get("type")).to_lowercase().as_str() {
                 "dev" => Some("development"),
@@ -414,6 +426,22 @@ mod tests {
         assert_eq!(by("ora-1").config.as_ref().unwrap().endpoint, "orahost:1522/XEPDB1");
         assert_eq!(by("ms-1").config.as_ref().unwrap().endpoint, "mshost\\SQL1:1433/sales");
         assert_eq!(by("x-1").status, Status::Unsupported("driver not supported"));
+    }
+
+    #[test]
+    fn reads_dbeaver_trusted_certificate() {
+        let file = r#"{"connections": {
+            "box": { "provider": "sqlserver", "driver": "microsoft", "configuration": { "host": "h", "provider-properties": { "sslTrustServerCertificate": "true" } } },
+            "prop": { "provider": "sqlserver", "driver": "microsoft", "configuration": { "host": "h2", "properties": { "trustServerCertificate": "true" } } },
+            "url": { "provider": "sqlserver", "driver": "microsoft", "configuration": { "url": "jdbc:sqlserver://h3;databaseName=d;trustServerCertificate=true" } },
+            "off": { "provider": "sqlserver", "driver": "microsoft", "configuration": { "host": "h4", "provider-properties": { "sslTrustServerCertificate": "false" } } },
+            "none": { "provider": "sqlserver", "driver": "microsoft", "configuration": { "host": "h5" } },
+            "pg": { "provider": "postgresql", "driver": "postgres-jdbc", "configuration": { "host": "h6", "properties": { "trustServerCertificate": "true" } } }
+        }}"#;
+        let got = parse(Source::Dbeaver, file, &[], &HashMap::new()).unwrap();
+        let mut trusted: Vec<_> = got.iter().filter(|c| c.config.as_ref().unwrap().option_bool("trustServerCertificate") == Some(true)).map(|c| c.source_id.as_str()).collect();
+        trusted.sort();
+        assert_eq!(trusted, ["box", "prop", "url"]);
     }
 
     #[test]

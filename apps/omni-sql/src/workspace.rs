@@ -1241,7 +1241,23 @@ impl Workspace {
                         .small()
                         .icon(IconName::Plus)
                         .tooltip(t("New tab (Ctrl+T)"))
-                        .on_click(cx.listener(|this, _, window, cx| this.new_tab(&NewTab, window, cx))),
+                        // When the pointer jumps here from the title bar (touch,
+                        // remote desktop), Windows takes the press for the title
+                        // bar's and its move loop swallows the release: act on the
+                        // press. The click is left for the keyboard.
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, window, cx| {
+                                window.prevent_default();
+                                cx.stop_propagation();
+                                this.new_tab(&NewTab, window, cx);
+                            }),
+                        )
+                        .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+                            if matches!(event, ClickEvent::Keyboard(_)) {
+                                this.new_tab(&NewTab, window, cx);
+                            }
+                        })),
                 ),
             )
             .child(div().flex_1())

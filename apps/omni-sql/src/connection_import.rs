@@ -1,7 +1,7 @@
 //! Import connections from a file (omni-sql export or DBeaver's
 //! `data-sources.json`), and export them, as in the old app.
 
-use crate::i18n::{t, tr};
+use crate::i18n::{n, t, t_dyn, tr};
 use std::collections::HashSet;
 use std::rc::Rc;
 
@@ -14,6 +14,18 @@ use gpui_kit::*;
 use omni_core::ConnectionGroup;
 use omni_engine::omni_store::transfer::{self, Candidate, Source, Status};
 use omni_engine::Engine;
+
+/// Why an entry cannot be imported (`Status::Unsupported`), listed here for translation.
+const _REASONS: [&str; 3] = [n("driver not supported"), n("invalid entry"), n("no address")];
+
+/// Why a file cannot be read (errors of `transfer`), listed here for translation.
+const _FILE_ERRORS: [&str; 5] = [
+    n("not a valid connection file"),
+    n("not an omni-sql connection export"),
+    n("the file comes from a newer omni-sql version"),
+    n("not a DBeaver data-sources.json"),
+    n("not a readable DBeaver credentials-config.json"),
+];
 
 pub type OnImported = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -92,7 +104,7 @@ impl ConnectionImport {
                         this.message = None;
                         this.reparse();
                     }
-                    Err(e) => this.message = Some((false, format!("{e:#}"))),
+                    Err(e) => this.message = Some((false, t_dyn(&format!("{e:#}")).to_string())),
                 }
                 cx.notify();
             })
@@ -113,7 +125,7 @@ impl ConnectionImport {
             Err(e) => {
                 self.candidates.clear();
                 self.selected.clear();
-                self.message = Some((false, format!("{e:#}")));
+                self.message = Some((false, t_dyn(&format!("{e:#}")).to_string()));
             }
         }
     }
@@ -218,11 +230,12 @@ impl Render for ConnectionImport {
                         v_flex().gap_1().children(self.candidates.iter().enumerate().map(|(i, c)| {
                             let id = c.source_id.clone();
                             let note = match &c.status {
-                                Status::Ready => String::new(),
-                                Status::Duplicate => format!(" · {}", t("already saved")),
-                                Status::Unsupported(why) => format!(" · {why} ({})", c.driver),
+                                Status::Ready => None,
+                                Status::Duplicate => Some(t("already saved").to_string()),
+                                Status::Unsupported(why) => Some(format!("{} ({})", t_dyn(why), c.driver)),
                             };
-                            let detail = c.config.as_ref().map(|k| format!("{} · {}", k.dialect.label(), k.endpoint)).unwrap_or_default();
+                            let detail = c.config.as_ref().map(|k| format!("{} · {}", k.dialect.label(), k.endpoint));
+                            let detail = detail.into_iter().chain(note).collect::<Vec<_>>().join(" · ");
                             h_flex()
                                 .gap_2()
                                 .child(
@@ -241,7 +254,7 @@ impl Render for ConnectionImport {
                                 .child(
                                     v_flex()
                                         .child(div().text_sm().child(format!("{}{}", c.label, c.folder.as_ref().map(|f| format!("  ({f})")).unwrap_or_default())))
-                                        .child(div().text_xs().text_color(muted).child(format!("{detail}{note}"))),
+                                        .child(div().text_xs().text_color(muted).child(detail)),
                                 )
                         })),
                     ),
