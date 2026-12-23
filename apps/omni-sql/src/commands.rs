@@ -47,10 +47,10 @@ struct Command {
 
 use Dialect::*;
 use crate::i18n::{n, t, t_dyn};
-const ALL: &[Dialect] = &[Postgres, MySql, MariaDb, SqlServer, Oracle, Jdbc, Odbc];
+const ALL: &[Dialect] = &[Postgres, MySql, MariaDb, SqlServer, Oracle, Jdbc, Odbc, FlightSql];
 const MYSQL: &[Dialect] = &[MySql, MariaDb];
 /// ANSI commands SQLite also accepts (it has no GRANT nor sessions).
-const PORTABLE: &[Dialect] = &[Postgres, MySql, MariaDb, SqlServer, Oracle, Jdbc, Odbc, Sqlite];
+const PORTABLE: &[Dialect] = &[Postgres, MySql, MariaDb, SqlServer, Oracle, Jdbc, Odbc, FlightSql, Sqlite];
 
 const COMMANDS: &[Command] = &[
     Command { title: n("Insert row"), description: n("Insert a row with explicit columns and values."), category: Category::Data, dialects: PORTABLE, search: &["inserir dados", "inserir linha", "insert into"], sql: "INSERT INTO table_name (id, column_name)\nVALUES (value, value);" },

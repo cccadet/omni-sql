@@ -18,9 +18,10 @@ dialog.
 The connection dialog walks through:
 
 1. **Database type:** PostgreSQL, MySQL, MariaDB, SQL Server, Oracle, SQLite,
-   MongoDB, S3, generic JDBC or ODBC.
+   MongoDB, S3, Arrow Flight SQL, generic JDBC or ODBC.
 2. **Connection details:** host, port, database or service, user and password,
-   a SQLite file, or a JDBC URL / ODBC connection string.
+   a SQLite file, a JDBC URL, an ODBC connection string or a
+   Flight SQL address.
 3. **Options:** folder, environment, SSL, **MCP access** and which schemas to
    load.
 

@@ -4,6 +4,7 @@
 pub mod batch;
 pub mod ddl;
 pub mod endpoint;
+pub mod flight;
 pub mod jdbc;
 pub mod mongo;
 pub mod mssql;
@@ -29,6 +30,7 @@ pub fn driver_for(dialect: Dialect) -> Option<Arc<dyn Driver>> {
         Dialect::MongoDb => Arc::new(mongo::MongoDriver),
         Dialect::Odbc => Arc::new(odbc::OdbcDriver),
         Dialect::Jdbc => Arc::new(jdbc::JdbcDriver),
+        Dialect::FlightSql => Arc::new(flight::FlightDriver),
         _ => return None,
     })
 }

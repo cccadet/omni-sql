@@ -47,7 +47,7 @@ pub fn default_options(d: Dialect) -> &'static [&'static str] {
         Dialect::SqlServer => &["NULL", "0", "1", "''", "GETDATE()", "SYSDATETIME()", "NEWID()", "NEWSEQUENTIALID()"],
         Dialect::Oracle => &["NULL", "0", "1", "''", "SYSDATE", "SYSTIMESTAMP", "SYS_GUID()", "sequence_name.NEXTVAL"],
         Dialect::Sqlite => &["NULL", "0", "1", "''", "CURRENT_DATE", "CURRENT_TIME", "CURRENT_TIMESTAMP"],
-        Dialect::Jdbc | Dialect::Odbc => &["NULL", "0", "1", "true", "false", "''", "CURRENT_DATE", "CURRENT_TIMESTAMP"],
+        Dialect::Jdbc | Dialect::Odbc | Dialect::FlightSql => &["NULL", "0", "1", "true", "false", "''", "CURRENT_DATE", "CURRENT_TIMESTAMP"],
         _ => &[],
     }
 }

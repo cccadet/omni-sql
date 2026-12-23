@@ -11,7 +11,8 @@ apps/omni-sql          Native app (package omni-sql-app, binary omni-sql): GPUI 
                        `omni-sql mcp` is the MCP stdio bridge
 crates/omni-core       Domain types, Driver/Connection traits, ResultSet (Arrow)
 crates/omni-drivers    tokio-postgres, mysql_async (MySQL/MariaDB), mssql-rs, oracledb (thin),
-                       rusqlite, odbc-api, mongodb (+ SQL translation), JDBC through the JVM
+                       rusqlite, odbc-api, arrow-flight (Flight SQL), mongodb (+ SQL
+                       translation), JDBC through the JVM
 crates/omni-sql        Dialects, lexer, completion, polyglot-sql (CTE scope, diagnostics,
                        editability, risk, formatting)
 crates/omni-store      omni-sql.db (rusqlite) + OS keyring; import of the previous app's data

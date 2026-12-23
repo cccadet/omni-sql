@@ -455,7 +455,7 @@ impl Render for TableDialog {
                         .child(div().id("sql-preview").max_h(px(180.)).overflow_y_scroll().p_2().rounded_md().bg(cx.theme().secondary).font_family("monospace").text_xs().child(text)),
                 )
             })
-            .when(matches!(self.dialect, Dialect::Jdbc | Dialect::Odbc), |el| {
+            .when(matches!(self.dialect, Dialect::Jdbc | Dialect::Odbc | Dialect::FlightSql), |el| {
                 el.child(div().text_xs().text_color(cx.theme().muted_foreground).child(t("Generic connection: review the SQL for your database before running it.")))
             })
             .child(

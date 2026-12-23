@@ -712,5 +712,7 @@
   "{what} copied.": "{what} copiado.",
   "↑↓ move · Enter switch · Esc close": "↑↓ navegar · Enter trocar · Esc fechar",
   "▶ Preview {name}": "▶ Prévia {name}",
-  "✓ {count} rows": "✓ {count} linhas"
+  "✓ {count} rows": "✓ {count} linhas",
+  "grpc://host:32010  or  grpc+tls://host:443": "grpc://host:32010  ou  grpc+tls://host:443",
+  "grpc+tls:// encrypts the connection; grpc:// does not. To sign in with a token, leave the user empty and enter the token as the password.": "grpc+tls:// criptografa a conexão; grpc:// não. Para entrar com um token, deixe o usuário vazio e informe o token como senha."
 }

@@ -34,6 +34,10 @@ mongodb = "3.11"
 # narrow functions pass SQL and connection strings in the process locale,
 # which is "C" in a Rust program, so accents reached the server mangled.
 odbc-api = { version = "28.2", default-features = false, features = ["odbc_version_3_80", "wide"] }
+# Arrow Flight SQL (RUST_MIGRATION.md, approved 2026-12-23). tonic is the version
+# arrow-flight pins; only its channel types are used here.
+arrow-flight = { version = "60", features = ["flight-sql", "tls-ring", "tls-native-roots"] }
+tonic = { version = "0.14", default-features = false, features = ["channel", "tls-ring", "tls-native-roots"] }
 
 [dev-dependencies]
 omni-sql.workspace = true

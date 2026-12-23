@@ -40,6 +40,7 @@ pub fn dialect_icon(dialect: Dialect) -> Icon {
         Dialect::MongoDb => 0x4faa41,
         Dialect::S3 => 0xe8912d,
         Dialect::Jdbc | Dialect::Odbc => 0x9aa0a6,
+        Dialect::FlightSql => 0x3b9ec9,
     };
     Icon::new(Lucide::Database).small().text_color(rgb(color))
 }
@@ -104,6 +105,7 @@ fn dialect_svg(dialect: Dialect) -> &'static str {
         Dialect::MongoDb => r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="#47A248" d="M8 0C6 3 3 5 3 8c0 3 2 5 5 6 3-1 5-3 5-6 0-3-3-5-5-8Z"/><path stroke="#235A27" d="M8 4v12"/></svg>"##,
         Dialect::S3 => r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M3 5.5C3 4.1 5.2 3 8 3s5 1.1 5 2.5S10.8 8 8 8 3 6.9 3 5.5Z" fill="#E8722B"/><path d="M3 5.5v5C3 11.9 5.2 13 8 13s5-1.1 5-2.5v-5" stroke="#E8722B" stroke-width="1.5" fill="none"/></svg>"##,
         Dialect::Jdbc => r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect x="5" y="2" width="6" height="5" rx="1" fill="#999"/><rect x="6.5" y="3.5" width="1" height="2" rx="0.3" fill="#555"/><rect x="8.5" y="3.5" width="1" height="2" rx="0.3" fill="#555"/><rect x="7.2" y="7" width="1.6" height="4" rx="0.5" fill="#999"/><rect x="6" y="10" width="4" height="2" rx="1" fill="#999"/></svg>"##,
+        Dialect::FlightSql => r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M2 3.5L6 8L2 12.5M6.5 3.5L10.5 8L6.5 12.5M11 3.5L15 8L11 12.5" stroke="#3b9ec9" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>"##,
         Dialect::Odbc => r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><ellipse cx="6" cy="8" rx="3.5" ry="2.5" stroke="#999" stroke-width="1.5" fill="none"/><ellipse cx="10" cy="8" rx="3.5" ry="2.5" stroke="#999" stroke-width="1.5" fill="none"/></svg>"##,
     }
 }
@@ -124,7 +126,7 @@ pub fn database_name(c: &ConnectionConfig) -> String {
     let e = c.endpoint.trim();
     match c.dialect {
         Dialect::Sqlite | Dialect::DuckDb => std::path::Path::new(e).file_name().and_then(|n| n.to_str()).unwrap_or(e).to_string(),
-        Dialect::Odbc | Dialect::Jdbc | Dialect::S3 => String::new(),
+        Dialect::Odbc | Dialect::Jdbc | Dialect::FlightSql | Dialect::S3 => String::new(),
         _ => {
             let rest = e.split_once("://").map_or(e, |(_, r)| r);
             let rest = rest.rsplit_once('@').map_or(rest, |(_, r)| r);

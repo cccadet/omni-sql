@@ -253,18 +253,39 @@ fases 4–7 seguem sobre ela. A ordem do que falta está em
 [NATIVE_ARCHITECTURE.md](NATIVE_ARCHITECTURE.md#ordem-das-etapas-pendentes):
 layout por último, e o teste de IME/NVDA depois do layout.
 
-### Pendências a analisar
+### Arrow Flight SQL (decidido e feito em 2026-12-23)
 
-- **Arrow Flight SQL** (branch `feat/arrow-flight-addon`, commit `ac0efdb`,
-  de 2026-12-15, fora da `main`): conexões Flight SQL feitas para o app
-  antigo, com um addon Node em Rust (`packages/flight-native`, napi-rs +
-  `arrow-flight`). Ele tem handshake ou token bearer, texto puro ou TLS,
-  consultas limitadas, RPC de update para DML/DDL, streaming para a análise
-  local e metadados (GetDbSchemas/GetTables), além de MCP, diálogo de
-  conexão e um fixture GizmoSQL no `docker/test-dbs`. Falta decidir como
-  trazer isso para o app nativo: provavelmente um driver em `omni-drivers`
-  usando `arrow-flight` direto, sem napi-rs, reaproveitando o adapter,
-  os testes e o fixture. A ideia é analisar isso junto antes de implementar.
+O app antigo tinha conexões Flight SQL por um addon Node em Rust (commit
+`ac0efdb`, PR #80, nunca na `main`). No app nativo virou um driver em
+`omni-drivers/src/flight.rs` com o `arrow-flight` direto.
+
+- **Por que `arrow-flight`:** é o crate oficial do Apache Arrow, na mesma
+  versão do Arrow do workspace, sobre Tokio. Os resultados já são Arrow no
+  núcleo, então os lotes entram sem conversão. Custo: 7 crates novos.
+- **ADBC, descartado:** o driver Flight SQL do ADBC é em Go; seria uma DLL a
+  mais no instalador. Reavaliar só se o app quiser vários bancos via ADBC.
+- **JDBC pela JVM:** continua possível como alternativa do usuário, mas exige
+  Java e converte linha a linha.
+
+O que mudou em relação ao addon:
+
+1. **Sem ping HTTP/2.** O addon mandava um a cada 30 s; servidores gRPC
+   aceitam um a cada 5 minutos e derrubam a conexão (`too_many_pings`), o que
+   matava no Dremio as consultas com mais de 90 s. Fica só o keepalive de TCP.
+2. Mensagens de até 256 MB (o padrão do tonic, 4 MB, é menor que lotes reais).
+3. Tempo limite só para conectar e entrar. Um limite em INSERT/UPDATE podia
+   mostrar erro com a gravação feita no servidor.
+4. Cancelar pede ao servidor (`CancelFlightInfo`) e fecha o stream.
+5. Metadados pelo `information_schema`, em duas consultas, com o GetTables
+   como alternativa. Pedir as colunas pelo GetTables pode fazer o servidor
+   abrir tabela por tabela (suspeita para os 44 s do Dremio; a correção
+   original se perdeu).
+6. Só o catálogo atual aparece quando há mais de um: `schema.tabela` não
+   distingue catálogos.
+7. Dialeto genérico, id `flight-sql` (o do beta antigo), sem edição na grade,
+   plano nem definições. Acesso MCP de leitura depende só da análise do texto.
+
+Falta testar com um Dremio real: os testes usam o GizmoSQL (DuckDB).
 
 ## Testes
 

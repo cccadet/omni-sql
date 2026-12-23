@@ -25,6 +25,8 @@ pub enum Dialect {
     Jdbc,
     #[serde(rename = "odbc")]
     Odbc,
+    #[serde(rename = "flight-sql")]
+    FlightSql,
     #[serde(rename = "mongodb")]
     MongoDb,
     #[serde(rename = "duckdb")]
@@ -34,7 +36,7 @@ pub enum Dialect {
 }
 
 impl Dialect {
-    pub const ALL: [Dialect; 11] = [
+    pub const ALL: [Dialect; 12] = [
         Dialect::Postgres,
         Dialect::MySql,
         Dialect::MariaDb,
@@ -44,6 +46,7 @@ impl Dialect {
         Dialect::DuckDb,
         Dialect::Odbc,
         Dialect::Jdbc,
+        Dialect::FlightSql,
         Dialect::MongoDb,
         Dialect::S3,
     ];
@@ -57,6 +60,7 @@ impl Dialect {
             Dialect::Oracle => "oracle",
             Dialect::Sqlite => "sqlite",
             Dialect::Jdbc => "jdbc-generic",
+            Dialect::FlightSql => "flight-sql",
             Dialect::Odbc => "odbc",
             Dialect::MongoDb => "mongodb",
             Dialect::DuckDb => "duckdb",
@@ -77,6 +81,7 @@ impl Dialect {
             Dialect::Oracle => "Oracle",
             Dialect::Sqlite => "SQLite",
             Dialect::Jdbc => "JDBC",
+            Dialect::FlightSql => "Arrow Flight SQL",
             Dialect::Odbc => "ODBC",
             Dialect::MongoDb => "MongoDB",
             Dialect::DuckDb => "DuckDB",

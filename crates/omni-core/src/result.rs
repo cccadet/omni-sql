@@ -143,7 +143,7 @@ impl ResultSet {
         let batch = if batch.num_rows() > room { batch.slice(0, room) } else { batch };
         let start = g.rows;
         g.rows += batch.num_rows();
-        g.bytes += batch.get_array_memory_size();
+        g.bytes += batch_bytes(&batch);
         g.starts.push(start);
         g.batches.push(batch);
         let within = g.bytes < self.budget_bytes && g.rows < self.max_rows;
@@ -316,6 +316,19 @@ impl CellValue {
     }
 }
 
+/// Memory a batch keeps alive. Columns received from a server (Flight SQL) are
+/// slices of one message: each allocation counts once, where
+/// `get_array_memory_size` would count it again for every column.
+fn batch_bytes(batch: &RecordBatch) -> usize {
+    fn add(data: &arrow::array::ArrayData, seen: &mut std::collections::HashSet<usize>) -> usize {
+        let nulls = data.nulls().map(|n| n.buffer());
+        let own: usize = data.buffers().iter().chain(nulls).filter(|b| seen.insert(b.data_ptr().as_ptr() as usize)).map(|b| b.capacity()).sum();
+        own + data.child_data().iter().map(|c| add(c, seen)).sum::<usize>()
+    }
+    let mut seen = Default::default();
+    batch.columns().iter().map(|c| add(&c.to_data(), &mut seen)).sum()
+}
+
 pub fn format_cell(array: &dyn Array, row: usize) -> Option<String> {
     if array.is_null(row) {
         return None;
@@ -385,6 +398,16 @@ mod tests {
         assert_eq!(rs.cell_text(15, 0), None);
         assert_eq!(rs.columns()[1].name, "name");
         assert_eq!(rs.state(), ResultState::Done);
+    }
+
+    #[test]
+    fn columns_sharing_an_allocation_count_once() {
+        let ids: ArrayRef = Arc::new(Int64Array::from_iter_values(0..1000));
+        let names: Vec<String> = (0..50).map(|i| format!("c{i}")).collect();
+        let shared = RecordBatch::try_from_iter(names.iter().map(|n| (n, ids.clone()))).unwrap();
+        let rs = ResultSet::with_budget("select", 100_000, usize::MAX);
+        assert!(rs.push(shared), "8 KB held once, not 50 times: {}", rs.bytes());
+        assert!(rs.bytes() >= 8000, "{}", rs.bytes());
     }
 
     #[test]
