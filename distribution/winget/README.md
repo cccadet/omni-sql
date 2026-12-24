@@ -11,7 +11,7 @@ winget show --id cccadet.omni-sql --exact --source winget
 
 Users install and upgrade with `winget install cccadet.omni-sql` and
 `winget upgrade cccadet.omni-sql`. The package installs the Windows x64 NSIS
-installer for the current user; the installer provisions WebView2 if missing.
+installer for the current user.
 
 ## Automated updates
 
@@ -73,22 +73,16 @@ newest one is fine.
 
 ## Local manifests and validation
 
-`manifests/c/cccadet/omni-sql/0.5.4/` is a frozen fixture, not the published
-manifest; the published manifests live only in `microsoft/winget-pkgs`. The
-`WinGet package validation` workflow uses it with the real Windows client to
-check silent install, Add/Remove Programs detection, upgrade from 0.5.3 and
-silent uninstall. Windows preflight separately installs and removes each newly
-built installer through WinGet, and `winget-pkgs` validates every submitted
-manifest, so the fixture is deliberately not regenerated for each release.
-Update it only when installer metadata changes (see below). The runner trusts
-the GitHub release hosts so Mark of the Web does not block the unattended
-installer; SHA256 verification and antivirus scanning stay on.
+`manifests/c/cccadet/omni-sql/0.5.4/` is a frozen example, not the published
+manifest; the published manifests live only in `microsoft/winget-pkgs`, which
+validates every submission. It is not regenerated for each release. The release
+workflow tests the installer itself with `scripts/test-windows-installer.ps1`.
 
-`ProductCode` (`omni-sql`) and `AppsAndFeaturesEntries.Publisher` (`omnisql`,
-the Tauri default derived from `dev.omnisql`) must match what the installer
-writes to the registry. Komac carries them forward from the previous manifest,
-so if either changes, update the fixture, run the validation workflow and edit
-the generated manifest in the `winget-pkgs` PR.
+`ProductCode` (`omni-sql`) and `AppsAndFeaturesEntries` must match what the
+installer writes to the registry (`distribution/windows/omni-sql.nsi`). Komac
+carries them forward from the previous manifest. The manifests of the previous app
+have `omnisql` as `Publisher`, and the native installer writes `omni-sql`: check
+that field in the first `winget-pkgs` PR of the native app.
 
 References: [manifest authoring](https://learn.microsoft.com/windows/package-manager/package/manifest),
 [repository submission](https://learn.microsoft.com/windows/package-manager/package/repository).

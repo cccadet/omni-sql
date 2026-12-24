@@ -30,7 +30,7 @@ flowchart LR
 | Crate | Role |
 | --- | --- |
 | `crates/omni-core` | Domain types, connection configuration, the `Driver`/`Connection` traits and `ResultSet` (Arrow batches kept in the core; the grid reads only visible cells). |
-| `crates/omni-drivers` | One driver per database: `tokio-postgres`, `mysql_async`, `mssql-rs`, Oracle's `oracledb` (thin), `rusqlite`, `odbc-api`, `arrow-flight` (Flight SQL), the official `mongodb` driver (with SQL translation), and JDBC through the JVM. |
+| `crates/omni-drivers` | One driver per database: `tokio-postgres`, `mysql_async`, `mssql-rs`, Oracle's `oracledb` (thin), `rusqlite`, `odbc-api`, `arrow-flight` (Flight SQL), the official `mongodb` driver (with SQL translation), `reqwest` (BigQuery, Snowflake, ClickHouse, Trino), `scylla` (Cassandra), `hdbconnect_async` (SAP HANA), and JDBC through the JVM (also Db2). Compatible databases such as CockroachDB or TiDB reuse the PostgreSQL and MySQL drivers. |
 | `crates/omni-sql` | Dialects, lexer, contextual completion, and `polyglot-sql` for CTE scope, diagnostics, editability, risk analysis and formatting. |
 | `crates/omni-store` | `omni-sql.db` (SQLite): connections, tabs, history, settings, metadata cache; secrets in the OS keyring; import of the previous app's data. |
 | `crates/omni-analysis` | Embedded DuckDB (`local.duckdb`): imports, exports, S3, Delta, Iceberg and DuckLake, linked sources. |

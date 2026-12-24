@@ -7,11 +7,13 @@ first: see [Installation](INSTALL.md).
 
 You do not need a database to start.
 
-1. Choose **Import file** and pick a CSV, JSON or Parquet file. For CSV, check
-   the preview and the delimiter, then confirm.
-2. The file becomes a table in the **Local DuckDB** workspace, listed in the
-   sidebar.
-3. In the **Local DuckDB** SQL tab, write a query and press **Ctrl+Enter**:
+1. Click **+** beside **Local analysis**, at the bottom of the sidebar, and pick a
+   CSV, JSON or Parquet file. For CSV, check the preview and the delimiter, then
+   choose **Import**.
+2. The file becomes a dataset listed under **Local analysis**.
+3. Create a DuckDB connection, only the first time: open the connection menu,
+   choose **New connection**, then **DuckDB**, and save. There is nothing to fill in.
+4. Click the dataset to open it in a tab, write a query and press **Ctrl+Enter**:
 
    ```sql
    SELECT region, count(*) AS orders, sum(total) AS revenue
@@ -20,17 +22,20 @@ You do not need a database to start.
    ORDER BY revenue DESC;
    ```
 
-Imported tables persist across restarts. See [Local analysis](LOCAL-ANALYSIS.md)
-for samples, exports and S3.
+Datasets persist across restarts. See [Local analysis](LOCAL-ANALYSIS.md) for
+exports and S3.
 
 ## Connect to a database
 
-1. Open the connection switcher in the header (**Ctrl+Alt+O**) and choose
+1. Open the connection menu in the title bar (**Ctrl+Alt+O**) and choose
    **New connection**.
 2. Pick the database type and fill in host, port, database, user and password.
    Optionally choose a folder, an environment, SSL settings and which schemas
    to load.
-3. Choose **Test connection**, then save and connect.
+3. Choose **Test connection**, then **Save connection**.
+4. In the sidebar, click **Load metadata**.
+
+![The new connection dialog, with the database types and the connection's details](images/app/new-connection.png)
 
 The sidebar now lists the connection's schemas, tables, views and functions.
 Double-click a table to open a `SELECT`, or open a new SQL tab and start typing:
@@ -52,9 +57,9 @@ More in [SQL editor](SQL-EDITOR.md).
 
 ## Join a query result with a file
 
-Choose **Analyze locally** after running a query to copy its result, in full or
-as a sample, into DuckDB. A new **Local DuckDB** tab opens, where you can join it
-with imported files. The [database + CSV tutorial](demo/README.md) walks through
+After running a query, choose **Analyze locally → Copy into DuckDB…** and name the
+dataset. It appears under **Local analysis**, where you can join it with imported
+files in a tab of the DuckDB connection. The [database + CSV tutorial](demo/README.md) walks through
 a complete example.
 
 ## Next steps

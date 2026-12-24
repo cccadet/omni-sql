@@ -26,7 +26,7 @@ Java.
 
 ### Analytical import rejected a value
 
-The driver cannot preserve the value's precision. Cast the column to text in the
+A value does not fit the type of its column. Cast the column to text in the
 source SQL; see [type fidelity](LOCAL-ANALYSIS.md#type-fidelity).
 
 ### An antivirus closes omni-sql

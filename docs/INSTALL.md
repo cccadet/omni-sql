@@ -1,8 +1,13 @@
 # Installation
 
-omni-sql is packaged for **Windows 10/11 x64**. Download it from the
-[latest release](https://github.com/cccadet/omni-sql/releases/latest) and verify
-it against the release's `SHA256SUMS` if you want. Java (for JDBC) is bundled
+omni-sql is packaged for **Windows 10/11 x64**.
+
+The native app, which these guides describe, is **v0.30, in beta**: pick the
+newest v0.30 version on the
+[releases page](https://github.com/cccadet/omni-sql/releases). The
+[latest stable release](https://github.com/cccadet/omni-sql/releases/latest),
+v0.28, is still the previous app. You can verify a download against the release's
+`SHA256SUMS`. Java (for JDBC) is bundled
 and the ODBC driver manager is part of Windows; you do not need a database
 client. Generic JDBC and ODBC connections still need their database drivers
 (see [Database support](DATABASE-SUPPORT.md)).
@@ -12,21 +17,22 @@ Linux and macOS are not packaged; you can build the app from source
 
 ## Windows
 
-Install from [WinGet](https://learn.microsoft.com/windows/package-manager/winget/):
+Download and run `omni-sql_<version>_x64-setup.exe` from the release. It installs
+for the current user in
+`%LOCALAPPDATA%\omni-sql`. Installed copies update themselves: when a new
+version is out, a button in the status bar downloads it, checks its signature
+and installs it. The executable is not code-signed, so Windows or an antivirus may
+warn about it (see [Troubleshooting](TROUBLESHOOTING.md#an-antivirus-closes-omni-sql)).
+
+To be offered beta versions, turn on **Settings → General → Receive beta
+versions**; it is already on in an installed beta.
+
+[WinGet](https://learn.microsoft.com/windows/package-manager/winget/) has the
+stable releases, usually within a day:
 
 ```powershell
 winget install cccadet.omni-sql
 ```
-
-or download `omni-sql_<version>_x64-setup.exe` from the release; WinGet runs
-the same installer. It installs for the current user in
-`%LOCALAPPDATA%\omni-sql`. Installed copies update themselves: when a new
-version is out, a button in the status bar downloads it, checks its signature
-and installs it. Each release is submitted to WinGet automatically and usually
-appears there within a day.
-
-To try beta versions, turn on **Settings → Receive beta versions**; it is
-already on in an installed beta.
 
 The `x64-portable.zip` archive runs without an installer or administrator
 rights. Extract the whole `omni-sql` folder (running it from inside the ZIP does
@@ -59,6 +65,6 @@ and `%USERPROFILE%\.local\share\omni-sql`) are only read during that first
 import. The app logs to stderr; see [Troubleshooting](TROUBLESHOOTING.md).
 
 Copying the program folder to another machine does not move connections or
-passwords; use **Manage connections → Export** instead (passwords are not
-exported). To remove omni-sql completely, uninstall it (or delete the portable
+passwords; export them from the connection menu instead (passwords are not
+exported; see [Connections](CONNECTIONS.md#export-and-import)). To remove omni-sql completely, uninstall it (or delete the portable
 folder) and delete the locations above.

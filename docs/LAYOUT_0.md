@@ -13,8 +13,8 @@ ficam só como registro da avaliação. Implementado em 2026-12-16 (seção
 
 | App antigo (Tauri/React) | App nativo hoje (GPUI) |
 | --- | --- |
-| ![Resultado no app antigo](../website/assets/features/query-results.png) | ![App nativo, tema escuro](images/layout/native-dark.png) |
-| ![Proposta do MCP e explorer no app antigo](../website/assets/features/mcp-review.png) | ![App nativo, tema claro](images/layout/native-light.png) |
+| ![Resultado no app antigo](images/layout/old-app-results.png) | ![App nativo, tema escuro](images/layout/native-dark.png) |
+| ![Proposta do MCP e explorer no app antigo](images/layout/old-app-mcp-review.png) | ![App nativo, tema claro](images/layout/native-light.png) |
 
 (A marca "Ativar o Windows" no canto da captura nativa é do Windows, não do app.)
 

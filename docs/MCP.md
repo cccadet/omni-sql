@@ -10,7 +10,7 @@ The server is built on the official MCP Rust SDK (`rmcp`) and speaks the
 clients still use. It reports its release version and short usage instructions
 to every client.
 
-![Review an SQL edit proposed through MCP before applying it](images/mcp-sql-proposal.png)
+![Review an SQL edit proposed through MCP before applying it](images/app/mcp-proposal.png)
 
 ```text
 AI client ──STDIO──▶ omni-sql mcp ──local pipe + per-run token──▶ omni-sql app ──▶ active tab
@@ -85,8 +85,8 @@ Each connection has an **MCP access** setting in the connection dialog
 | Level | Effect |
 | --- | --- |
 | Off | No tool answers for a tab on this connection, not even `getActiveSql`; the connection is left out of `listConnections` and cannot be targeted by `connectionId` |
-| Read (default) | Schema, indexes and plans. `executeSql` accepts only read-only SQL (`SELECT`, `WITH`, `VALUES`, `TABLE`, `SHOW`, `DESCRIBE`, `EXPLAIN` without `ANALYZE`) |
-| Write | Any SQL, with desktop approval unless the approval mode below allows it |
+| Read-only (default) | Schema, indexes and plans. `executeSql` accepts only read-only SQL (`SELECT`, `WITH`, `VALUES`, `TABLE`, `SHOW`, `DESCRIBE`, `EXPLAIN` without `ANALYZE`) |
+| Read and write | Any SQL, with desktop approval unless the approval mode below allows it |
 
 Connections without an explicit choice are read-only. Disallowed SQL is refused
 with the code `read_only` before the approval dialog, and the chosen connection is checked again after
@@ -106,6 +106,8 @@ least-privilege database user anyway.
 
 ## Approvals
 
+![Approval dialog with the SQL, the target connection, and Reject and Run](images/app/mcp-approval.png)
+
 `executeSql` can change data and structure. An approval is bound to the request
 and to the connection chosen in the dialog and expires with the request
 (120 s): the dialog closes by itself and the client receives `timeout`.
@@ -121,17 +123,18 @@ Each connection with MCP access also has an **MCP approval** setting
 
 | Mode | Effect |
 | --- | --- |
-| Ask for every statement (default) | Every `executeSql` shows the approval dialog |
-| Run reads without asking | SQL that passes the read-only check runs without the dialog, through the read-only path described above; anything else asks |
-| Run without asking | Any SQL the access level allows runs without the dialog; requires Write access (with Read access it behaves as the previous mode) |
+| Always ask (default) | Every `executeSql` shows the approval dialog |
+| Auto-approve SELECT | SQL that passes the read-only check runs without the dialog, through the read-only path described above; anything else asks |
+| Full permission | Any SQL the access level allows runs without the dialog; needs **Read and write** access (with **Read-only** it behaves as the previous mode) |
 
 Destructive SQL (`DROP`, `TRUNCATE`, `DELETE`/`UPDATE` without `WHERE`, MongoDB
 deletes and updates without a filter) always shows the dialog, whatever the
 mode. Auto-approved runs appear in the MCP history marked as such.
 
-The **MCP** button in the tab bar opens the MCP panel: the local endpoint's
-state, the client configuration, the HTTP listener and the recent tool calls
-(tool, connection, outcome and timing, never the rows returned). A pending
+**☰ → MCP server…**, or the MCP state in the status bar, opens the MCP panel: the
+local endpoint's state, the configuration for each client, the HTTP listener and,
+under **Activity**, the recent tool calls (tool, connection, outcome and timing,
+never the rows returned). A pending
 approval does not block read tools.
 
 ## Connecting a client (STDIO)
@@ -174,8 +177,22 @@ See [Codex MCP](https://developers.openai.com/codex/extend/mcp).
 ```
 
 Merge into an existing `mcpServers` object rather than adding a second one, and
-double each backslash in Windows paths. Restart Claude Desktop completely; the
+double each backslash in Windows paths. The same entry works in Claude Code
+(`.mcp.json`), Cursor and most clients. Restart Claude Desktop completely; the
 server should appear as **Running** under **Connectors**.
+
+**VS Code / GitHub Copilot** (`.vscode/mcp.json`, or the user `mcp.json`):
+
+```json
+{
+  "servers": {
+    "omni-sql": {
+      "command": "<path to omni-sql>",
+      "args": ["mcp"]
+    }
+  }
+}
+```
 
 **ChatGPT Desktop:** in its apps/connectors settings choose **STDIO** and paste
 the command and argument. ChatGPT in the browser cannot reach a local STDIO
@@ -221,16 +238,14 @@ docker build -f crates/omni-mcp/Dockerfile -t omni-sql-mcp .
 docker run -i --rm omni-sql-mcp
 ```
 
-## Differences from the previous (Node) server
+## Coming from v0.28 or earlier
 
-- The client configuration no longer changes on every run: it is the app's
-  executable and `mcp`, with no runtime descriptor.
-- HTTP is started only from the panel; there is no `OMNI_SQL_MCP_HTTP_TOKEN`
-  launcher, and allowed origins for tunnels are not offered in the panel yet.
-- The standalone introspection mode is a separate binary, `omni-sql-mcp`
-  (see below), not a flag of the client launcher.
-- No desktop notification for approvals while the window is in the background,
-  and the approval dialog shows the SQL as plain text, not syntax-colored.
+The client configuration changed once and is now fixed: the app's executable and
+`mcp`, with no runtime descriptor. HTTP starts only from the panel; there is no
+`OMNI_SQL_MCP_HTTP_TOKEN` launcher and no list of allowed origins for tunnels.
+
+While the window is in the background, a desktop notification announces an approval
+request or a proposed edit (**Settings → General → Desktop notifications**).
 
 ## Verifying the setup
 
