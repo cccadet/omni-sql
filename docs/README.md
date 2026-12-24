@@ -18,6 +18,7 @@ also read fine here on GitHub.
 | [Database support](DATABASE-SUPPORT.md) | Supported databases, generic JDBC and ODBC limits |
 | [Keyboard shortcuts](SHORTCUTS.md) | Editor, workspace and results grid |
 | [Questions and answers](FAQ.md) | Comparison with other tools, privacy, AI, systems |
+| [Code signing policy](CODE-SIGNING-POLICY.md) | What is signed, who approves it, and privacy |
 | [Troubleshooting](TROUBLESHOOTING.md) | Connection, JDBC, MCP and build problems |
 | [Tutorial: database + CSV](demo/README.md) | Reproducible local-analysis example |
 | [Tutorial: MongoDB com SQL](TUTORIAL-MONGODB-SQL.md) | MongoDB walkthrough (in Portuguese) |

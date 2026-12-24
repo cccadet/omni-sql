@@ -27,6 +27,8 @@ for the current user in
 version is out, a button in the status bar downloads it, checks its signature
 and installs it. The executable is not code-signed, so Windows or an antivirus may
 warn about it (see [Troubleshooting](TROUBLESHOOTING.md#an-antivirus-closes-omni-sql)).
+The project is applying for free signing by SignPath Foundation: see the
+[code signing policy](CODE-SIGNING-POLICY.md).
 
 To be offered beta versions, turn on **Settings → General → Receive beta
 versions**; it is already on in an installed beta.
