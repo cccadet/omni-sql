@@ -18,6 +18,11 @@ use tracing_subscriber::prelude::*;
 
 const MAX_BYTES: u64 = 1024 * 1024;
 
+/// gpui-component asks for this font at every start to learn what the system
+/// gives in place of a missing one, and GPUI warns that it failed to load. The
+/// warning about any other font stays.
+const FONT_PROBE: &str = "gpui-kit-font-that-is-not-installed";
+
 /// What goes to the file: our crates (`omni_sql`, `omni_engine`…), the
 /// interface's (`gpui`, `gpui_kit`…), and the errors that GPUI logs for a
 /// task of either, which come without a target. Not the database clients.
@@ -156,7 +161,9 @@ impl LogFile {
 /// The formatter hands over one whole event at a time.
 impl Write for &LogFile {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.append_text(buf);
+        if !buf.windows(FONT_PROBE.len()).any(|w| w == FONT_PROBE.as_bytes()) {
+            self.append_text(buf);
+        }
         Ok(buf.len())
     }
 
@@ -194,6 +201,17 @@ mod tests {
         use tracing::Level;
         assert!(in_file("omni_engine", Level::INFO) && in_file("gpui_kit", Level::WARN) && in_file("", Level::ERROR));
         assert!(!in_file("omni_drivers::trino", Level::DEBUG) && !in_file("tokio_postgres::connection", Level::ERROR));
+    }
+
+    #[test]
+    fn the_file_skips_only_the_font_that_is_missing_on_purpose() {
+        let dir = std::env::temp_dir().join(format!("omni-logs-{}", uuid::Uuid::new_v4().simple()));
+        let file = LogFile::open(&dir, 1000).unwrap();
+        for family in [FONT_PROBE, "Consolas"] {
+            (&file).write_all(format!("WARN failed to load font Font {{ family: \"{family}\" }}\n").as_bytes()).unwrap();
+        }
+        assert_eq!(std::fs::read_to_string(&file.path).unwrap(), "WARN failed to load font Font { family: \"Consolas\" }\n");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Real panics, so a new wording of the standard library shows up here.
