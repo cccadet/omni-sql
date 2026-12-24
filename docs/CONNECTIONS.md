@@ -1,17 +1,19 @@
 # Connections
 
-Connections live in the backend's local database; passwords are stored in the
+Connections live in the app's local database (`omni-sql.db`); passwords are stored in the
 OS keyring (Windows Credential Manager, macOS Keychain or the Linux secret
 service) and never leave it.
 
 ## Switching connections
 
-The connection switcher in the header (**Ctrl+Alt+O**) lists recent
-connections first, then folders. Type to filter by name or host. Each entry has
+The connection menu in the title bar (**Ctrl+Alt+O**) lists your connections by
+folder. Type to filter by name or host. Each entry has
 actions to connect, edit, duplicate or remove the connection. Connections and
 folders are sorted alphabetically, ignoring case and accents, with numbers in
 natural order (`db2` before `db10`). **New connection** opens the connection
-dialog.
+dialog, and the **⋯** beside it has **Manage…**, **Import…** and **Export…**.
+
+![The connection menu, with folders and environment badges](images/app/connection-switcher.png)
 
 ## Creating a connection
 
@@ -19,7 +21,7 @@ The connection dialog walks through:
 
 1. **Database type:** PostgreSQL, MySQL, MariaDB, SQL Server, Oracle, SAP HANA,
    IBM Db2, SQLite, BigQuery, Snowflake, ClickHouse, Trino, Cassandra, MongoDB,
-   S3, Arrow Flight SQL, generic JDBC or ODBC, and databases compatible with
+   DuckDB (local analysis), S3, Arrow Flight SQL, generic JDBC or ODBC, and databases compatible with
    them: CockroachDB, YugabyteDB, TimescaleDB, Supabase, Neon, TiDB, SingleStore
    and ScyllaDB.
 2. **Connection details:** host, port, database or service, user and password,
@@ -37,7 +39,7 @@ in [Local analysis](LOCAL-ANALYSIS.md).
 
 ## Folders
 
-Open **Manage connections** to create and rename folders, and to move
+Choose **⋯ → Manage…** in the connection menu to create and rename folders, and to move
 connections in bulk: select them, or drag whole rows onto a folder.
 
 ## Environments

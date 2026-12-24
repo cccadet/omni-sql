@@ -12,7 +12,7 @@ also read fine here on GitHub.
 | [Getting started](GETTING-STARTED.md) | From a file or a connection to your first query |
 | [SQL editor](SQL-EDITOR.md) | Running SQL, completion, CTE preview, templates, results and plans |
 | [Connections](CONNECTIONS.md) | Switcher, folders, environments, export and import |
-| [Local analysis](LOCAL-ANALYSIS.md) | DuckDB imports, samples, S3, exports and data provenance |
+| [Local analysis](LOCAL-ANALYSIS.md) | DuckDB datasets, files, S3, exports and data provenance |
 | [MongoDB](MONGODB.md) | Native queries, `/mongo` conversion and SQL mode |
 | [MCP integration](MCP.md) | Connecting AI clients, permissions and security model |
 | [Database support](DATABASE-SUPPORT.md) | Supported databases, generic JDBC and ODBC limits |
@@ -30,6 +30,7 @@ also read fine here on GitHub.
 | [Testing and CI](TESTING.md) | Hooks, CI, live database tests and evidence |
 | [Building and releasing](BUILDING.md) | Building the native app; release rules |
 | [Release notes](releases/) | One file per version; [template](releases/TEMPLATE.md) |
+| [Native architecture](NATIVE_ARCHITECTURE.md), [migration to Rust](RUST_MIGRATION.md) | Decisions and history of the rewrite (in Portuguese) |
 
 Project conventions for contributors and coding agents live in
 [CLAUDE.md](../CLAUDE.md). Other READMEs cover the

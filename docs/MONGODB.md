@@ -80,8 +80,8 @@ Supported:
 Simple queries become `find`; aliases, aggregates and `LIMIT` use `aggregate`.
 The UI row limit still applies. Missing values behave as nulls; `COUNT(field)`
 skips them and `SUM` of only nulls is null. Comparisons follow MongoDB's native
-types and ordering: there is no type coercion or array expansion, and integers
-beyond JavaScript's safe range are rejected.
+types and ordering: there is no type coercion or array expansion, and integer
+literals beyond ±(2^53 − 1) are rejected.
 
 Not supported: other joins and CTEs, subqueries, scalar functions, window
 functions, `DISTINCT`, `OFFSET`, `LIKE`, aggregate modifiers and explicit
