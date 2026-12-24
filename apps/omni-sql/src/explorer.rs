@@ -842,6 +842,10 @@ impl Render for Explorer {
                 .into_any_element()
         } else {
             div()
+                .id("objects")
+                // The tree itself takes no name.
+                .role(Role::Group)
+                .aria_label(t("Objects"))
                 .flex_1()
                 .min_h_0()
                 .child(

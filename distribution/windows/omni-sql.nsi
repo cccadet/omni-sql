@@ -149,8 +149,9 @@ Section "omni-sql" Main
   Call CloseRunning
   SetOutPath "$INSTDIR"
 
-  ; The previous app: Tauri resources (Node, backend, JRE, sidecar) and its
-  ; language seed. The new layout has neither.
+  ; The previous app: its executable (app.exe), Tauri resources (Node, backend,
+  ; JRE, sidecar) and its language seed. The new layout has none of them.
+  Delete "$INSTDIR\app.exe"
   RMDir /r "$INSTDIR\resources"
   Delete "$INSTDIR\installer-language"
   ; A JRE of an earlier version must not keep stale files.
