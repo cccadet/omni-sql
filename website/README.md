@@ -5,10 +5,9 @@ The repository must have **Settings → Pages → Source → GitHub Actions** en
 
 Live site: https://cccadet.github.io/omni-sql/
 
-Keep feature descriptions aligned with the root README and `docs/`. Download
-links open the releases page, because `releases/latest` still gives v0.28, the
-previous app. When v0.30.0 is published, remove the beta wording (hero, download
-section) and the WinGet limit from both pages, and from the root README.
+Keep feature descriptions aligned with the root README (and its `pt-BR` and
+`zh-CN` versions) and `docs/`. Download links open `releases/latest`, the newest
+stable version.
 Changes under `website/` pushed to `main` automatically deploy through the Pages
 workflow; verify the workflow and live page after publishing.
 
@@ -24,8 +23,10 @@ demo.
 Images are served from `website/assets/` so each Pages deployment contains its
 own. The ones in `assets/app/` are copies: change the sources in
 `docs/images/app/` and run `bash scripts/build-visuals.sh`, which rebuilds the GIF
-and the social card (`og:image`) and updates the copies. The logo and favicon come
-from the repository root.
+and the social card (`og:image`) and updates the copies. The logo, also
+the favicon, is a copy of the app's icon (`apps/omni-sql/assets/omni-sql.svg`), as
+is `omni-sql.svg` in the repository root. `node scripts/visuals/database-icons.mjs`
+exports the database icons of the root README from the app.
 
 Preview with a static server rooted at `website/` (for example,
 `python -m http.server 8080 --directory website`). Before publishing, check mobile

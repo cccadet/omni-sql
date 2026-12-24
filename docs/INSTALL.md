@@ -1,21 +1,25 @@
 # Installation
 
-omni-sql is packaged for **Windows 10/11 x64**.
+omni-sql is packaged for **Windows 10/11 x64**. The quickest way is
+[WinGet](https://learn.microsoft.com/windows/package-manager/winget/):
 
-The native app, which these guides describe, is **v0.30, in beta**: pick the
-newest v0.30 version on the
-[releases page](https://github.com/cccadet/omni-sql/releases). The
-[latest stable release](https://github.com/cccadet/omni-sql/releases/latest),
-v0.28, is still the previous app. You can verify a download against the release's
-`SHA256SUMS`. Java (for JDBC) is bundled
-and the ODBC driver manager is part of Windows; you do not need a database
+```powershell
+winget install cccadet.omni-sql
+```
+
+A new version usually reaches WinGet within a day. You can also download the
+installer or the portable archive from the
+[latest release](https://github.com/cccadet/omni-sql/releases/latest) and verify it
+against the release's `SHA256SUMS`.
+
+Java (for JDBC) is bundled and the ODBC driver manager is part of Windows; you do not need a database
 client. Generic JDBC and ODBC connections still need their database drivers
 (see [Database support](DATABASE-SUPPORT.md)).
 
 Linux and macOS are not packaged; you can build the app from source
 ([Building](BUILDING.md)). macOS installs of v0.28 stay on that version.
 
-## Windows
+## Installer and portable copy
 
 Download and run `omni-sql_<version>_x64-setup.exe` from the release. It installs
 for the current user in
@@ -26,13 +30,6 @@ warn about it (see [Troubleshooting](TROUBLESHOOTING.md#an-antivirus-closes-omni
 
 To be offered beta versions, turn on **Settings → General → Receive beta
 versions**; it is already on in an installed beta.
-
-[WinGet](https://learn.microsoft.com/windows/package-manager/winget/) has the
-stable releases, usually within a day:
-
-```powershell
-winget install cccadet.omni-sql
-```
 
 The `x64-portable.zip` archive runs without an installer or administrator
 rights. Extract the whole `omni-sql` folder (running it from inside the ZIP does
