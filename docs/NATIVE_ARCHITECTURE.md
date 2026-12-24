@@ -593,8 +593,13 @@ $env:CARGO_BUILD_JOBS=2; cargo run
 ```
 
 `cargo run` na raiz roda o app (`default-members`); pelo nome do pacote,
-`cargo run -p omni-sql-app`. `OMNI_SQL_LOG` ajusta o log (filtro do
+`cargo run -p omni-sql-app`. `OMNI_SQL_LOG` ajusta o log do console (filtro do
 `tracing-subscriber`, ex.: `omni_engine=debug`).
+
+O app também grava `logs/omni-sql.log` ao lado do `omni-sql.db`
+(`apps/omni-sql/src/logs.rs`): início, fim, avisos dos nossos crates e o local de
+um pânico, em até dois arquivos de 1 MB. Um `tracing::info!`/`warn!` novo vai para
+esse arquivo: não coloque nele SQL, dados nem senhas.
 
 Testes reais contra os bancos do `docker/test-dbs` (Postgres, MySQL, SQL
 Server, Oracle):

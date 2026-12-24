@@ -28,6 +28,7 @@ mod info_dialogs;
 mod notify;
 mod plan;
 mod loading;
+mod logs;
 mod mcp;
 mod query_tab;
 mod related;
@@ -66,14 +67,12 @@ fn attach_parent_console() {
 fn main() {
     #[cfg(windows)]
     attach_parent_console();
-    tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::try_from_env("OMNI_SQL_LOG").unwrap_or_else(|_| "info".into()))
-        .with_writer(std::io::stderr)
-        .init();
+    let mcp_bridge = std::env::args().nth(1).as_deref() == Some("mcp");
+    logs::init(!mcp_bridge);
 
     // `omni-sql mcp`: what MCP clients launch. Bridges stdio to the running
     // app; it never opens the window or the databases itself.
-    if std::env::args().nth(1).as_deref() == Some("mcp") {
+    if mcp_bridge {
         if let Err(err) = omni_mcp::transport::bridge_stdio(&omni_mcp::transport::default_endpoint_file()) {
             eprintln!("omni-sql mcp: {err:#}");
             std::process::exit(1);
@@ -84,7 +83,7 @@ fn main() {
     let engine = match Engine::open_default() {
         Ok(e) => e,
         Err(err) => {
-            eprintln!("omni-sql: cannot open the app database: {err:#}");
+            tracing::error!("cannot open the app database: {err:#}");
             std::process::exit(1);
         }
     };
@@ -103,6 +102,11 @@ fn main() {
         cx.set_global(environments::Environments::load(&engine));
         cx.bind_keys([KeyBinding::new("ctrl-q", Quit, None)]);
         cx.on_action(|_: &Quit, cx| workspace::quit(cx));
+        cx.on_app_quit(|_| {
+            logs::closed();
+            async {}
+        })
+        .detach();
         // The window opens where it was closed, kept inside a screen.
         let min = size(px(900.), px(560.));
         let bounds = dock::initial_window_bounds(&engine, size(px(1440.), px(900.)), min, cx);

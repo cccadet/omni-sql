@@ -18,7 +18,9 @@ on:
     paths:
       - .github/workflows/release.yml
       - distribution/windows/**
+      - distribution/licenses/**
       - scripts/package-windows.ps1
+      - scripts/third-party-licenses.ps1
       - scripts/test-windows-installer.ps1
       - apps/omni-sql/src/update.rs
   workflow_dispatch:

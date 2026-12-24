@@ -542,6 +542,7 @@
   "Shortcuts": "快捷键",
   "Show DDL": "显示 DDL",
   "Show in folder": "在文件夹中显示",
+  "Show log file": "显示日志文件",
   "Show the comment of the column under the cursor in the status bar": "在状态栏中显示光标所在列的注释",
   "Show the plan of the statement (Ctrl+E)": "显示语句的执行计划（Ctrl+E）",
   "Show {count} more of {rest}": "再显示 {count} 个（共 {rest} 个）",

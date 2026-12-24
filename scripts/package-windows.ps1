@@ -36,6 +36,7 @@ New-Item -ItemType Directory -Force $stage, $cache, $OutDir | Out-Null
 Copy-Item $Exe (Join-Path $stage "omni-sql.exe")
 Copy-Item (Join-Path $root "apps\omni-sql\assets\omni-sql.ico") (Join-Path $stage "omni-sql.ico")
 Copy-Item (Join-Path $root "LICENSE") (Join-Path $stage "LICENSE.txt")
+& (Join-Path $PSScriptRoot "third-party-licenses.ps1") -Out (Join-Path $stage "THIRD-PARTY-LICENSES.txt")
 if (Test-Path (Join-Path (Split-Path $Exe) "duckdb.dll")) {
     Write-Warning "duckdb.dll is beside $Exe; release builds should have DuckDB inside (cargo dist)."
 }
@@ -105,7 +106,7 @@ $portableRoot = Join-Path $work "portable"
 $portable = Join-Path $portableRoot "omni-sql"
 Remove-Item -Recurse -Force $portableRoot -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $portable | Out-Null
-foreach ($item in "omni-sql.exe", "omni-sql-sidecar.jar", "LICENSE.txt", "runtime") { Copy-Item -Recurse (Join-Path $stage $item) $portable }
+foreach ($item in "omni-sql.exe", "omni-sql-sidecar.jar", "LICENSE.txt", "THIRD-PARTY-LICENSES.txt", "runtime") { Copy-Item -Recurse (Join-Path $stage $item) $portable }
 New-Item -ItemType File (Join-Path $portable ".portable") | Out-Null
 $archive = Join-Path $OutDir "omni-sql_${Version}_x64-portable.zip"
 Compress-Archive -Path $portable -DestinationPath $archive -CompressionLevel Optimal

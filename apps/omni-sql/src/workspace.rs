@@ -1008,6 +1008,9 @@ impl Workspace {
                     w6.update(cx, |this, cx| this.check_update_now(window, cx)).ok();
                 }))
             })
+            .when_some(crate::logs::path(), |menu, log| {
+                menu.item(PopupMenuItem::new(t("Show log file")).icon(IconName::FolderOpen).on_click(move |_, _, cx| cx.reveal_path(log)))
+            })
             .item(PopupMenuItem::new(t("Settings…")).icon(IconName::Settings).on_click(move |_, window, cx| {
                 // A change of the update channel is checked right away.
                 let w4 = w4.clone();

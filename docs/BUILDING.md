@@ -45,7 +45,8 @@ cargo dist
 
 The script builds the JDBC jar, downloads the Temurin 21 JRE pinned in
 `distribution/windows/jre.json` (checked against its SHA-256; the eMudhra and
-Comodo AAA roots are removed from its trust store) and writes to
+Comodo AAA roots are removed from its trust store), collects the licenses of the
+libraries in the package (`scripts/third-party-licenses.ps1`) and writes to
 `target/package/out`:
 
 - `omni-sql_<version>_x64-setup.exe`: the NSIS installer

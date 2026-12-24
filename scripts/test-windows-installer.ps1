@@ -42,7 +42,7 @@ if ($PreviousSetup) {
 }
 
 # ── installed
-foreach ($file in "omni-sql.exe", "omni-sql-sidecar.jar", "LICENSE.txt", "uninstall.exe", "runtime\jre\bin\java.exe") {
+foreach ($file in "omni-sql.exe", "omni-sql-sidecar.jar", "LICENSE.txt", "THIRD-PARTY-LICENSES.txt", "uninstall.exe", "runtime\jre\bin\java.exe") {
     Assert (Test-Path (Join-Path $dir $file)) "$file installed"
 }
 Assert (-not (Test-Path (Join-Path $dir "resources"))) "no Tauri resources left"

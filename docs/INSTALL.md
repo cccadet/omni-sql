@@ -55,11 +55,15 @@ on the same account. On Windows:
 | --- | --- |
 | Connections, tabs, history, settings and metadata cache | `%APPDATA%\omni-sql\omni-sql.db` |
 | Local DuckDB datasets | `%APPDATA%\omni-sql\analysis` |
+| Log (no SQL, data or passwords) | `%APPDATA%\omni-sql\logs` |
 | Passwords | Windows Credential Manager (`dev.omnisql`) |
 
 The previous app's folders (`%LOCALAPPDATA%\dev.omnisql`, `%APPDATA%\dev.omnisql`
 and `%USERPROFILE%\.local\share\omni-sql`) are only read during that first
-import. The app logs to stderr; see [Troubleshooting](TROUBLESHOOTING.md).
+import. To report a problem, see [Troubleshooting](TROUBLESHOOTING.md).
+
+The licenses of the libraries inside omni-sql are in
+`THIRD-PARTY-LICENSES.txt`, in the program folder.
 
 Copying the program folder to another machine does not move connections or
 passwords; export them from the connection menu instead (passwords are not

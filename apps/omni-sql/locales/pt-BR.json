@@ -542,6 +542,7 @@
   "Shortcuts": "Atalhos",
   "Show DDL": "Mostrar DDL",
   "Show in folder": "Mostrar na pasta",
+  "Show log file": "Mostrar arquivo de log",
   "Show the comment of the column under the cursor in the status bar": "Mostrar na barra de status o comentário da coluna sob o cursor",
   "Show the plan of the statement (Ctrl+E)": "Mostrar o plano da instrução (Ctrl+E)",
   "Show {count} more of {rest}": "Mostrar mais {count} de {rest}",

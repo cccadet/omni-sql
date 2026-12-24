@@ -73,6 +73,10 @@ jobs:
           restore-keys: cargo-windows-clippy-
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
+      # Part of the package; here so that a dependency does not stop a release.
+      - name: Third-party licenses
+        shell: pwsh
+        run: ./scripts/third-party-licenses.ps1 -Out "$env:RUNNER_TEMP/THIRD-PARTY-LICENSES.txt"
       - name: Save cargo cache
         if: github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4

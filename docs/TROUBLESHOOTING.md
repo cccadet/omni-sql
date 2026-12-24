@@ -6,15 +6,31 @@
 
 - Check host, port, database, user, password and TLS settings with the
   database vendor's own client first.
-- Read the error in the app. The app logs to stderr (level from
-  `OMNI_SQL_LOG`, for example `OMNI_SQL_LOG=debug`); on Windows the window has
-  no console, so redirect it: `omni-sql.exe 2> omni-sql.log`. Diagnostics
-  deliberately omit passwords.
+- Read the error in the app: connection and query errors are shown there and
+  are not written to the log.
 - Generic JDBC needs Java 21+, a readable driver JAR, the exact driver class
   name and a compatible JDBC URL. `driver-missing`, credential, network and
   SQL-state errors identify the usual causes.
 - ODBC needs a 64-bit driver for the target database; the driver manager alone
   is not enough.
+
+### The app closes by itself or does not open
+
+Send the log file with your report: **☰ → Show log file**, or
+`%APPDATA%\omni-sql\logs\omni-sql.log` if the window does not open. It stays on
+your computer until you send it, and takes at most two files of 1 MB.
+
+- It has the version, when the app started and closed, the app's own warnings
+  and, after an internal error (`PANIC`), the place in the code. It leaves out
+  SQL, results and passwords; a warning may name a folder or a server.
+- "started" without a "closed" of the same process means that the app did not
+  close normally. An `ERROR` or `PANIC` line says why. Without one, it was ended
+  by Windows, by another program or by a crash outside our code: look for `omni-sql.exe` in Windows' Event Viewer (Windows Logs → Application)
+  and in your antivirus.
+- For more detail, start it from a terminal with `OMNI_SQL_LOG=debug` and
+  redirect the console: `omni-sql.exe 2> debug.log`. Unlike the log file,
+  that output may contain SQL and names from your databases: read it before
+  you send it.
 
 ### JDBC: Java or the bridge jar is not found
 
