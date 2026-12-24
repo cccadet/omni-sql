@@ -244,6 +244,7 @@ fn edits_stay_in_the_database_they_were_read_from() {
     let setup = "create table t (id integer primary key, name text)";
     for file in ["b.db", "a.db"] {
         cfg.endpoint = path(file);
+        std::fs::File::create(&cfg.endpoint).unwrap();
         engine.save_connection(cfg.clone(), None).unwrap();
         ok(&engine, &conn, setup);
         ok(&engine, &conn, "insert into t values (1, 'home')");

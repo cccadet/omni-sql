@@ -192,6 +192,21 @@ pub fn is_auth_error(message: &str) -> bool {
         .any(|p| m.contains(p))
 }
 
+/// Whether nothing answered at the server's address, by the error's text: the
+/// network's own words and what the drivers say when the wait ends.
+pub fn is_unreachable(message: &str) -> bool {
+    let m = message.to_lowercase();
+    [
+        "connection refused", "timed out", "timeout", "did not answer", "no answer in", "dns error", "failed to lookup address",
+        "no such host", "unknown host", "unknownhostexception", "network is unreachable", "no route to host",
+        // Windows words these in its own language: refused, timed out, network
+        // and host unreachable, name not found.
+        "(os error 10061)", "(os error 10060)", "(os error 10051)", "(os error 10065)", "(os error 11001)", "(os error 11004)",
+    ]
+    .iter()
+    .any(|p| m.contains(p))
+}
+
 /// What a driver needs to open `e`, password from the keyring included.
 fn connect_params(e: &ConnEntry) -> Result<ConnectParams> {
     let password = {
@@ -447,6 +462,14 @@ impl Engine {
                 && !matches!(c.dialect, Dialect::Sqlite | Dialect::DuckDb)
                 && connect_params(&e).is_ok_and(|p| p.password.is_none_or(|p| p.is_empty()))
         })
+    }
+
+    /// Whether another password could solve the failure `why` to connect: the
+    /// database refused it, or none is stored. A server that is off or out of
+    /// reach never got to ask for one; any other text may be a database
+    /// complaining of the missing password in its own words.
+    pub fn password_may_help(&self, id: &str, why: &str) -> bool {
+        is_auth_error(why) || (!is_unreachable(why) && self.missing_password(id))
     }
 
     /// Whether a session is open now, or busy.
@@ -1285,12 +1308,55 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_server_that_is_off_is_not_a_missing_password() {
+        let engine = Engine::with_store(Store::open_in_memory().unwrap()).unwrap();
+        // A port nothing listens on.
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let host = format!("127.0.0.1:{port}");
+        let (plain, http) = (format!("{host}/db"), format!("http://{host}"));
+        let checks: Vec<_> = [
+            (Dialect::Postgres, plain.clone()),
+            (Dialect::MySql, plain.clone()),
+            (Dialect::SqlServer, plain.clone()),
+            (Dialect::MongoDb, format!("mongodb://{host}/db?serverSelectionTimeoutMS=1000")),
+            (Dialect::FlightSql, format!("grpc://{host}")),
+            (Dialect::ClickHouse, http.clone()),
+            (Dialect::Trino, http.clone()),
+            (Dialect::Cassandra, host.clone()),
+        ]
+        .into_iter()
+        .map(|(dialect, endpoint)| {
+            let mut cfg = ConnectionConfig::new(dialect);
+            cfg.endpoint = endpoint;
+            cfg.user = "someone".into();
+            engine.save_connection(cfg.clone(), None).unwrap();
+            // None stored, without asking the system's keyring.
+            *engine.entry(&cfg.id).unwrap().password.lock() = Some(None);
+            (dialect, cfg.id.clone(), engine.check(&cfg.id))
+        })
+        .collect();
+        let mut asked = Vec::new();
+        for (dialect, id, rx) in checks {
+            let why = format!("{:#}", futures::executor::block_on(rx).unwrap().unwrap_err());
+            assert!(engine.missing_password(&id), "{dialect:?}");
+            if engine.password_may_help(&id, &why) {
+                asked.push(format!("{dialect:?}: {why}"));
+            }
+            // A server that answers still gets to ask, whatever its words.
+            assert!(engine.password_may_help(&id, "password missing"), "{dialect:?}");
+            assert!(engine.password_may_help(&id, "node 1: connection refused; node 2: authentication failed"), "{dialect:?}");
+        }
+        assert!(asked.is_empty(), "asked for a password: {asked:#?}");
+    }
+
+    #[test]
     fn closing_a_tab_cancels_its_query() {
         let engine = Engine::with_store(Store::open_in_memory().unwrap()).unwrap();
         let mut cfg = ConnectionConfig::new(Dialect::Sqlite);
         let dir = std::env::temp_dir().join(format!("omni-engine-close-{}", omni_store::now_ms()));
         std::fs::create_dir_all(&dir).unwrap();
         cfg.endpoint = dir.join("t.db").display().to_string();
+        std::fs::File::create(&cfg.endpoint).unwrap();
         engine.save_connection(cfg.clone(), None).unwrap();
         let endless = "with recursive n(x) as (select 1 union all select x + 1 from n) select count(*) from n";
         let wait = |what: &str, done: &dyn Fn() -> bool| {
@@ -1324,6 +1390,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("omni-engine-{}", omni_store::now_ms()));
         std::fs::create_dir_all(&dir).unwrap();
         cfg.endpoint = dir.join("t.db").display().to_string();
+        std::fs::File::create(&cfg.endpoint).unwrap();
         engine.save_connection(cfg.clone(), None).unwrap();
 
         let run = engine.run(&cfg.id, "tab1", "create table t (id integer primary key, name text); insert into t (name) values ('a'), ('b'); select * from t", Arc::new(|| {}));
@@ -1370,6 +1437,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let mut cfg = ConnectionConfig::new(Dialect::Sqlite);
         cfg.endpoint = dir.join("fk.db").display().to_string();
+        std::fs::File::create(&cfg.endpoint).unwrap();
         engine.save_connection(cfg.clone(), None).unwrap();
         let run = engine.run(&cfg.id, "t", "create table a (id integer primary key, name text); create table b (id integer primary key, a_id integer references a(id)); insert into a values (1, 'x'), (2, 'it''s')", Arc::new(|| {}));
         let deadline = Instant::now() + std::time::Duration::from_secs(10);

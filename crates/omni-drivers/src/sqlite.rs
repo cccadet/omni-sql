@@ -22,9 +22,13 @@ impl Driver for SqliteDriver {
             let flags = if read_only {
                 rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI
             } else {
-                rusqlite::OpenFlags::default()
+                // Never a new, empty database because of a mistyped path.
+                rusqlite::OpenFlags::default() & !rusqlite::OpenFlags::SQLITE_OPEN_CREATE
             };
-            let c = rusqlite::Connection::open_with_flags(&path, flags).with_context(|| format!("opening {path}"))?;
+            let c = match rusqlite::Connection::open_with_flags(&path, flags) {
+                Err(_) if !path.starts_with("file:") && !std::path::Path::new(&path).exists() => anyhow::bail!("the database file does not exist: {path}"),
+                opened => opened.with_context(|| format!("opening {path}"))?,
+            };
             c.busy_timeout(std::time::Duration::from_secs(5))?;
             Ok(c)
         })
@@ -352,6 +356,23 @@ mod tests {
         assert_eq!(t.primary_key(), vec!["id"]);
         assert!(!t.columns[1].nullable);
         assert!(c.explain("SELECT * FROM t WHERE id = 1").await.unwrap().text.contains("t"));
+    }
+
+    #[tokio::test]
+    async fn a_mistyped_path_creates_no_database() {
+        let path = std::env::temp_dir().join(format!("omni-missing-{}.db", std::process::id()));
+        let mut cfg = ConnectionConfig::new(Dialect::Sqlite);
+        cfg.endpoint = path.display().to_string();
+        let params = ConnectParams { config: cfg, password: None };
+        let e = format!("{:#}", SqliteDriver.connect(&params).await.err().expect("no such file"));
+        assert!(e.contains("does not exist"), "{e}");
+        assert!(!path.exists());
+        // An empty file is a valid new database.
+        std::fs::File::create(&path).unwrap();
+        let mut c = SqliteDriver.connect(&params).await.unwrap();
+        c.execute("CREATE TABLE t (id INTEGER)", &ResultSet::new("ddl"), &CancellationToken::new()).await.unwrap();
+        drop(c);
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[tokio::test]

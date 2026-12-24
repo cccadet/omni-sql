@@ -50,6 +50,7 @@ $reg = Get-ItemProperty $key
 Assert ($reg.DisplayVersion -eq $Version) "uninstall entry shows $Version (got $($reg.DisplayVersion))"
 Assert ($reg.UninstallString -eq "`"$dir\uninstall.exe`"") "UninstallString points to the folder"
 Assert ($reg.QuietUninstallString -like "*uninstall.exe`" /S") "QuietUninstallString for WinGet"
+Assert ($reg.Publisher -eq "omnisql") "Publisher as in the WinGet manifests (got $($reg.Publisher))"
 $shortcut = Join-Path ([Environment]::GetFolderPath("Programs")) "omni-sql.lnk"
 Assert (Test-Path $shortcut) "Start menu shortcut"
 $target = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut).TargetPath

@@ -15,6 +15,7 @@ use futures::channel::{mpsc, oneshot};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -163,9 +164,7 @@ fn connection_label(c: &ConnectionConfig, cx: &App) -> String {
 
 fn code_block(id: &'static str, text: String, cx: &App) -> impl IntoElement {
     div()
-        .id(id)
         .max_h(px(220.))
-        .overflow_y_scroll()
         .p_2()
         .rounded_md()
         .border_1()
@@ -175,6 +174,9 @@ fn code_block(id: &'static str, text: String, cx: &App) -> impl IntoElement {
         .text_sm()
         .whitespace_normal()
         .child(text)
+        // What is approved must not hide below the edge.
+        .overflow_y_scrollbar()
+        .id(id)
 }
 
 // ───────── approval
@@ -363,8 +365,8 @@ pub fn open_proposal(
                         h_flex()
                             .gap_3()
                             .items_start()
-                            .child(v_flex().flex_1().gap_1().child(div().text_xs().child(t("Current"))).child(code_block("mcp-before", before.clone(), cx)))
-                            .child(v_flex().flex_1().gap_1().child(div().text_xs().child(t("Proposed"))).child(code_block("mcp-after", sql.clone(), cx))),
+                            .child(v_flex().flex_1().min_w_0().gap_1().child(div().text_xs().child(t("Current"))).child(code_block("mcp-before", before.clone(), cx)))
+                            .child(v_flex().flex_1().min_w_0().gap_1().child(div().text_xs().child(t("Proposed"))).child(code_block("mcp-after", sql.clone(), cx))),
                     )
                     .child(div().text_xs().text_color(cx.theme().muted_foreground).child(t("Applying only changes the editor; nothing is executed."))),
             )

@@ -26,8 +26,9 @@
 
 Choose **SQLite** and pick the database file. There are no credentials.
 `:memory:` is accepted for scratch work. Tick **Open read-only** to block every
-write through that connection. Check the path: without **Open read-only**, SQLite
-creates an empty database when the file does not exist.
+write through that connection. The file must already exist: omni-sql never creates
+a database because of a mistyped path. To start a new one, create an empty file
+and choose it.
 
 - Schemas are the attached databases: `main` plus any `ATTACH`ed file; `temp`
   is skipped.
