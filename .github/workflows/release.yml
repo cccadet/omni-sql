@@ -3,7 +3,9 @@ name: Release
 # Windows release of the native app, apart from ci.yml:
 #   vX.Y.Z         stable: needs ci.yml green on main for the commit; publishes
 #                  the release (latest.json for the updater) and submits WinGet
-#   vX.Y.Z-beta.N  beta, from any branch: prerelease plus beta-channel/latest.json
+#   vX.Y.Z-beta.N  beta, from develop: needs ci.yml green for the commit and the
+#                  database integration published for it (integration-native.sh
+#                  --publish); prerelease plus beta-channel/latest.json
 #                  (Settings → "Receive beta versions")
 #   pull_request   on packaging changes: builds, tests the installer, publishes nothing
 # The installer is signed for the updater with the previous app's minisign key
@@ -70,29 +72,47 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "kind=$kind" >> "$GITHUB_OUTPUT"
 
-  # A stable release only ships what CI (clippy, tests, database integration) approved.
+  # A release only ships what was approved for its own commit: clippy and tests
+  # by ci.yml, and the real databases by ci.yml on main (stable) or by a local
+  # run published with scripts/integration-native.sh --publish (beta).
   ci-gate:
-    name: Require CI on main for the commit
+    name: Require the checks of the commit
     needs: version
-    if: needs.version.outputs.kind == 'stable'
+    if: needs.version.outputs.kind != 'dry-run'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     permissions:
       actions: read
       contents: read
+      statuses: read
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
+      - name: Database integration of this commit (beta)
+        if: needs.version.outputs.kind == 'beta'
+        run: |
+          set -euo pipefail
+          state=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/status" \
+            --jq '[.statuses[] | select(.context == "integration/local")][0] | if . == null then "missing" else .state + " " + .description end')
+          case "$state" in
+            'success '*) echo "$state" ;;
+            *) echo "::error::no approved database integration for $GITHUB_SHA ($state): run scripts/integration-native.sh --publish on it, then re-run this job"; exit 1 ;;
+          esac
       - name: Wait for ci.yml on this commit
         env:
-          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ needs.version.outputs.kind == 'stable' && 'main' || 'develop' }}
         run: |
           set -euo pipefail
           for attempt in $(seq 1 340); do
             result=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
-              -f head_sha="$GITHUB_SHA" -f branch=main -f event=push \
-              --jq '.workflow_runs[0] | if . == null then "missing" else [.status, (.conclusion // "pending"), .html_url] | join(" ") end')
+              -f head_sha="$GITHUB_SHA" -f branch="$BRANCH" -f event=push \
+              --jq '.workflow_runs[0] | if . == null then "missing" else [.status, (.conclusion // "pending"), .html_url] | join(" ") end') \
+              || result="API error"
             case "$result" in
               'completed success '*) echo "CI approved: $result"; exit 0 ;;
-              'completed '*) echo "::error::no successful CI on main for $GITHUB_SHA ($result)"; exit 1 ;;
+              'completed '*) echo "::error::no successful CI on $BRANCH for $GITHUB_SHA ($result)"; exit 1 ;;
+              # The run appears within seconds of the push; after 5 min, none is coming.
+              missing) if [[ $attempt -gt 15 ]]; then echo "::error::no CI run on $BRANCH for $GITHUB_SHA"; exit 1; fi ;;
             esac
             echo "waiting for CI of $GITHUB_SHA: $result"
             sleep 20
@@ -102,7 +122,7 @@ jobs:
   build:
     name: Build and test the Windows installer
     needs: [version, ci-gate]
-    # ci-gate is skipped for betas and dry runs.
+    # ci-gate is skipped for dry runs.
     if: ${{ !cancelled() && needs.version.result == 'success' && (needs.ci-gate.result == 'success' || needs.ci-gate.result == 'skipped') }}
     runs-on: windows-latest
     timeout-minutes: 150
@@ -116,8 +136,9 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
-      - name: Cache cargo
-        uses: actions/cache@v4
+      - name: Restore cargo cache
+        id: cache
+        uses: actions/cache/restore@v4
         with:
           path: |
             ~/.cargo/registry
@@ -176,6 +197,17 @@ jobs:
         shell: pwsh
         run: ./scripts/test-windows-installer.ps1 -Setup "target/package/out/omni-sql_${env:VERSION}_x64-setup.exe" -Version $env:VERSION
 
+      # Only its own tag could read a cache saved by a tag.
+      - name: Save cargo cache
+        if: github.ref_type != 'tag' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
       - uses: actions/upload-artifact@v4
         with:
           name: windows-release
@@ -233,7 +265,13 @@ jobs:
             gh release create beta-channel --prerelease --latest=false --title "Beta channel" \
               --notes "Update manifest for omni-sql beta builds. Not an installable release."
           fi
-          gh release upload beta-channel release-assets/latest.json --clobber
+          # A beta released late (its checks were missing) must not hide a newer one.
+          current=$(gh release download beta-channel --pattern latest.json --output - | jq -r .version) || current=""
+          if [[ -n "$current" && "$(printf '%s\n' "$current" "$VERSION" | sort -V | tail -n1)" != "$VERSION" ]]; then
+            echo "::warning::the beta channel keeps $current, newer than $VERSION"
+          else
+            gh release upload beta-channel release-assets/latest.json --clobber
+          fi
 
   # Opens the update PR for cccadet.omni-sql in microsoft/winget-pkgs
   # (distribution/winget/README.md has the WINGET_TOKEN secret).

@@ -1,50 +1,127 @@
 name: CI
 
+# Pull requests, and every push to develop and main: a tag is only released
+# when the push run of its commit is green (release.yml).
+#
+# Caches are written only by those pushes. GitHub lets a pull request read the
+# caches of its base branch, but not the ones of other pull requests.
 on:
   push:
-    branches: [main]
+    branches: [main, develop]
   pull_request:
 
 permissions:
   contents: read
 
+# Each push has its own group: in a shared one, GitHub cancels a waiting run when
+# another arrives, and that commit could not be released.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref }}-${{ github.event_name == 'push' && github.sha || 'pr' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
-  CARGO_BUILD_JOBS: "2"
+  CARGO_BUILD_JOBS: "4"
+  # Runners start from a clean checkout: incremental data only grows the cache.
+  CARGO_INCREMENTAL: "0"
 
 jobs:
+  # A pull request that touches only documentation skips the Rust jobs. Pushes
+  # never skip: a release needs the result for its own commit.
+  changes:
+    name: What changed
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    outputs:
+      rust: ${{ steps.files.outputs.rust }}
+    steps:
+      - id: files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          rust=true
+          if [[ "$EVENT" == pull_request ]]; then
+            files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)')
+            # Markdown elsewhere can be compiled in (the MCP skills), so only these count.
+            if [[ -n "$files" ]] && ! grep -qvE '^(docs|website|apps/docs)/|^[^/]+\.md$' <<< "$files"; then rust=false; fi
+          fi
+          echo "rust=$rust" | tee -a "$GITHUB_OUTPUT"
+
   # The whole workspace, app included (GPUI), on the main desktop target.
-  windows:
-    name: Clippy and tests (Windows, whole workspace)
+  windows-clippy:
+    name: Clippy (Windows, whole workspace)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - name: Setup Rust
         run: rustup show active-toolchain
-      - name: Cache cargo
-        uses: actions/cache@v4
+      - name: Restore cargo cache
+        id: cache
+        uses: actions/cache/restore@v4
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: cargo-windows-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
-          restore-keys: cargo-windows-
+          key: cargo-windows-clippy-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: cargo-windows-clippy-
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Save cargo cache
+        if: github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+  windows-tests:
+    name: Tests (Windows, whole workspace)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup Rust
+        run: rustup show active-toolchain
+      - name: Restore cargo cache
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-windows-tests-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: cargo-windows-tests-
       - name: Tests
         # os_keyring writes to the runner's Credential Manager (fresh slot, removed after).
         env:
           OMNI_SQL_OS_KEYRING: "1"
         run: cargo test --workspace
+      - name: Save cargo cache
+        if: github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ steps.cache.outputs.cache-primary-key }}
 
   # The core crates on Linux (the MCP local endpoint uses a Unix socket here).
   linux-core:
     name: Core crate tests (Linux)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -52,8 +129,9 @@ jobs:
         run: sudo apt-get update && sudo apt-get install --no-install-recommends -y unixodbc-dev
       - name: Setup Rust
         run: rustup show active-toolchain
-      - name: Cache cargo
-        uses: actions/cache@v4
+      - name: Restore cargo cache
+        id: cache
+        uses: actions/cache/restore@v4
         with:
           path: |
             ~/.cargo/registry
@@ -85,20 +163,32 @@ jobs:
           name: coverage-${{ github.sha }}
           path: lcov.info
           if-no-files-found: warn
+      - name: Save cargo cache
+        if: github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ steps.cache.outputs.cache-primary-key }}
 
   # The real macOS Keychain, including a password written as the previous app did.
   # Each keyring call in the test fails after 60 s, so a Keychain dialog shows up
   # as a failure instead of a hang.
   macos-keyring:
     name: OS keyring (macOS)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: macos-latest
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - name: Setup Rust
         run: rustup show active-toolchain
-      - name: Cache cargo
-        uses: actions/cache@v4
+      - name: Restore cargo cache
+        id: cache
+        uses: actions/cache/restore@v4
         with:
           path: |
             ~/.cargo/registry
@@ -122,6 +212,15 @@ jobs:
           OMNI_SQL_OS_KEYRING: "1"
           OMNI_SQL_KEYCHAIN_PASSWORD: ci
         run: cargo test --locked -p omni-store --test os_keyring -- --nocapture
+      - name: Save cargo cache
+        if: github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ steps.cache.outputs.cache-primary-key }}
 
   jvm:
     name: JDBC bridge (Kotlin)
@@ -141,8 +240,12 @@ jobs:
 
   integration:
     name: Real database integration
-    # The full fixture set is heavy: main only, as before.
-    if: github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    # Heavy, so only on main and on the pull request that takes develop to it.
+    # Betas use the run published by scripts/integration-native.sh --publish.
+    if: >-
+      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'pull_request' && github.base_ref == 'main' && github.head_ref == 'develop' &&
+      github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-22.04
     timeout-minutes: 90
     steps:

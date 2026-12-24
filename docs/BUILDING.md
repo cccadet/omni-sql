@@ -83,8 +83,9 @@ macOS installs of v0.28 stay on it.
   with the `TAURI_SIGNING_PRIVATE_KEY` secret, checks the signature with the
   app's key, publishes the release with `latest.json` and `SHA256SUMS`, and
   submits the WinGet update (`WINGET_TOKEN`).
-- `vX.Y.Z-beta.N`: from any branch, without the CI gate; a prerelease, and
-  its `latest.json` goes to the `beta-channel` release.
+- `vX.Y.Z-beta.N`: a commit of `develop` with green CI and the database
+  integration published for it; a prerelease, and its `latest.json` goes to
+  the `beta-channel` release.
 - A pull request that changes the packaging builds and tests it without
   signing or publishing.
 
@@ -98,5 +99,22 @@ Rules:
    refuses a `v*` tag without them; the release body is read from them.
 3. Features bump the minor version and reset the patch; fixes-only releases
    bump the patch. Never overwrite a pushed release tag.
+
+Steps of a beta:
+
+1. Commit the version and the notes to `develop` and push.
+2. On that commit, run `bash scripts/integration-native.sh --publish` (needs
+   Docker; see [Testing](TESTING.md#database-integration)).
+3. Push the tag. The workflow waits for CI if it is still running. If the
+   integration was missing, publish it and re-run the failed job.
+
+Steps of a stable release: after a short manual check of the last beta, open the
+PR from `develop` to `main` with only the version and notes changed since that
+beta, merge it with a merge commit, and tag the merge commit.
+
+Before the first of those PRs, update the required checks in the branch
+protection of `main`: they still name the jobs of the previous app, which no
+longer exist, so the PR would wait for them forever. The new ones are the job
+names in `ci.yml`, "Real database integration" included.
 
 The winget manifests of past releases stay in `distribution/winget`.

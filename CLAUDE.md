@@ -92,8 +92,8 @@ To run the app without touching the user's data, set `OMNI_SQL_DB`,
   fixing when feasible. Repeat checks only after relevant edits, failures or
   unresolved concerns; do not repeat approved checks needlessly.
 - Driver, persistence and protocol changes require the affected live test.
-  All-database integration runs in CI on `main`; run it locally only for changes
-  affecting all drivers.
+  All-database integration runs in CI on `main`; run it locally for changes
+  affecting all drivers and before a beta (`--publish`).
 - Required integrations fail on missing fixtures/prerequisites and unexpected skips.
   Optional external tests may skip locally; report skips accurately.
 - Generate integration/E2E evidence automatically: command, commit/working-tree
@@ -108,15 +108,19 @@ To run the app without touching the user's data, set `OMNI_SQL_DB`,
 
 Read [docs/TESTING.md](docs/TESTING.md) before push validation or changing CI.
 
+- Work branches start from `develop` and PRs target it; `main` receives only
+  `develop`, for a stable release.
 - The pre-push hook runs clippy (`-D warnings`) and the workspace tests on
-  branches; PR CI runs them on Windows, the core crates on Linux (with a
+  branches; CI on PRs and `develop` runs them on Windows, the core crates on Linux (with a
   `cargo llvm-cov` line-coverage floor), the OS keyring on Windows and macOS and the
-  Kotlin tests. CI on `main` adds real database integration; evidence in
+  Kotlin tests. CI on `main`, and on the PR to it, adds real database integration; evidence in
   `artifacts/integration` is uploaded even on failure.
 - Releases are Windows only, by `.github/workflows/release.yml` (separate from
   CI) on a `vX.Y.Z` or `vX.Y.Z-beta.N` tag: NSIS installer, portable zip,
   signed `latest.json` for the in-app updater (`apps/omni-sql/src/update.rs`),
   WinGet. The workspace version must equal the tag; see `docs/BUILDING.md`.
+  A beta needs, for the tagged commit, green CI on `develop` and the result of
+  `bash scripts/integration-native.sh --publish`.
 - Before tagging, commit `docs/releases/vX.Y.Z.md`
   (user-facing notes ending with a Full Changelog compare link); the pre-push
   hook refuses a `v*` tag without it.

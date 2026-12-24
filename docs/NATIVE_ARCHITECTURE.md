@@ -463,7 +463,7 @@ Para o fim:
     #84 (2026-12-20, execuções 50559773665 e 50568849336): validação da
     versão e build/teste do instalador passaram; gate do `main`, publicação e
     WinGet ficam de fora em PR (não assina nem publica). Falta o primeiro
-    release de verdade, que depende de `rust-version` estar no `main`.
+    release de verdade, que depende de `develop` estar no `main`.
 24. SonarQube (ou outro gate de qualidade/cobertura para Rust).
     **Feito (2026-12-19):** `cargo-llvm-cov` no job Linux do CI (decidido
     pelo usuário), mínimo de 65% de linhas nos crates de núcleo (68% medido),
@@ -554,7 +554,8 @@ IME/NVDA não será feito.
 
 ### Até o primeiro release nativo (decidido pelo usuário em 2026-12-20)
 
-O `main` está na v0.28.0 (app Tauri); a `rust-version` contém o `main` inteiro
+A branch `rust-version` passou a se chamar `develop` em 2026-12-24. O `main` está
+na v0.28.0 (app Tauri); a `develop` contém o `main` inteiro
 (66 commits à frente, nenhum atrás). Ordem:
 
 1. **Feito (2026-12-20):** keyring do macOS verde no CI (item 25).
@@ -565,7 +566,8 @@ O `main` está na v0.28.0 (app Tauri); a `rust-version` contém o `main` inteiro
    Windows. Antes do merge: o `pages.yml` publica o site a cada push no
    `main` que toque `docs/`.
 4. **Beta primeiro:** versão do workspace `0.30.0-beta.1`, tag
-   `v0.30.0-beta.1` na `rust-version` (betas não passam pelo gate do `main`).
+   `v0.30.0-beta.1` na `develop`. Desde 2026-12-24 um beta exige o CI verde na
+   `develop` e a integração publicada para o commit ([TESTING.md](TESTING.md)).
    Vai só para quem marcou "Receive beta versions"; serve para ver uma v0.28
    instalada se atualizar sozinha para o app nativo. A versão é 0.30, não
    0.29 (decidido pelo usuário em 2026-12-21): a tag `v0.29.0-beta.1` já
@@ -575,7 +577,7 @@ O `main` está na v0.28.0 (app Tauri); a `rust-version` contém o `main` inteiro
    nativo em 2026-12-23, como driver (ver RUST_MIGRATION.md).
 5. Versão `0.30.0` e `docs/releases/v0.30.0.md` (link de comparação
    `v0.28.0...v0.30.0`).
-6. PR `rust-version` → `main` com **merge commit** (não squash, para manter
+6. PR `develop` → `main` com **merge commit** (não squash, para manter
    o histórico). Esperar o CI do `main` (integração com bancos reais) verde.
 7. Tag `v0.30.0` no merge commit, no mesmo dia do merge (entre os dois, o
    site já descreve o app nativo e o download ainda é o Tauri).

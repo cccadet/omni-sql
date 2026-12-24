@@ -9,9 +9,16 @@ choosing tests live in [CLAUDE.md](../CLAUDE.md).
 | --- | --- |
 | Commit (optional hooks, `git config core.hooksPath .githooks`) | `git diff --cached --check` (whitespace in what is staged) |
 | Push of a branch (pre-push hook) | `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` |
+| PR CI | Clippy and tests (two parallel jobs) of the whole workspace on Windows, with the real Credential Manager; core crate tests on Linux with the coverage gate; the macOS Keychain; JDBC bridge tests and jar (Kotlin). A PR that touches only documentation skips the Rust jobs |
+| CI on `develop` | The same checks for each push. It also writes the caches that PRs read |
+| Database integration, before a beta | On a developer's machine: `bash scripts/integration-native.sh --publish` |
+| PR `develop` → `main`, and CI on `main` | The same checks plus real database integration on GitHub |
 | Push of a `v*` tag (pre-push hook) | Only checks that `docs/releases/vX.Y.Z.md` exists in the tagged commit |
-| PR CI | Clippy and tests of the whole workspace on Windows (with the real Credential Manager), core crate tests on Linux with the coverage gate, JDBC bridge tests and jar (Kotlin) |
-| CI on `main` | The PR checks plus real database integration |
+| Release workflow | Beta: green CI on `develop` and the published integration, both for the tagged commit. Stable: green CI on `main`, integration included. Then the installer is built and tested before it is published ([BUILDING.md](BUILDING.md)) |
+
+`develop` is the integration branch: work branches start from it and PRs target
+it. A small fix can be pushed to it directly; CI runs the same way, and a beta
+cannot be released while it is red.
 
 ## Unit and in-process tests
 
@@ -33,14 +40,29 @@ The live tests are opt-in with `OMNI_SQL_LIVE=1` and use the fixtures in
 | `omni-engine/tests/live_edit.rs` | Grid edits and MCP's read-only path on PostgreSQL, MySQL, MariaDB, SQL Server and Oracle |
 | `omni-engine/tests/live_analysis.rs` | DuckDB imports, S3 (MinIO) formats and joins with linked sources |
 
-`bash scripts/integration-native.sh` starts the fixtures, builds the JDBC jar,
-runs the live tests and writes evidence (commit and working-tree state, tool
+`bash scripts/integration-native.sh` builds the JDBC jar and the tests, starts
+the fixtures, runs the live tests and writes evidence (commit and working-tree state, tool
 and image versions, database logs, the test log and a summary) to
 `artifacts/integration`; CI uploads it even on failure. A live test fails when
 its fixture is missing; the ODBC test on Linux runs only with
 `OMNI_SQL_ODBC_CONNECTION` and prints that it was skipped otherwise. CI on
 `main` installs Microsoft's `msodbcsql18` and sets it to the SQL Server
 fixture, so ODBC runs on Linux as on Windows (bundled "SQL Server" driver).
+
+After the main set, the script runs ClickHouse, the BigQuery and Snowflake
+emulators, Trino and Cassandra, one at a time because of memory.
+`OMNI_SQL_INTEGRATION_ENGINES` changes that list (names from
+`docker-compose.engines.yml`; empty runs none). SAP HANA, Db2, SingleStore and
+the PostgreSQL and MySQL compatible databases are not in it: run them when
+their driver changes.
+
+With `--publish` the script records the result on the commit, which a beta tag
+requires. The checkout must be clean and the commit already on GitHub. Only
+`summary.md` is sent (commit, test counts, databases, tool versions), as a
+commit comment linked from the `integration/local` status. A failed run is
+recorded as a failure, and one that stops before the end stays pending; neither
+approves a beta. GitHub does not verify this result: it trusts whoever can
+push. That is why stable releases use the run on `main` instead.
 
 ## OS keyring
 
