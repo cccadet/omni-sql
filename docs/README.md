@@ -8,7 +8,7 @@ also read fine here on GitHub.
 
 | Guide | What it covers |
 | --- | --- |
-| [Installation](INSTALL.md) | Windows installer and portable copy, upgrading from v0.28, beta versions, data locations |
+| [Installation](INSTALL.md) | WinGet, installer and portable copy, upgrading from v0.28, beta versions, data locations |
 | [Getting started](GETTING-STARTED.md) | From a file or a connection to your first query |
 | [SQL editor](SQL-EDITOR.md) | Running SQL, completion, CTE preview, templates, results and plans |
 | [Connections](CONNECTIONS.md) | Switcher, folders, environments, export and import |
@@ -17,6 +17,7 @@ also read fine here on GitHub.
 | [MCP integration](MCP.md) | Connecting AI clients, permissions and security model |
 | [Database support](DATABASE-SUPPORT.md) | Supported databases, generic JDBC and ODBC limits |
 | [Keyboard shortcuts](SHORTCUTS.md) | Editor, workspace and results grid |
+| [Questions and answers](FAQ.md) | Comparison with other tools, privacy, AI, systems |
 | [Troubleshooting](TROUBLESHOOTING.md) | Connection, JDBC, MCP and build problems |
 | [Tutorial: database + CSV](demo/README.md) | Reproducible local-analysis example |
 | [Tutorial: MongoDB com SQL](TUTORIAL-MONGODB-SQL.md) | MongoDB walkthrough (in Portuguese) |

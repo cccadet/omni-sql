@@ -14,6 +14,7 @@ export const sections = [
     pages: [
       { source: "docs/INSTALL.md", slug: "start/install" },
       { source: "docs/GETTING-STARTED.md", slug: "start/getting-started" },
+      { source: "docs/FAQ.md", slug: "start/faq" },
     ],
   },
   {

@@ -47,6 +47,7 @@ code { font-size: .92em; }
 .hero-intro { display: grid; grid-template-columns: 1.05fr 1fr; gap: 64px; align-items: center; margin-bottom: 32px; }
 .lede { color: var(--muted); font-size: 17px; line-height: 1.65; }
 .platforms { margin-top: 16px; color: var(--muted); font-size: 13px; }
+.platforms code { white-space: nowrap; }
 .local-note { margin-top: 2px; color: var(--muted); font-size: 13px; }
 .workspace-window { overflow: auto; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
 .workspace-window a { display: flow-root; min-width: 720px; }
