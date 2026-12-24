@@ -132,7 +132,7 @@ fn open_sql(view: WeakEntity<Explorer>, conn: String) -> crate::table_dialogs::O
 
 /// Connections a SQL dump can read from.
 fn dumpable(d: Dialect) -> bool {
-    !matches!(d, Dialect::MongoDb | Dialect::S3 | Dialect::DuckDb)
+    d.dumps()
 }
 
 /// The short spelling of the long SQL type names, for the explorer.
@@ -605,7 +605,7 @@ impl Explorer {
             )
             .unwrap_or_default(),
             Dialect::SqlServer => format!("SELECT TOP 100 * FROM {target}"),
-            Dialect::Oracle => format!("SELECT * FROM {target} FETCH FIRST 100 ROWS ONLY"),
+            Dialect::Oracle | Dialect::Db2 => format!("SELECT * FROM {target} FETCH FIRST 100 ROWS ONLY"),
             _ => format!("SELECT * FROM {target} LIMIT 100"),
         }
     }

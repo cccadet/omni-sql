@@ -73,6 +73,32 @@ class MainTest {
     }
 
     @Test
+    fun `transactions go through their own operation and the server is named`() {
+        val id = "tx-${System.nanoTime()}"
+        val url = "jdbc:h2:mem:$id;DB_CLOSE_DELAY=-1"
+        val connect =
+            JSONObject()
+                .put("op", "connect").put("connectionId", id).put("jarPath", h2JarPath).put("driverClassName", "org.h2.Driver")
+                .put("jdbcUrl", url).put("properties", JSONObject().put("user", "sa").put("password", ""))
+        val responses =
+            inOrder(
+                connect.toString(),
+                """{"op": "execute", "connectionId": "$id", "sql": "create table t (n int)", "pageRows": 10}""",
+                """{"op": "transaction", "connectionId": "$id", "action": "begin"}""",
+                """{"op": "execute", "connectionId": "$id", "sql": "insert into t values (1)", "pageRows": 10}""",
+                """{"op": "transaction", "connectionId": "$id", "action": "rollback"}""",
+                """{"op": "execute", "connectionId": "$id", "sql": "select count(*) from t", "pageRows": 10}""",
+                """{"op": "transaction", "connectionId": "$id", "action": "sideways"}""",
+                """{"op": "close", "connectionId": "$id"}""",
+            )
+        assertEquals("H2", responses[0].getString("product"))
+        assertTrue(responses[0].getString("version").isNotEmpty())
+        assertEquals(0, responses[5].getJSONArray("rows").getJSONArray(0).getInt(0))
+        assertEquals("invalid-request", responses[6].getString("causeTag"))
+        assertTrue(responses.filterIndexed { i, _ -> i != 6 }.all { it.getBoolean("ok") }, responses.toString())
+    }
+
+    @Test
     fun `reports failures with a cause and keeps serving`() {
         val responses =
             converse(

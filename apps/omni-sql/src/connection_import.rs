@@ -234,7 +234,7 @@ impl Render for ConnectionImport {
                                 Status::Duplicate => Some(t("already saved").to_string()),
                                 Status::Unsupported(why) => Some(format!("{} ({})", t_dyn(why), c.driver)),
                             };
-                            let detail = c.config.as_ref().map(|k| format!("{} · {}", k.dialect.label(), k.endpoint));
+                            let detail = c.config.as_ref().map(|k| format!("{} · {}", k.type_label(), k.endpoint));
                             let detail = detail.into_iter().chain(note).collect::<Vec<_>>().join(" · ");
                             h_flex()
                                 .gap_2()

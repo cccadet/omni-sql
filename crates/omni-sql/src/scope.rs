@@ -15,6 +15,10 @@ pub(crate) fn polyglot_dialect(d: Dialect) -> DialectType {
         Dialect::Oracle => DialectType::Oracle,
         Dialect::Sqlite => DialectType::SQLite,
         Dialect::DuckDb | Dialect::S3 => DialectType::DuckDB,
+        Dialect::BigQuery => DialectType::BigQuery,
+        Dialect::Snowflake => DialectType::Snowflake,
+        Dialect::ClickHouse => DialectType::ClickHouse,
+        Dialect::Trino => DialectType::Trino,
         _ => DialectType::Generic,
     }
 }

@@ -1,7 +1,8 @@
 //! Create or edit a connection. The password goes to the OS keyring; the
 //! rest to the app database.
 
-use crate::i18n::{t, tr};
+use crate::i18n::{n, t, tr};
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -13,19 +14,26 @@ use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Sizable as _, Window
 use gpui_kit::*;
 use gpui_kit::component::Disableable as _;
 use gpui_kit::prelude::FluentBuilder as _;
-use omni_core::{ConnectionConfig, Dialect, McpAccess, OptionValue};
+use omni_core::{ConnectionConfig, Dialect, McpAccess, OptionValue, PRODUCTS, Product};
 use omni_engine::Engine;
 
 type OnSaved = Rc<dyn Fn(String, &mut Window, &mut App)>;
 
 /// Dialects with a native driver today.
-const SUPPORTED: [Dialect; 12] = [
+const SUPPORTED: [Dialect; 19] = [
     Dialect::Postgres,
     Dialect::MySql,
     Dialect::MariaDb,
     Dialect::SqlServer,
     Dialect::Oracle,
+    Dialect::Hana,
+    Dialect::Db2,
     Dialect::Sqlite,
+    Dialect::BigQuery,
+    Dialect::Snowflake,
+    Dialect::ClickHouse,
+    Dialect::Trino,
+    Dialect::Cassandra,
     Dialect::MongoDb,
     Dialect::Odbc,
     Dialect::Jdbc,
@@ -34,10 +42,65 @@ const SUPPORTED: [Dialect; 12] = [
     Dialect::S3,
 ];
 
+/// A text option of one kind of connection, saved under `key`.
+struct Extra {
+    key: &'static str,
+    label: &'static str,
+    placeholder: &'static str,
+    /// Has a button to choose a file.
+    file: bool,
+}
+
+const fn extra(key: &'static str, label: &'static str, placeholder: &'static str) -> Extra {
+    Extra { key, label, placeholder, file: false }
+}
+
+const DEFAULT_SCHEMA: Extra = extra("schema", n("Default schema"), n("optional"));
+
+fn extras(d: Dialect) -> &'static [Extra] {
+    match d {
+        Dialect::BigQuery => const { &[
+            Extra { file: true, ..extra("keyFile", n("Service account key (.json)"), n("empty to use the gcloud sign-in of this computer")) },
+            extra("dataset", n("Default dataset"), n("optional")),
+            extra("location", n("Location"), n("e.g. US or southamerica-east1 (optional)")),
+            extra("maximumBytesBilled", n("Maximum bytes billed per query"), n("e.g. 10 GB (optional)")),
+            extra("apiEndpoint", n("API address"), n("empty for Google; an emulator is http://localhost:9050")),
+        ] },
+        Dialect::Snowflake => const { &[
+            Extra { file: true, ..extra("privateKeyFile", n("Private key (.p8)"), n("empty to sign in with a token as the password")) },
+            extra("warehouse", n("Warehouse"), n("optional")),
+            extra("role", n("Role"), n("optional")),
+            extra("database", n("Database"), n("optional")),
+            extra("schema", n("Default schema"), "PUBLIC"),
+        ] },
+        Dialect::Cassandra => const { &[extra("datacenter", n("Local datacenter"), n("optional"))] },
+        Dialect::Hana => const { &[DEFAULT_SCHEMA] },
+        Dialect::Db2 => const { &[Extra { file: true, ..extra("driverJar", n("Db2 JDBC driver (.jar)"), "C:\\drivers\\jcc.jar") }, DEFAULT_SCHEMA] },
+        _ => &[],
+    }
+}
+
+/// The fields of a connection: the type's, and a product's own authority.
+fn fields(d: Dialect, product: Option<&Product>) -> impl Iterator<Item = &'static Extra> {
+    const CA: Extra = Extra { file: true, ..extra("sslrootcert", n("Certificate authority (.pem or .crt)"), n("only for a server with its own authority (optional)")) };
+    let relational = product.is_some() && matches!(d, Dialect::Postgres | Dialect::MySql);
+    extras(d).iter().chain(relational.then_some(const { &CA }))
+}
+
+/// Connections with the options `tls` and `trustServerCertificate`.
+fn tls_option(d: Dialect, product: Option<&Product>) -> bool {
+    product.is_some() || matches!(d, Dialect::ClickHouse | Dialect::Trino | Dialect::Cassandra | Dialect::Hana | Dialect::Db2)
+}
+
 pub struct ConnectionDialog {
     engine: Engine,
     existing: Option<ConnectionConfig>,
     dialect: Dialect,
+    /// The product behind a compatible protocol (CockroachDB, TiDB…).
+    product: Option<&'static Product>,
+    /// Inputs of every [`extras`] field, by option key.
+    extra_inputs: BTreeMap<&'static str, Entity<InputState>>,
+    tls: bool,
     label: Entity<InputState>,
     endpoint: Entity<InputState>,
     /// Host, port and database of the networked databases.
@@ -295,13 +358,25 @@ impl ConnectionDialog {
         });
         let schema_search = input(t("Search schemas…"), "", window, cx);
         // Repaint as fields change: the schema filter, and what Cancel asks.
+        let mut extra_inputs = BTreeMap::new();
+        for d in SUPPORTED {
+            for e in extras(d) {
+                // Shared keys (`schema`) are one input, kept when the type changes.
+                extra_inputs.entry(e.key).or_insert_with(|| input("", &text(e.key), window, cx));
+            }
+        }
+        extra_inputs.insert("sslrootcert", input("", &text("sslrootcert"), window, cx));
         let subs = [&label, &endpoint, &user, &password, &region, &s3_endpoint, &jar_path, &driver_class, &schema_search]
             .into_iter()
+            .chain(extra_inputs.values())
             .map(|i| cx.observe(i, |_, _, cx| cx.notify()))
             .collect();
         let mut this = Self {
             engine,
             dialect: c.dialect,
+            product: c.product(),
+            extra_inputs,
+            tls: c.option_bool("tls").unwrap_or(false),
             encrypt: c.option_bool("encrypt").unwrap_or(true),
             trust_cert: c.option_bool("trustServerCertificate").unwrap_or(false),
             read_only: c.option_bool("readOnly").unwrap_or(false),
@@ -350,11 +425,11 @@ impl ConnectionDialog {
     /// Everything the form holds, to tell whether it changed since opened.
     fn fingerprint(&self, cx: &App) -> String {
         let inputs = [&self.label, &self.endpoint, &self.host, &self.port, &self.database, &self.user, &self.password, &self.region, &self.s3_endpoint, &self.jar_path, &self.driver_class];
-        let values: Vec<String> = inputs.iter().map(|i| i.read(cx).value().to_string()).collect();
+        let values: Vec<String> = inputs.into_iter().chain(self.extra_inputs.values()).map(|i| i.read(cx).value().to_string()).collect();
         let lakes: Vec<LakeDraft> = self.ducklake.iter().map(|r| r.draft(cx)).collect();
         format!(
-            "{:?}|{values:?}|{:?}|{}|{}|{}|{}|{}|{:?}|{lakes:?}",
-            self.dialect, self.environment, self.encrypt, self.trust_cert, self.read_only, self.mcp_access, self.mcp_approval, self.schemas
+            "{:?}|{:?}|{}|{values:?}|{:?}|{}|{}|{}|{}|{}|{:?}|{lakes:?}",
+            self.dialect, self.product.map(|p| p.id), self.tls, self.environment, self.encrypt, self.trust_cert, self.read_only, self.mcp_access, self.mcp_approval, self.schemas
         )
     }
 
@@ -574,12 +649,22 @@ impl ConnectionDialog {
             Dialect::Jdbc => "jdbc:vendor://host:port/database".to_string(),
             Dialect::FlightSql => t("grpc://host:32010  or  grpc+tls://host:443").to_string(),
             Dialect::DuckDb => String::new(),
+            Dialect::BigQuery => t("project id, e.g. my-project-123").to_string(),
+            Dialect::Snowflake => t("account, e.g. myorg-myaccount").to_string(),
             d => tr!("host:{port}/database  or  {scheme}://…", port = d.default_port().unwrap_or(0), scheme = if d == Dialect::Postgres { "postgres" } else { "mysql" }),
         };
         self.endpoint.update(cx, |s, cx| s.set_placeholder(hint, window, cx));
-        let port = self.dialect.default_port().map(|p| p.to_string()).unwrap_or_default();
+        let port = self.product.map(|p| p.default_port).or(self.dialect.default_port()).map(|p| p.to_string()).unwrap_or_default();
         self.port.update(cx, |s, cx| s.set_placeholder(port, window, cx));
+        for e in fields(self.dialect, self.product) {
+            self.extra_inputs[e.key].update(cx, |s, cx| s.set_placeholder(t(e.placeholder), window, cx));
+        }
         let database = match self.dialect {
+            _ if self.product.is_some_and(|p| !p.database.is_empty()) => self.product.map_or("", |p| p.database),
+            Dialect::Hana => t("tenant, e.g. HXE (optional)"),
+            Dialect::Db2 => "SAMPLE",
+            Dialect::ClickHouse => "default",
+            Dialect::Trino => t("catalog or catalog/schema"),
             Dialect::Postgres => t("e.g. postgres"),
             Dialect::Oracle => t("e.g. XEPDB1"),
             Dialect::SqlServer => t("e.g. master (optional)"),
@@ -602,6 +687,39 @@ impl ConnectionDialog {
             self.endpoint.read(cx).value().trim().to_string()
         };
         c.user = self.user.read(cx).value().trim().to_string();
+        match self.product {
+            Some(p) => c.options.insert("product".into(), OptionValue::Text(p.id.into())),
+            None => c.options.remove("product"),
+        };
+        if tls_option(self.dialect, self.product) {
+            c.options.insert("tls".into(), OptionValue::Bool(self.tls || self.product.is_some_and(|p| p.requires_tls)));
+            c.options.insert("trustServerCertificate".into(), OptionValue::Bool(self.trust_cert));
+            // Compatible products save the port they use, not the protocol's usual one.
+            if let Some(p) = self.product
+                && self.port.read(cx).value().trim().is_empty()
+                && !self.host.read(cx).value().trim().is_empty()
+                && !self.host.read(cx).value().contains("://")
+            {
+                c.endpoint = join_endpoint(self.host.read(cx).value().as_ref(), &p.default_port.to_string(), self.database.read(cx).value().as_ref());
+            }
+        } else {
+            c.options.remove("tls");
+        }
+        for (key, input) in &self.extra_inputs {
+            let value = input.read(cx).value().trim().to_string();
+            // Another kind of connection may have it from its URL or an import.
+            if *key == "sslrootcert" && self.product.is_none() && self.dialect == self.existing.as_ref().map_or(Dialect::Postgres, |e| e.dialect) {
+                continue;
+            }
+            if value.is_empty() || !fields(self.dialect, self.product).any(|e| e.key == *key) {
+                c.options.remove(*key);
+            } else {
+                c.options.insert((*key).into(), OptionValue::Text(value));
+            }
+        }
+        if self.dialect == Dialect::Db2 && !c.options.contains_key("driverJar") {
+            return Err(t("Choose the driver .jar file.").into());
+        }
         match self.dialect {
             // The local datasets: nothing to connect to.
             Dialect::DuckDb => {
@@ -660,6 +778,8 @@ impl ConnectionDialog {
             return Err(match self.dialect {
                 Dialect::Sqlite => t("Choose a database file."),
                 Dialect::Jdbc => t("Enter the JDBC URL."),
+                Dialect::BigQuery => t("Enter the project."),
+                Dialect::Snowflake => t("Enter the account."),
                 _ => t("Enter the server address."),
             }
             .into());
@@ -759,7 +879,19 @@ impl ConnectionDialog {
 
 /// Host, port and database are separate fields for these, as in the old app.
 fn networked(d: Dialect) -> bool {
-    matches!(d, Dialect::Postgres | Dialect::MySql | Dialect::MariaDb | Dialect::SqlServer | Dialect::Oracle)
+    matches!(
+        d,
+        Dialect::Postgres
+            | Dialect::MySql
+            | Dialect::MariaDb
+            | Dialect::SqlServer
+            | Dialect::Oracle
+            | Dialect::ClickHouse
+            | Dialect::Trino
+            | Dialect::Cassandra
+            | Dialect::Hana
+            | Dialect::Db2
+    )
 }
 
 /// `host:port/database` split into its fields; a URL or a connection string
@@ -1003,10 +1135,16 @@ impl Render for ConnectionDialog {
         let dialect = self.dialect;
         let amber = crate::chrome::amber();
         // 1 · the type, as a grid of tiles with each database's logo.
-        let tiles = SUPPORTED.iter().map(|&d| {
-            let selected = d == dialect;
+        let kinds = SUPPORTED.iter().flat_map(|&d| std::iter::once((d, None)).chain(PRODUCTS.iter().filter(move |p| p.dialect == d).map(move |p| (d, Some(p)))));
+        let product = self.product;
+        let tiles = kinds.enumerate().map(|(i, (d, p))| {
+            let selected = d == dialect && p == product;
+            let logo = match p {
+                Some(p) => crate::chrome::product_logo(p, px(16.)).into_any_element(),
+                None => crate::chrome::dialect_logo(d, px(16.)).into_any_element(),
+            };
             h_flex()
-                .id(("dialect", d as usize))
+                .id(("dialect", i))
                 .gap_2()
                 .px_2()
                 .h(px(32.))
@@ -1017,11 +1155,12 @@ impl Render for ConnectionDialog {
                 .cursor_pointer()
                 .hover(|s| s.bg(theme.list_hover))
                 .text_sm()
-                .child(crate::chrome::dialect_logo(d, px(16.)))
-                .child(div().truncate().child(d.label()))
+                .child(logo)
+                .child(div().truncate().child(p.map_or(d.label(), |p| p.label)))
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    if this.dialect != d {
+                    if this.dialect != d || this.product != p {
                         this.dialect = d;
+                        this.product = p;
                         this.status = None;
                         this.update_placeholder(window, cx);
                         cx.notify();
@@ -1085,7 +1224,7 @@ impl Render for ConnectionDialog {
                         .child(div().flex_1().child(Self::field(t("Host"), &self.host)))
                         .child(div().w(px(110.)).child(Self::field(t("Port"), &self.port))),
                 )
-                .child(Self::field(if dialect == Dialect::Oracle { t("Service") } else { t("Database") }, &self.database))
+                .child(Self::field(match dialect { Dialect::Oracle => t("Service"), Dialect::Cassandra => t("Keyspace"), Dialect::Trino => t("Catalog"), _ => t("Database") }, &self.database))
             })
             .when(dialect == Dialect::Sqlite, |el| {
                 el.child(
@@ -1107,6 +1246,8 @@ impl Render for ConnectionDialog {
                         Dialect::Jdbc => t("JDBC URL"),
                         Dialect::MongoDb => t("Connection string"),
                         Dialect::Odbc => t("DSN or connection string"),
+                        Dialect::BigQuery => t("Project"),
+                        Dialect::Snowflake => t("Account"),
                         _ => t("Server"),
                     },
                     &self.endpoint,
@@ -1134,8 +1275,37 @@ impl Render for ConnectionDialog {
             .when(dialect == Dialect::FlightSql, |el| {
                 el.child(muted(t("grpc+tls:// encrypts the connection; grpc:// does not. To sign in with a token, leave the user empty and enter the token as the password.")))
             })
-            .when(!matches!(dialect, Dialect::Sqlite | Dialect::DuckDb), |el| {
-                let (user, password) = if dialect == Dialect::S3 { (t("Access key ID"), t("Secret access key")) } else { (t("User"), t("Password")) };
+            .children(fields(dialect, product).map(|e| {
+                let input = &self.extra_inputs[e.key];
+                if !e.file {
+                    return Self::field(t(e.label), input).into_any_element();
+                }
+                v_flex()
+                    .gap_1()
+                    .child(div().text_sm().child(t(e.label)))
+                    .child(h_flex().gap_2().child(div().flex_1().child(Input::new(input))).child(
+                        Button::new(SharedString::from(format!("browse-{}", e.key))).outline().label(t("Browse…")).on_click(cx.listener(
+                            |this, _, window, cx| this.choose_file(this.extra_inputs[e.key].clone(), window, cx),
+                        )),
+                    ))
+                    .into_any_element()
+            }))
+            .when(dialect == Dialect::BigQuery, |el| {
+                el.child(muted(t("Google charges for the bytes a query reads, not for the rows shown. The limit refuses a query that would read more.")))
+            })
+            .when(dialect == Dialect::Snowflake, |el| {
+                el.child(muted(t("With a private key, the password field takes the key's passphrase, if it has one.")))
+            })
+            .when(dialect == Dialect::Db2, |el| {
+                el.child(muted(t("Db2 uses IBM's JDBC driver, which you download from IBM. It runs in Java 21 or later, started when the connection is first used.")))
+            })
+            // BigQuery signs in with the key file or gcloud.
+            .when(!matches!(dialect, Dialect::Sqlite | Dialect::DuckDb | Dialect::BigQuery), |el| {
+                let (user, password) = match dialect {
+                    Dialect::S3 => (t("Access key ID"), t("Secret access key")),
+                    Dialect::Snowflake => (t("User"), t("Token or key passphrase")),
+                    _ => (t("User"), t("Password")),
+                };
                 el.child(
                     h_flex()
                         .gap_3()
@@ -1153,6 +1323,25 @@ impl Render for ConnectionDialog {
                             cx.notify();
                         })))
                         .child(Checkbox::new("trust").label(t("Trust server certificate")).checked(self.trust_cert).on_click(cx.listener(
+                            |this, checked: &bool, _, cx| {
+                                this.trust_cert = *checked;
+                                cx.notify();
+                            },
+                        ))),
+                )
+            })
+            .when(tls_option(dialect, product), |el| {
+                let required = product.is_some_and(|p| p.requires_tls);
+                el.child(
+                    h_flex()
+                        .gap_4()
+                        .child(Checkbox::new("tls").label(t("Encrypt")).checked(self.tls || required).disabled(required).on_click(cx.listener(
+                            |this, checked: &bool, _, cx| {
+                                this.tls = *checked;
+                                cx.notify();
+                            },
+                        )))
+                        .child(Checkbox::new("tls-trust").label(t("Trust server certificate")).checked(self.trust_cert).on_click(cx.listener(
                             |this, checked: &bool, _, cx| {
                                 this.trust_cert = *checked;
                                 cx.notify();

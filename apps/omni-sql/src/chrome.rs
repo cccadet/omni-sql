@@ -41,6 +41,13 @@ pub fn dialect_icon(dialect: Dialect) -> Icon {
         Dialect::S3 => 0xe8912d,
         Dialect::Jdbc | Dialect::Odbc => 0x9aa0a6,
         Dialect::FlightSql => 0x3b9ec9,
+        Dialect::BigQuery => 0x4386fa,
+        Dialect::Snowflake => 0x29b5e8,
+        Dialect::ClickHouse => 0xe0c200,
+        Dialect::Trino => 0xdd00a1,
+        Dialect::Cassandra => 0x1287b1,
+        Dialect::Hana => 0x0070b1,
+        Dialect::Db2 => 0x24a148,
     };
     Icon::new(Lucide::Database).small().text_color(rgb(color))
 }
@@ -106,16 +113,51 @@ fn dialect_svg(dialect: Dialect) -> &'static str {
         Dialect::S3 => r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M3 5.5C3 4.1 5.2 3 8 3s5 1.1 5 2.5S10.8 8 8 8 3 6.9 3 5.5Z" fill="#E8722B"/><path d="M3 5.5v5C3 11.9 5.2 13 8 13s5-1.1 5-2.5v-5" stroke="#E8722B" stroke-width="1.5" fill="none"/></svg>"##,
         Dialect::Jdbc => r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect x="5" y="2" width="6" height="5" rx="1" fill="#999"/><rect x="6.5" y="3.5" width="1" height="2" rx="0.3" fill="#555"/><rect x="8.5" y="3.5" width="1" height="2" rx="0.3" fill="#555"/><rect x="7.2" y="7" width="1.6" height="4" rx="0.5" fill="#999"/><rect x="6" y="10" width="4" height="2" rx="1" fill="#999"/></svg>"##,
         Dialect::FlightSql => r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M2 3.5L6 8L2 12.5M6.5 3.5L10.5 8L6.5 12.5M11 3.5L15 8L11 12.5" stroke="#3b9ec9" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>"##,
+        Dialect::BigQuery => r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M4.500 1.500H11.500L15 8L11.500 14.500H4.500L1 8L4.500 1.500Z" fill="#4386FA"/><circle cx="7.500" cy="7.500" r="2.800" stroke="#fff" stroke-width="1.300" fill="none"/><path d="M9.700 9.700L11.500 11.500" stroke="#fff" stroke-width="1.500" stroke-linecap="round"/></svg>"##,
+        Dialect::Snowflake => r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M8 1.500V14.500M2.400 4.700L13.600 11.300M13.600 4.700L2.400 11.300M6.300 2.800L8 4.300L9.700 2.800M6.300 13.200L8 11.700L9.700 13.200" stroke="#29B5E8" stroke-width="1.500" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>"##,
+        Dialect::ClickHouse => r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M2 2H3.700V14H2ZM5 2H6.700V14H5ZM8 2H9.700V14H8ZM11 2H12.700V14H11Z" fill="#E0C200"/><path d="M13.500 6.800H15V9.200H13.500Z" fill="#E03A3A"/></svg>"##,
+        Dialect::Trino => r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><ellipse cx="8" cy="9" rx="4.500" ry="5" fill="#DD00A1"/><path d="M5.500 5.500L4 1.500M10.500 5.500L12 1.500" stroke="#DD00A1" stroke-width="1.700" stroke-linecap="round"/><circle cx="6.300" cy="8.500" r="1" fill="#fff"/><circle cx="9.700" cy="8.500" r="1" fill="#fff"/></svg>"##,
+        Dialect::Cassandra => r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M1 8C3 4.500 5.500 3.200 8 3.200S13 4.500 15 8C13 11.500 10.500 12.800 8 12.800S3 11.500 1 8Z" fill="#1287B1"/><circle cx="8" cy="8" r="3" fill="#fff"/><circle cx="8" cy="8" r="1.400" fill="#123"/></svg>"##,
+        Dialect::Hana => r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M1 3.500H15L8.500 12.500H1V3.500Z" fill="#0070B1"/><path d="M4 5.500V10.500M7.500 5.500V10.500M4 8H7.500" stroke="#fff" stroke-width="1.300" stroke-linecap="round"/></svg>"##,
+        Dialect::Db2 => r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M3 4.500V11.500C3 12.600 5.200 13.500 8 13.500S13 12.600 13 11.500V4.500" fill="#198038"/><ellipse cx="8" cy="4.500" rx="5" ry="2" fill="#42BE65"/><path d="M3 8C3 9.100 5.200 10 8 10S13 9.100 13 8" stroke="#A7F0BA" stroke-width="0.900" fill="none"/></svg>"##,
         Dialect::Odbc => r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><ellipse cx="6" cy="8" rx="3.5" ry="2.5" stroke="#999" stroke-width="1.5" fill="none"/><ellipse cx="10" cy="8" rx="3.5" ry="2.5" stroke="#999" stroke-width="1.5" fill="none"/></svg>"##,
     }
 }
 
+/// Marks of the databases that speak another one's protocol.
+fn product_svg(product: &str) -> Option<&'static str> {
+    Some(match product {
+        "cockroachdb" => r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.5" fill="#6933FF"/><path d="M8 3.5C10.5 6 10.5 10 8 12.5C5.500 10 5.500 6 8 3.500Z" fill="#fff"/></svg>"##,
+        "yugabytedb" => r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M3 2.500L8 9V14M13 2.500L8 9" stroke="#FF5F3B" stroke-width="2.600" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>"##,
+        "timescaledb" => r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect x="1.500" y="1.500" width="13" height="13" rx="3" fill="#FDB515"/><path d="M4 11L7 7L9 9L12 5" stroke="#111" stroke-width="1.500" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>"##,
+        "supabase" => r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M9 1L2.500 9.500H8V15L13.500 6.500H9V1Z" fill="#3ECF8E"/></svg>"##,
+        "neon" => r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M3 13V3H13V11L8 6.500V13H3Z" fill="#00B87A"/></svg>"##,
+        "tidb" => r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M8 1L14 4.500V11.500L8 15L2 11.500V4.500L8 1Z" fill="#E4002B"/><path d="M8 4L5 5.800V7.500L7.200 6.200V11.500L8.800 12.300V6.200L11 7.500V5.800L8 4Z" fill="#fff"/></svg>"##,
+        "singlestore" => r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.500" stroke="#AA00FF" stroke-width="2.400" fill="none" stroke-dasharray="26 9"/><circle cx="8" cy="8" r="1.800" fill="#AA00FF"/></svg>"##,
+        "scylladb" => r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M8 2C11.500 2 13.500 4.500 13.500 7.500C13.500 10 12 11 12 14H10.500V11H8.800V14H7.200V11H5.500V14H4C4 11 2.500 10 2.500 7.500C2.500 4.500 4.500 2 8 2Z" fill="#57D1E5"/><circle cx="6" cy="7.500" r="1" fill="#123"/><circle cx="10" cy="7.500" r="1" fill="#123"/></svg>"##,
+        _ => return None,
+    })
+}
+
+/// The logo of a saved connection's database: its product's, else the dialect's.
+pub fn connection_logo(c: &ConnectionConfig, size: Pixels) -> impl IntoElement + use<> {
+    svg_logo(c.product().and_then(|p| product_svg(p.id)).unwrap_or_else(|| dialect_svg(c.dialect)), size)
+}
+
+/// The logo of a product.
+pub fn product_logo(p: &omni_core::Product, size: Pixels) -> impl IntoElement + use<> {
+    svg_logo(product_svg(p.id).unwrap_or_else(|| dialect_svg(p.dialect)), size)
+}
+
 /// The logo of a database, as the old app drew it beside each connection.
-pub fn dialect_logo(dialect: Dialect, size: Pixels) -> impl IntoElement {
+pub fn dialect_logo(dialect: Dialect, size: Pixels) -> impl IntoElement + use<> {
+    svg_logo(dialect_svg(dialect), size)
+}
+
+fn svg_logo(svg: &'static str, size: Pixels) -> impl IntoElement + use<> {
     thread_local! {
         static CACHE: std::cell::RefCell<std::collections::HashMap<&'static str, Arc<Image>>> = Default::default();
     }
-    let svg = dialect_svg(dialect);
     let image = CACHE.with(|c| c.borrow_mut().entry(svg).or_insert_with(|| Arc::new(Image::from_bytes(ImageFormat::Svg, svg.as_bytes().to_vec()))).clone());
     img(ImageSource::Image(image)).size(size).flex_shrink_0()
 }
@@ -127,6 +169,8 @@ pub fn database_name(c: &ConnectionConfig) -> String {
     match c.dialect {
         Dialect::Sqlite | Dialect::DuckDb => std::path::Path::new(e).file_name().and_then(|n| n.to_str()).unwrap_or(e).to_string(),
         Dialect::Odbc | Dialect::Jdbc | Dialect::FlightSql | Dialect::S3 => String::new(),
+        Dialect::BigQuery => e.to_string(),
+        Dialect::Snowflake => c.option_str("database").unwrap_or_default().to_string(),
         _ => {
             let rest = e.split_once("://").map_or(e, |(_, r)| r);
             let rest = rest.rsplit_once('@').map_or(rest, |(_, r)| r);

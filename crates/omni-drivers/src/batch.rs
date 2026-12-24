@@ -129,12 +129,17 @@ pub struct ColSpec {
     pub kind: Kind,
 }
 
+/// Large values end a batch early, so the result's limits are seen in time.
+const BATCH_BYTES: usize = 8 << 20;
+
 pub struct BatchWriter<'a> {
     out: &'a ResultSet,
     schema: SchemaRef,
     cols: Vec<Col>,
     kinds: Vec<Kind>,
     rows: usize,
+    /// Text and binary data since the last flush.
+    bytes: usize,
     full: bool,
 }
 
@@ -150,7 +155,7 @@ impl<'a> BatchWriter<'a> {
         let schema = Arc::new(Schema::new(fields));
         out.set_schema(schema.clone());
         let kinds: Vec<Kind> = specs.iter().map(|s| s.kind).collect();
-        Self { out, schema, cols: kinds.iter().map(|k| Col::new(*k)).collect(), kinds, rows: 0, full: false }
+        Self { out, schema, cols: kinds.iter().map(|k| Col::new(*k)).collect(), kinds, rows: 0, bytes: 0, full: false }
     }
 
     pub fn kinds(&self) -> &[Kind] {
@@ -161,10 +166,15 @@ impl<'a> BatchWriter<'a> {
     /// result budget is full and the caller should stop reading.
     pub fn push_row(&mut self, row: impl IntoIterator<Item = Val>) -> bool {
         for (col, v) in self.cols.iter_mut().zip(row) {
+            self.bytes += match &v {
+                Val::Text(s) => s.len(),
+                Val::Bytes(b) => b.len(),
+                _ => 0,
+            };
             col.append(v);
         }
         self.rows += 1;
-        if self.rows >= BATCH_ROWS {
+        if self.rows >= BATCH_ROWS || self.bytes >= BATCH_BYTES {
             self.flush();
         }
         !self.full
@@ -176,6 +186,7 @@ impl<'a> BatchWriter<'a> {
         }
         let arrays = self.cols.iter_mut().map(Col::finish).collect();
         self.rows = 0;
+        self.bytes = 0;
         match RecordBatch::try_new(self.schema.clone(), arrays) {
             Ok(batch) => {
                 if !self.out.push(batch) {

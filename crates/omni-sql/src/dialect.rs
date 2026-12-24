@@ -36,6 +36,39 @@ const SQLITE: &[&str] = &[
     "ABORT", "IGNORE", "RETURNING", "INDEXED", "TEMP", "TEMPORARY", "IF", "REINDEX", "ANALYZE", "TRIGGER",
 ];
 
+const BIGQUERY: &[&str] = &[
+    "QUALIFY", "UNNEST", "STRUCT", "ARRAY", "TEMP", "REPLACE", "EXECUTE", "IMMEDIATE", "SAFE_CAST", "TABLESAMPLE", "PIVOT", "UNPIVOT", "OPTIONS",
+    "CLUSTER", "INTERVAL", "ROWS", "RANGE", "IF",
+];
+const SNOWFLAKE: &[&str] = &[
+    "QUALIFY", "ILIKE", "RLIKE", "REGEXP", "MINUS", "SAMPLE", "TABLESAMPLE", "PIVOT", "UNPIVOT", "FLATTEN", "SHOW", "DESCRIBE", "USE", "WAREHOUSE",
+    "DATABASE", "SCHEMA", "ROLE", "STAGE", "COPY", "CLONE", "TRANSIENT", "TEMPORARY", "VARIANT", "TOP", "CONNECT", "START", "AT", "BEFORE", "CALL",
+];
+const CLICKHOUSE: &[&str] = &[
+    "PREWHERE", "FINAL", "SAMPLE", "ARRAY", "ASOF", "ANTI", "SEMI", "GLOBAL", "SETTINGS", "FORMAT", "ENGINE", "QUALIFY", "ILIKE", "SHOW", "DESCRIBE",
+    "OPTIMIZE", "SYSTEM", "KILL", "ATTACH", "DETACH", "RENAME", "EXCHANGE", "TTL", "CODEC", "MATERIALIZED", "ROLLUP", "CUBE", "USE",
+];
+const TRINO: &[&str] = &[
+    "SHOW", "DESCRIBE", "USE", "CATALOGS", "SCHEMAS", "TABLES", "UNNEST", "ORDINALITY", "TABLESAMPLE", "BERNOULLI", "ARRAY", "MAP", "ROW", "TRY_CAST",
+    "GROUPING", "SETS", "CUBE", "ROLLUP", "MATCH_RECOGNIZE", "ANALYZE", "CALL", "EXECUTE", "PREPARE", "DEALLOCATE", "SESSION", "INTERVAL",
+];
+/// CQL has no joins, subqueries, OR or set operations, so none is offered.
+const CQL: &[&str] = &[
+    "SELECT", "FROM", "WHERE", "AS", "GROUP", "BY", "ORDER", "LIMIT", "PER", "PARTITION", "ALLOW", "FILTERING", "AND", "IN", "CONTAINS", "KEY",
+    "LIKE", "TOKEN", "INSERT", "INTO", "VALUES", "UPDATE", "SET", "DELETE", "IF", "NOT", "EXISTS", "USING", "TTL", "TIMESTAMP", "WRITETIME", "NULL",
+    "TRUE", "FALSE", "ASC", "DESC", "DISTINCT", "JSON", "BEGIN", "BATCH", "APPLY", "UNLOGGED", "COUNTER", "CREATE", "ALTER", "DROP", "TRUNCATE", "TABLE",
+    "KEYSPACE", "INDEX", "CUSTOM", "TYPE", "FUNCTION", "AGGREGATE", "MATERIALIZED", "VIEW", "PRIMARY", "CLUSTERING", "STATIC", "WITH", "REPLICATION",
+    "USE", "ON", "CAST", "IS", "GRANT", "REVOKE", "ROLE", "FROZEN", "DESCRIBE",
+];
+const HANA: &[&str] = &[
+    "TOP", "MINUS", "UPSERT", "REPLACE", "CALL", "COLUMN", "ROW", "LOCAL", "TEMPORARY", "GLOBAL", "SEQUENCE", "SYNONYM", "LIKE_REGEXPR", "CONTAINS",
+    "UNNEST", "HINT", "DO", "SCHEMA", "TABLESAMPLE", "MATCHED", "ILIKE",
+];
+const DB2: &[&str] = &[
+    "UR", "CS", "RS", "RR", "FINAL", "OLD", "NEW", "GENERATED", "ALWAYS", "IDENTITY", "CURRENT", "NEXT", "VALUE", "SEQUENCE", "ALIAS", "NICKNAME",
+    "TABLESPACE", "ORGANIZE", "CALL", "OPTIMIZE", "SCHEMA", "MINUS", "TEMPORARY", "ROW",
+];
+
 /// How unquoted identifiers are stored by the server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Folding {
@@ -59,6 +92,12 @@ pub struct SqlDialect {
     pub nested_comments: bool,
     pub dollar_strings: bool,
     pub backslash_strings: bool,
+    /// `"…"` is a string, not an identifier; `"""…"""` and `'''…'''` too.
+    pub double_quoted_strings: bool,
+    /// `#` starts a line comment.
+    pub hash_comments: bool,
+    /// `//` starts a line comment.
+    pub slash_comments: bool,
 }
 
 fn build(dialect: Dialect) -> SqlDialect {
@@ -68,12 +107,19 @@ fn build(dialect: Dialect) -> SqlDialect {
         Dialect::Oracle => ORACLE,
         Dialect::MySql | Dialect::MariaDb => MYSQL,
         Dialect::Sqlite => SQLITE,
+        Dialect::BigQuery => BIGQUERY,
+        Dialect::Snowflake => SNOWFLAKE,
+        Dialect::ClickHouse => CLICKHOUSE,
+        Dialect::Trino => TRINO,
+        Dialect::Cassandra => CQL,
+        Dialect::Hana => HANA,
+        Dialect::Db2 => DB2,
         _ => &[],
     };
-    let keywords = if dialect == Dialect::MongoDb {
-        HashSet::new()
-    } else {
-        ANSI.iter().chain(extra).copied().collect()
+    let keywords = match dialect {
+        Dialect::MongoDb => HashSet::new(),
+        Dialect::Cassandra => extra.iter().copied().collect(),
+        _ => ANSI.iter().chain(extra).copied().collect(),
     };
     SqlDialect {
         dialect,
@@ -81,19 +127,24 @@ fn build(dialect: Dialect) -> SqlDialect {
         quotes: match dialect {
             Dialect::SqlServer => &[('[', ']'), ('"', '"')],
             Dialect::MySql | Dialect::MariaDb => &[('`', '`'), ('"', '"')],
+            Dialect::BigQuery => &[('`', '`')],
+            Dialect::ClickHouse => &[('`', '`'), ('"', '"')],
             Dialect::Sqlite => &[('"', '"'), ('`', '`'), ('[', ']')],
             _ => &[('"', '"')],
         },
         slash_separator: dialect == Dialect::Oracle,
         batch_go: dialect == Dialect::SqlServer,
         folding: match dialect {
-            Dialect::Postgres => Folding::Lower,
-            Dialect::Oracle => Folding::Upper,
+            Dialect::Postgres | Dialect::Cassandra => Folding::Lower,
+            Dialect::Oracle | Dialect::Snowflake | Dialect::Hana | Dialect::Db2 => Folding::Upper,
             _ => Folding::None,
         },
         nested_comments: matches!(dialect, Dialect::Postgres | Dialect::DuckDb),
-        dollar_strings: matches!(dialect, Dialect::Postgres | Dialect::DuckDb),
-        backslash_strings: matches!(dialect, Dialect::MySql | Dialect::MariaDb),
+        dollar_strings: matches!(dialect, Dialect::Postgres | Dialect::DuckDb | Dialect::Snowflake | Dialect::ClickHouse | Dialect::Cassandra),
+        backslash_strings: matches!(dialect, Dialect::MySql | Dialect::MariaDb | Dialect::BigQuery | Dialect::Snowflake | Dialect::ClickHouse),
+        double_quoted_strings: dialect == Dialect::BigQuery,
+        hash_comments: matches!(dialect, Dialect::MySql | Dialect::MariaDb | Dialect::BigQuery | Dialect::ClickHouse),
+        slash_comments: matches!(dialect, Dialect::Snowflake | Dialect::Cassandra),
     }
 }
 

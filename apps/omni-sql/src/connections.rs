@@ -68,7 +68,7 @@ pub fn format_age(at: Option<i64>, now: i64) -> Option<String> {
 /// Name, host, type, folder or environment contains the search (lowercase).
 fn matches(c: &ConnectionConfig, folder: Option<&str>, environment: Option<&str>, needle: &str) -> bool {
     needle.is_empty()
-        || [c.label.as_str(), c.endpoint.as_str(), c.dialect.label(), folder.unwrap_or(""), environment.unwrap_or("")]
+        || [c.label.as_str(), c.endpoint.as_str(), c.type_label(), folder.unwrap_or(""), environment.unwrap_or("")]
             .iter()
             .any(|v| v.to_lowercase().contains(needle))
 }
@@ -472,7 +472,7 @@ impl Render for ManageConnections {
                     cx.notify();
                 })))
                 .child(h_flex().flex_1().min_w_0().gap_2().child(crate::chrome::dialect_icon(c.dialect)).child(div().truncate().child(c.label.clone())))
-                .child(cell(110.).text_color(theme.muted_foreground).child(c.dialect.label()))
+                .child(cell(110.).text_color(theme.muted_foreground).child(c.type_label()))
                 .child(cell(170.).text_color(theme.muted_foreground).child(c.endpoint.clone()))
                 .child(cell(110.).text_color(theme.muted_foreground).child(folder))
                 .child(cell(60.).text_color(theme.muted_foreground).child(age))

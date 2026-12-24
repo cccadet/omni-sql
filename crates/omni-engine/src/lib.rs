@@ -38,12 +38,16 @@ struct ConnEntry {
     notes: RwLock<CatalogNotes>,
     meta: Session,
     sessions: Mutex<HashMap<String, Session>>,
+    /// The latest run of each tab, cancelled when the tab closes.
+    runs: Mutex<HashMap<String, CancellationToken>>,
 }
 
 /// Session used for grid edits, apart from the tabs' own sessions.
 const EDIT_SESSION: &str = "__omni_edit__";
 /// Session for SQL run by MCP clients.
 const MCP_SESSION: &str = "__omni_mcp__";
+/// MCP's read-only statements, where the driver itself refuses writes.
+const MCP_READ_SESSION: &str = "__omni_mcp_read__";
 /// Setting with the DuckDB memory limit (MB) the user chose.
 const MEMORY_LIMIT_SETTING: &str = "analysis.memoryLimitMb";
 /// Memory limits offered for local analysis, in MB.
@@ -255,7 +259,13 @@ fn default_schemas(config: &ConnectionConfig) -> Vec<String> {
         Dialect::SqlServer => vec!["dbo".into()],
         Dialect::Sqlite => vec!["main".into()],
         Dialect::Oracle => vec![config.user.to_uppercase()],
-        Dialect::MySql | Dialect::MariaDb => omni_drivers::endpoint::parse_host_endpoint(&config.endpoint).database.into_iter().collect(),
+        Dialect::MySql | Dialect::MariaDb | Dialect::Cassandra => omni_drivers::endpoint::parse_host_endpoint(&config.endpoint).database.into_iter().collect(),
+        Dialect::ClickHouse => vec![omni_drivers::endpoint::parse_host_endpoint(&config.endpoint).database.unwrap_or_else(|| "default".into())],
+        // catalog/schema
+        Dialect::Trino => omni_drivers::endpoint::parse_host_endpoint(&config.endpoint).database.and_then(|d| Some(d.split_once('/')?.1.to_string())).into_iter().collect(),
+        Dialect::BigQuery => config.option_str("dataset").map(str::to_string).into_iter().collect(),
+        Dialect::Snowflake => vec![config.option_str("schema").unwrap_or("PUBLIC").to_string()],
+        Dialect::Hana | Dialect::Db2 => vec![config.option_str("schema").map_or_else(|| config.user.to_uppercase(), str::to_string)],
         _ => vec![],
     }
 }
@@ -339,6 +349,7 @@ impl Engine {
             notes: Default::default(),
             meta: Default::default(),
             sessions: Default::default(),
+            runs: Default::default(),
         });
         self.conns.write().insert(config.id, entry.clone());
         entry
@@ -392,6 +403,7 @@ impl Engine {
 
     pub fn delete_connection(&self, id: &str) -> Result<()> {
         if let Some(e) = self.conns.write().remove(id) {
+            e.runs.lock().values().for_each(CancellationToken::cancel);
             let cfg = e.config.read().clone();
             let _ = secrets::delete(&cfg);
         }
@@ -650,6 +662,7 @@ impl Engine {
         let (this, conn_id, tab, sql) = (self.clone(), conn_id.to_string(), tab.to_string(), sql.to_string());
         let out = run.clone();
         let working = self.track(&run.cancel);
+        self.keep_run(&conn_id, &tab, &run.cancel);
         self.rt.spawn(async move {
             let _working = working;
             let fail = |msg: String| {
@@ -699,6 +712,9 @@ impl Engine {
                 let started = Instant::now();
                 let conn = guard.as_mut().unwrap();
                 let result = tokio::select! {
+                    // Cancelled while connecting or between statements: nothing more is sent.
+                    biased;
+                    _ = std::future::ready(()), if out.cancel.is_cancelled() => Err(anyhow!("query cancelled")),
                     r = async {
                         if let Some(schema) = source_schema(conn, dialect, &st, &out.cancel).await {
                             rs.set_source_schema(schema);
@@ -755,7 +771,8 @@ impl Engine {
     /// One statement from an MCP client: keeps at most `limit + 1` rows (the
     /// extra row says more exist). `read_only` runs it inside a read-only
     /// transaction that is always rolled back on PostgreSQL, MySQL and
-    /// MariaDB, and on a connection opened read-only for SQLite; other
+    /// MariaDB, and on a connection opened read-only for SQLite and for the
+    /// drivers that enforce it (`Dialect::enforces_read_only`); other
     /// databases rely on the caller's text check alone.
     pub fn run_bounded(&self, conn_id: &str, sql: &str, limit: usize, read_only: bool, cancel: CancellationToken) -> oneshot::Receiver<Result<ResultSet>> {
         let (this, conn_id, sql) = (self.clone(), conn_id.to_string(), sql.to_string());
@@ -772,26 +789,18 @@ impl Engine {
                 let mut c = this.driver(dialect)?.connect(&params).await?;
                 c.execute(&sql, &rs, &cancel).await
             } else {
-                let transaction = match (read_only, dialect) {
-                    (true, Dialect::Postgres) => Some("BEGIN TRANSACTION READ ONLY"),
-                    (true, Dialect::MySql | Dialect::MariaDb) => Some("START TRANSACTION READ ONLY"),
-                    _ => None,
-                };
-                let session = e.sessions.lock().entry(MCP_SESSION.into()).or_default().clone();
+                let own = read_only && dialect.enforces_read_only();
+                if own {
+                    params.config.options.insert("readOnly".into(), OptionValue::Bool(true));
+                }
+                let session = e.sessions.lock().entry(if own { MCP_READ_SESSION } else { MCP_SESSION }.into()).or_default().clone();
                 let mut guard = this.ensure(params, &session).await?;
                 let conn = guard.as_mut().unwrap();
-                if let Some(begin) = transaction {
-                    conn.execute(begin, &ResultSet::new(begin), &cancel).await?;
-                }
                 let result = tokio::select! {
                     r = conn.execute(&sql, &rs, &cancel) => r,
                     _ = async { cancel.cancelled().await; tokio::time::sleep(cancel_grace(dialect)).await } => Err(anyhow!("query cancelled")),
                 };
-                let mut drop_session = result.is_err() && cancel.is_cancelled();
-                if transaction.is_some() && conn.execute("ROLLBACK", &ResultSet::new("ROLLBACK"), &CancellationToken::new()).await.is_err() {
-                    drop_session = true;
-                }
-                if drop_session || (result.is_err() && conn.ping().await.is_err()) {
+                if result.is_err() && (cancel.is_cancelled() || conn.ping().await.is_err()) {
                     *guard = None;
                 }
                 result
@@ -828,7 +837,7 @@ impl Engine {
             let c = e.config.read();
             (c.dialect, c.endpoint.clone())
         };
-        if matches!(dialect, Dialect::MongoDb | Dialect::Jdbc | Dialect::Odbc | Dialect::FlightSql | Dialect::S3 | Dialect::DuckDb) {
+        if !dialect.edits_rows() {
             return Err(NotEditable::Dialect(dialect));
         }
         let (source, select_star, mapped) = match omni_sql::analyze_editability(&rs.sql, dialect) {
@@ -1082,7 +1091,7 @@ impl Engine {
     /// Stops the JDBC JVM; JDBC sessions are dropped and reconnect on next use.
     pub fn stop_jvm(&self) -> bool {
         let stopped = omni_drivers::jdbc::stop_jvm();
-        let jdbc: Vec<String> = self.conns.read().values().map(|e| e.config.read().clone()).filter(|c| c.dialect == Dialect::Jdbc).map(|c| c.id).collect();
+        let jdbc: Vec<String> = self.conns.read().values().map(|e| e.config.read().clone()).filter(|c| matches!(c.dialect, Dialect::Jdbc | Dialect::Db2)).map(|c| c.id).collect();
         for id in jdbc {
             self.disconnect(&id);
         }
@@ -1190,11 +1199,11 @@ impl Engine {
     /// MongoDB's read-only SQL mode: DuckDB runs `sql` over the collections
     /// of a MongoDB connection (`<database>.<collection>`).
     pub fn run_mongo_sql(&self, conn_id: &str, sql: &str, notify: Notify) -> Run {
-        self.run_mongo_sql_limited(conn_id, sql, usize::MAX, notify)
+        self.run_mongo_sql_limited(conn_id, "", sql, usize::MAX, notify)
     }
 
-    /// [`Self::run_mongo_sql`] keeping at most `max_rows` rows.
-    pub fn run_mongo_sql_limited(&self, conn_id: &str, sql: &str, max_rows: usize, notify: Notify) -> Run {
+    /// [`Self::run_mongo_sql`] of a tab, keeping at most `max_rows` rows.
+    pub fn run_mongo_sql_limited(&self, conn_id: &str, tab: &str, sql: &str, max_rows: usize, notify: Notify) -> Run {
         let run = Run { results: Default::default(), cancel: CancellationToken::new() };
         // Statements separated by `;` run one after another, each with its
         // own result, stopping at the first failure (as `run_limited`).
@@ -1205,6 +1214,7 @@ impl Engine {
         }
         let (this, conn_id, cancel, out) = (self.clone(), conn_id.to_string(), run.cancel.clone(), run.clone());
         let working = self.track(&run.cancel);
+        self.keep_run(&conn_id, tab, &run.cancel);
         self.rt.spawn(async move {
             let _working = working;
             for sql in statements {
@@ -1252,10 +1262,20 @@ impl Engine {
         run
     }
 
-    /// Closes a tab's session (rolls back anything uncommitted).
+    /// Closes a tab's session: cancels what it is running, on the server too,
+    /// and rolls back anything uncommitted.
     pub fn close_session(&self, conn_id: &str, tab: &str) {
         if let Ok(e) = self.entry(conn_id) {
+            if let Some(run) = e.runs.lock().remove(tab) {
+                run.cancel();
+            }
             e.sessions.lock().remove(tab);
+        }
+    }
+
+    fn keep_run(&self, conn_id: &str, tab: &str, cancel: &CancellationToken) {
+        if let Ok(e) = self.entry(conn_id) {
+            e.runs.lock().insert(tab.to_string(), cancel.clone());
         }
     }
 }
@@ -1263,6 +1283,37 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closing_a_tab_cancels_its_query() {
+        let engine = Engine::with_store(Store::open_in_memory().unwrap()).unwrap();
+        let mut cfg = ConnectionConfig::new(Dialect::Sqlite);
+        let dir = std::env::temp_dir().join(format!("omni-engine-close-{}", omni_store::now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        cfg.endpoint = dir.join("t.db").display().to_string();
+        engine.save_connection(cfg.clone(), None).unwrap();
+        let endless = "with recursive n(x) as (select 1 union all select x + 1 from n) select count(*) from n";
+        let wait = |what: &str, done: &dyn Fn() -> bool| {
+            let deadline = Instant::now() + std::time::Duration::from_secs(10);
+            while !done() {
+                assert!(Instant::now() < deadline, "{what}");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        };
+        let closed = engine.run(&cfg.id, "tab1", endless, Arc::new(|| {}));
+        let other = engine.run(&cfg.id, "tab2", endless, Arc::new(|| {}));
+        wait("both start", &|| closed.results.lock().len() + other.results.lock().len() == 2);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+
+        engine.close_session(&cfg.id, "tab1");
+        wait("the closed tab's query goes on", &|| engine.running() == 1);
+        assert_eq!(closed.results.lock()[0].state(), ResultState::Cancelled);
+        assert!(!other.results.lock()[0].state().is_finished());
+
+        engine.delete_connection(&cfg.id).unwrap();
+        wait("the removed connection's query goes on", &|| engine.running() == 0);
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     #[test]
     fn runs_statements_and_refreshes_metadata_on_sqlite() {

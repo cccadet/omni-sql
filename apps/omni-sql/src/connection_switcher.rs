@@ -5,6 +5,7 @@
 
 use crate::i18n::{t, tr};
 use std::collections::{BTreeSet, HashSet};
+use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -38,7 +39,7 @@ impl EventEmitter<SwitcherEvent> for ConnectionSwitcher {}
 struct DraggedConnection {
     id: String,
     label: String,
-    dialect: omni_core::Dialect,
+    config: Rc<ConnectionConfig>,
 }
 
 impl Render for DraggedConnection {
@@ -53,7 +54,7 @@ impl Render for DraggedConnection {
             .border_color(crate::chrome::amber())
             .bg(theme.popover)
             .text_sm()
-            .child(crate::chrome::dialect_logo(self.dialect, px(14.)))
+            .child(crate::chrome::connection_logo(&self.config, px(14.)))
             .child(self.label.clone())
     }
 }
@@ -350,12 +351,12 @@ impl ConnectionSwitcher {
                 }
             }))
             .on_click(cx.listener(move |_, _, _, cx| cx.emit(SwitcherEvent::Choose(choose.clone()))))
-            .on_drag(DraggedConnection { id: c.id.clone(), label: c.label.clone(), dialect: c.dialect }, |d, _, _, cx| cx.new(|_| d.clone()))
-            .child(crate::chrome::dialect_logo(c.dialect, px(14.)))
+            .on_drag(DraggedConnection { id: c.id.clone(), label: c.label.clone(), config: Rc::new(c.clone()) }, |d, _, _, cx| cx.new(|_| d.clone()))
+            .child(crate::chrome::connection_logo(c, px(14.)))
             .child(div().min_w_0().truncate().when(is_active, |el| el.font_weight(FontWeight::SEMIBOLD)).child(c.label.clone()))
             .children(env.map(|e| crate::environments::badge(&e)))
             .child(div().flex_1())
-            .child(div().flex_shrink_0().text_xs().text_color(theme.muted_foreground).child(c.dialect.label()))
+            .child(div().flex_shrink_0().text_xs().text_color(theme.muted_foreground).child(c.type_label()))
             .when(online, |el| el.child(div().size(px(7.)).rounded_full().bg(theme.success)))
             .child(div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(actions))
     }

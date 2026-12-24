@@ -267,3 +267,34 @@ fn a_table_outside_the_default_schema_is_inserted_with_it() {
     // `db.schema.` still reads the schema.
     assert_eq!(insert(Dialect::SqlServer, "SELECT * FROM shop.sales.invo"), "invoices");
 }
+
+fn labels_in(dialect: Dialect, sql_with_cursor: &str) -> Vec<String> {
+    let at = sql_with_cursor.find('|').unwrap();
+    complete(&sql_with_cursor.replace('|', ""), at, dialect, &catalog()).items.into_iter().map(|i| i.label).collect()
+}
+
+#[test]
+fn bigquery_reads_a_path_quoted_as_one_name() {
+    let columns = labels_in(Dialect::BigQuery, "select | from `my-project.public.users` u");
+    assert!(columns.contains(&"email".to_string()), "{columns:?}");
+    let tables = labels_in(Dialect::BigQuery, "select * from `my-project.sales.|`");
+    assert!(tables.contains(&"orders".to_string()) && !tables.contains(&"users".to_string()), "{tables:?}");
+    // The word being completed is the part under the cursor, not the whole path.
+    let sql = "select * from `p.sales.ord`";
+    assert_eq!(&sql[complete(sql, sql.len() - 1, Dialect::BigQuery, &catalog()).replace], "ord");
+}
+
+#[test]
+fn cql_offers_no_joins() {
+    let next = labels_in(Dialect::Cassandra, "select * from public.users |");
+    assert!(next.contains(&"WHERE".to_string()) && !next.iter().any(|l| l.contains("JOIN")), "{next:?}");
+    assert!(!labels_in(Dialect::Cassandra, "select * from public.users inn|").iter().any(|l| l.contains("JOIN")));
+}
+
+#[test]
+fn a_word_of_the_dialect_can_name_a_source() {
+    let sql = "with totals as (select user_id, count(*) as n from orders group by user_id) select t.| from totals t";
+    assert_eq!(labels_in(Dialect::ClickHouse, sql), ["n", "user_id"]);
+    let sql = "with stage as (select user_id, count(*) as n from orders group by user_id) select s.| from stage s";
+    assert_eq!(labels_in(Dialect::Snowflake, sql), ["N", "user_id"]);
+}

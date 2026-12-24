@@ -156,8 +156,8 @@ fn mcp_connections(engine: &Engine) -> Vec<ConnectionConfig> {
 fn connection_label(c: &ConnectionConfig, cx: &App) -> String {
     let environment = crate::environments::Environments::of(cx, c).map(|e| e.name());
     match environment.or_else(|| c.environment().map(str::to_string)) {
-        Some(env) => format!("{} · {} · {env}", c.label, c.dialect.label()),
-        None => format!("{} · {}", c.label, c.dialect.label()),
+        Some(env) => format!("{} · {} · {env}", c.label, c.type_label()),
+        None => format!("{} · {}", c.label, c.type_label()),
     }
 }
 

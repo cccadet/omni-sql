@@ -33,10 +33,25 @@ pub enum Dialect {
     DuckDb,
     #[serde(rename = "s3")]
     S3,
+    #[serde(rename = "bigquery")]
+    BigQuery,
+    #[serde(rename = "snowflake")]
+    Snowflake,
+    #[serde(rename = "clickhouse")]
+    ClickHouse,
+    #[serde(rename = "trino")]
+    Trino,
+    /// CQL: Cassandra and ScyllaDB.
+    #[serde(rename = "cassandra")]
+    Cassandra,
+    #[serde(rename = "hana")]
+    Hana,
+    #[serde(rename = "db2")]
+    Db2,
 }
 
 impl Dialect {
-    pub const ALL: [Dialect; 12] = [
+    pub const ALL: [Dialect; 19] = [
         Dialect::Postgres,
         Dialect::MySql,
         Dialect::MariaDb,
@@ -49,6 +64,13 @@ impl Dialect {
         Dialect::FlightSql,
         Dialect::MongoDb,
         Dialect::S3,
+        Dialect::BigQuery,
+        Dialect::Snowflake,
+        Dialect::ClickHouse,
+        Dialect::Trino,
+        Dialect::Cassandra,
+        Dialect::Hana,
+        Dialect::Db2,
     ];
 
     pub fn id(self) -> &'static str {
@@ -65,6 +87,13 @@ impl Dialect {
             Dialect::MongoDb => "mongodb",
             Dialect::DuckDb => "duckdb",
             Dialect::S3 => "s3",
+            Dialect::BigQuery => "bigquery",
+            Dialect::Snowflake => "snowflake",
+            Dialect::ClickHouse => "clickhouse",
+            Dialect::Trino => "trino",
+            Dialect::Cassandra => "cassandra",
+            Dialect::Hana => "hana",
+            Dialect::Db2 => "db2",
         }
     }
 
@@ -86,6 +115,13 @@ impl Dialect {
             Dialect::MongoDb => "MongoDB",
             Dialect::DuckDb => "DuckDB",
             Dialect::S3 => "S3",
+            Dialect::BigQuery => "BigQuery",
+            Dialect::Snowflake => "Snowflake",
+            Dialect::ClickHouse => "ClickHouse",
+            Dialect::Trino => "Trino",
+            Dialect::Cassandra => "Cassandra",
+            Dialect::Hana => "SAP HANA",
+            Dialect::Db2 => "IBM Db2",
         }
     }
 
@@ -96,6 +132,11 @@ impl Dialect {
             Dialect::SqlServer => Some(1433),
             Dialect::Oracle => Some(1521),
             Dialect::MongoDb => Some(27017),
+            Dialect::ClickHouse => Some(8123),
+            Dialect::Trino => Some(8080),
+            Dialect::Cassandra => Some(9042),
+            Dialect::Hana => Some(39017),
+            Dialect::Db2 => Some(50000),
             _ => None,
         }
     }
@@ -105,15 +146,67 @@ impl Dialect {
         matches!(self, Dialect::Sqlite | Dialect::DuckDb)
     }
 
+    /// Whether the grid can edit rows: the server has transactions the
+    /// engine can roll back, and the driver keeps them in one session.
+    pub fn edits_rows(self) -> bool {
+        matches!(self, Dialect::Postgres | Dialect::MySql | Dialect::MariaDb | Dialect::SqlServer | Dialect::Oracle | Dialect::Sqlite)
+    }
+
+    /// Whether tables and schemas can be dumped to a SQL file.
+    pub fn dumps(self) -> bool {
+        self.edits_rows() || matches!(self, Dialect::Jdbc | Dialect::Odbc | Dialect::FlightSql)
+    }
+
+    /// Whether the driver refuses writes on a connection with the `readOnly`
+    /// option, so read-only work runs in a session opened with it.
+    pub fn enforces_read_only(self) -> bool {
+        matches!(
+            self,
+            Dialect::Postgres | Dialect::MySql | Dialect::MariaDb | Dialect::BigQuery | Dialect::Snowflake | Dialect::ClickHouse | Dialect::Trino
+                | Dialect::Cassandra | Dialect::Hana | Dialect::Db2
+        )
+    }
+
     /// Quote an identifier the way this dialect expects.
     pub fn quote_ident(self, ident: &str) -> String {
         match self {
             Dialect::MySql | Dialect::MariaDb => format!("`{}`", ident.replace('`', "``")),
+            Dialect::BigQuery | Dialect::ClickHouse => format!("`{}`", ident.replace('\\', "\\\\").replace('`', "\\`")),
             Dialect::SqlServer => format!("[{}]", ident.replace(']', "]]")),
             _ => format!("\"{}\"", ident.replace('"', "\"\"")),
         }
     }
 }
+
+/// A database that speaks the protocol and SQL of another one. It is saved as
+/// that dialect plus the `product` option, so everything written for the
+/// dialect applies; drivers check the option where the product differs.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Product {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub dialect: Dialect,
+    pub default_port: u16,
+    /// Example for the empty database field.
+    pub database: &'static str,
+    /// The service only accepts encrypted connections.
+    pub requires_tls: bool,
+}
+
+const fn product(id: &'static str, label: &'static str, dialect: Dialect, default_port: u16, database: &'static str) -> Product {
+    Product { id, label, dialect, default_port, database, requires_tls: false }
+}
+
+pub const PRODUCTS: &[Product] = &[
+    product("cockroachdb", "CockroachDB", Dialect::Postgres, 26257, "defaultdb"),
+    product("yugabytedb", "YugabyteDB", Dialect::Postgres, 5433, "yugabyte"),
+    product("timescaledb", "TimescaleDB", Dialect::Postgres, 5432, "postgres"),
+    Product { requires_tls: true, ..product("supabase", "Supabase", Dialect::Postgres, 5432, "postgres") },
+    Product { requires_tls: true, ..product("neon", "Neon", Dialect::Postgres, 5432, "neondb") },
+    product("tidb", "TiDB", Dialect::MySql, 4000, "test"),
+    product("singlestore", "SingleStore", Dialect::MySql, 3306, "db"),
+    product("scylladb", "ScyllaDB", Dialect::Cassandra, 9042, ""),
+];
 
 impl fmt::Display for Dialect {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -197,6 +290,17 @@ impl ConnectionConfig {
 
     pub fn option_bool(&self, key: &str) -> Option<bool> {
         self.options.get(key).and_then(OptionValue::as_bool)
+    }
+
+    /// The product behind a compatible protocol, when it is not the dialect's own.
+    pub fn product(&self) -> Option<&'static Product> {
+        let id = self.option_str("product")?;
+        PRODUCTS.iter().find(|p| p.id == id && p.dialect == self.dialect)
+    }
+
+    /// The database's name for the user: the product's, else the dialect's.
+    pub fn type_label(&self) -> &'static str {
+        self.product().map_or(self.dialect.label(), |p| p.label)
     }
 
     pub fn mcp_access(&self) -> McpAccess {

@@ -79,6 +79,12 @@ See the [MCP guide](docs/MCP.md) for setup and the security model.
 | <img src="docs/images/database-icons/sqlite.svg" alt="" width="18" height="18" /> SQLite | ✅ | ✅ | ✅ |
 | MongoDB | ✅ | ✅ Sampled fields | Native Extended JSON + read-only SQL |
 | <img src="docs/images/database-icons/jdbc-generic.svg" alt="" width="18" height="18" /> Generic JDBC | 🧪 Experimental | Driver-dependent | Driver-dependent |
+| CockroachDB, YugabyteDB, TimescaleDB, Supabase, Neon | 🧪 Beta | ✅ | ✅ |
+| TiDB, SingleStore | 🧪 Beta | ✅ | ✅ |
+| BigQuery, Snowflake | 🧪 Beta | ✅ | ✅ |
+| ClickHouse, Trino | 🧪 Beta | ✅ | ✅ |
+| Cassandra, ScyllaDB | 🧪 Beta | ✅ | ✅ |
+| SAP HANA, IBM Db2 | 🧪 Beta | ✅ | ✅ |
 | Arrow Flight SQL (Dremio, GizmoSQL…) | 🧪 Beta | ✅ | ✅ |
 | ODBC | 🧪 Experimental | Driver-dependent | Driver-dependent |
 

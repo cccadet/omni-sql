@@ -44,6 +44,8 @@ pub struct TableDump {
     /// Name and `FOREIGN KEY …` definition, added once every table is loaded.
     /// Empty when `create` already has them.
     pub foreign_keys: Vec<(String, String)>,
+    /// Columns the server computes: they take no value in an INSERT.
+    pub generated: Vec<String>,
 }
 
 /// An open database connection. One statement runs at a time; the engine

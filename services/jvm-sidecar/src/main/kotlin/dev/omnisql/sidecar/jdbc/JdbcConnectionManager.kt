@@ -1,7 +1,11 @@
 package dev.omnisql.sidecar.jdbc
 
 import java.io.File
+import java.net.InetSocketAddress
+import java.net.Socket
 import java.net.URLClassLoader
+import java.security.SecureRandom
+import java.security.cert.X509Certificate
 import java.sql.Connection
 import java.sql.DatabaseMetaData
 import java.sql.Driver
@@ -11,6 +15,10 @@ import java.sql.SQLException
 import java.sql.Statement
 import java.util.Properties
 import java.util.concurrent.ConcurrentHashMap
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLEngine
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.X509ExtendedTrustManager
 
 /** A result column: label, the driver's type name, its `java.sql.Types` code, precision and scale. */
 data class QueryResultColumn(
@@ -48,6 +56,9 @@ data class JdbcTable(val name: String, val kind: String, val description: String
 
 data class JdbcSchema(val name: String, val tables: List<JdbcTable>)
 
+/** What the server says it is; empty when the driver does not tell. */
+data class ServerProduct(val name: String, val version: String)
+
 /**
  * Generic JDBC: loads the driver from the `.jar` the user points at with a
  * `URLClassLoader` and talks to it through `java.sql.Driver` directly.
@@ -62,6 +73,10 @@ data class JdbcSchema(val name: String, val tables: List<JdbcTable>)
  */
 object JdbcConnectionManager {
     const val MAX_PAGE_ROWS = 10_000
+
+    /** A page ends early past this many characters of text, so wide rows do not fill the heap. */
+    internal const val MAX_PAGE_CHARS = 8L * 1024 * 1024
+    private const val TLS_TIMEOUT_MS = 10_000
 
     class JdbcError(val causeTag: String, message: String, val sqlState: String? = null) : Exception(message)
 
@@ -81,7 +96,8 @@ object JdbcConnectionManager {
         jdbcUrl: String,
         user: String?,
         password: String?,
-    ) {
+        properties: Map<String, String> = emptyMap(),
+    ): ServerProduct {
         val jarFile = File(jarPath)
         if (!jarFile.isFile) {
             throw JdbcError("driver-missing", "jar not found: $jarPath")
@@ -99,6 +115,7 @@ object JdbcConnectionManager {
                     throw JdbcError("driver-missing", "$driverClassName does not implement java.sql.Driver")
                 }
             val props = Properties()
+            properties.forEach { (key, value) -> props.setProperty(key, value) }
             user?.let { props.setProperty("user", it) }
             password?.let { props.setProperty("password", it) }
             connection =
@@ -110,6 +127,11 @@ object JdbcConnectionManager {
             connections.remove(connectionId)?.let { closeQuietly(it) }
             connections[connectionId] = Handle(connection ?: error("driver returned no connection"), classLoader)
             committed = true
+            val meta = runCatching { connection.metaData }.getOrNull()
+            return ServerProduct(
+                runCatching { meta?.databaseProductName }.getOrNull().orEmpty(),
+                runCatching { meta?.databaseProductVersion }.getOrNull().orEmpty(),
+            )
         } catch (e: Throwable) {
             if (!committed) {
                 closeConnectionQuietly(connection)
@@ -146,6 +168,90 @@ object JdbcConnectionManager {
             throw toJdbcError(e)
         } finally {
             closeCursor(handle)
+        }
+    }
+
+    /** Drops the open result, if any. Nothing is asked of a running statement. */
+    fun release(connectionId: String) {
+        val handle = connections[connectionId] ?: return
+        // Some drivers read the rest of the rows on close unless cancelled.
+        handle.cursor?.let { runCatching { it.statement.cancel() } }
+        closeCursor(handle)
+    }
+
+    /**
+     * Transactions of drivers whose database has no BEGIN: `begin` turns
+     * autocommit off, `commit` and `rollback` end the transaction and turn it
+     * on again. Ending a transaction that is not open does nothing.
+     */
+    fun transaction(connectionId: String, action: String) {
+        val handle = handle(connectionId)
+        val connection = handle.connection
+        try {
+            when (action) {
+                "begin" -> connection.autoCommit = false
+                "commit", "rollback" -> {
+                    if (connection.autoCommit) return
+                    closeCursor(handle)
+                    try {
+                        if (action == "commit") connection.commit() else connection.rollback()
+                    } catch (e: SQLException) {
+                        // Turning autocommit on commits: never after a failed commit.
+                        if (action == "commit") connection.rollback()
+                        throw e
+                    }
+                    connection.autoCommit = true
+                }
+                else -> throw JdbcError("invalid-request", "unknown transaction action: $action")
+            }
+        } catch (e: SQLException) {
+            throw toJdbcError(e)
+        }
+    }
+
+    /**
+     * Writes the certificate the server presents to a temporary PEM file, for
+     * drivers that only accept a certificate they are given. The user asked to
+     * trust the server, whatever it presents.
+     */
+    fun serverCertificate(host: String, port: Int): File {
+        val chain = arrayOfNulls<X509Certificate>(1)
+        val trustAll =
+            object : X509ExtendedTrustManager() {
+                private fun keep(certificates: Array<out X509Certificate>?) {
+                    chain[0] = certificates?.firstOrNull()
+                }
+
+                override fun checkClientTrusted(c: Array<out X509Certificate>?, a: String?) = Unit
+
+                override fun checkClientTrusted(c: Array<out X509Certificate>?, a: String?, s: Socket?) = Unit
+
+                override fun checkClientTrusted(c: Array<out X509Certificate>?, a: String?, e: SSLEngine?) = Unit
+
+                override fun checkServerTrusted(c: Array<out X509Certificate>?, a: String?) = keep(c)
+
+                override fun checkServerTrusted(c: Array<out X509Certificate>?, a: String?, s: Socket?) = keep(c)
+
+                override fun checkServerTrusted(c: Array<out X509Certificate>?, a: String?, e: SSLEngine?) = keep(c)
+
+                override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+            }
+        val context = SSLContext.getInstance("TLS").apply { init(null, arrayOf(trustAll), SecureRandom()) }
+        try {
+            Socket().use { plain ->
+                plain.connect(InetSocketAddress(host, port), TLS_TIMEOUT_MS)
+                plain.soTimeout = TLS_TIMEOUT_MS
+                (context.socketFactory.createSocket(plain, host, port, true) as SSLSocket).use { it.startHandshake() }
+            }
+        } catch (e: java.io.IOException) {
+            // A server that wants a client certificate may fail after showing its own.
+            if (chain[0] == null) throw JdbcError("network", "could not read the server's certificate from $host:$port: ${e.message}")
+        }
+        val certificate = chain[0] ?: throw JdbcError("network", "$host:$port presented no certificate")
+        val body = java.util.Base64.getMimeEncoder(64, "\n".toByteArray()).encodeToString(certificate.encoded)
+        return File.createTempFile("omni-sql-server", ".pem").apply {
+            deleteOnExit()
+            writeText("-----BEGIN CERTIFICATE-----\n$body\n-----END CERTIFICATE-----\n")
         }
     }
 
@@ -352,18 +458,22 @@ object JdbcConnectionManager {
 
     private fun readPage(cursor: Cursor, pageRows: Int): Pair<List<List<Any?>>, Boolean> {
         val rows = ArrayList<List<Any?>>(minOf(pageRows, 1024))
-        while (rows.size < pageRows) {
+        var chars = 0L
+        while (rows.size < pageRows && chars < MAX_PAGE_CHARS) {
             if (!cursor.resultSet.next()) return rows to true
-            rows.add((1..cursor.columnCount).map { i -> toJsonValue(cursor.resultSet.getObject(i)) })
+            val row = (1..cursor.columnCount).map { i -> toJsonValue(cursor.resultSet.getObject(i)) }
+            row.forEach { if (it is String) chars += it.length }
+            rows.add(row)
         }
         return rows to false
     }
 
     private fun closeCursor(handle: Handle) {
-        handle.cursor?.let { cursor ->
-            runCatching { cursor.resultSet.close() }
-            runCatching { cursor.statement.close() }
-        }
+        // Without a cursor the statement is still running: it stays in the
+        // handle, so another cancel can reach it.
+        val cursor = handle.cursor ?: return
+        runCatching { cursor.resultSet.close() }
+        runCatching { cursor.statement.close() }
         handle.cursor = null
         handle.statement = null
     }
@@ -377,15 +487,22 @@ object JdbcConnectionManager {
     private fun handle(connectionId: String): Handle =
         connections[connectionId] ?: throw JdbcError("unsupported", "no open connection: $connectionId")
 
+    /** Large objects are cut here, in bytes or characters. */
+    private const val MAX_LOB = 16L shl 20
+
     /** Exact numbers as text; bytes as base64; dates and other objects as their text. */
-    private fun toJsonValue(value: Any?): Any? =
+    internal fun toJsonValue(value: Any?): Any? =
         when (value) {
             is java.math.BigDecimal -> value.toPlainString()
             is java.math.BigInteger -> value.toString()
+            // JSON has no NaN or infinity.
+            is Double -> if (value.isFinite()) value else value.toString()
+            is Float -> if (value.isFinite()) value else value.toString()
             null, is Number, is Boolean, is String -> value
             is ByteArray -> java.util.Base64.getEncoder().encodeToString(value)
-            is java.sql.Blob -> java.util.Base64.getEncoder().encodeToString(value.getBytes(1, value.length().toInt()))
-            is java.sql.Clob -> value.getSubString(1, value.length().toInt())
+            is java.sql.Blob -> java.util.Base64.getEncoder().encodeToString(value.getBytes(1, minOf(value.length(), MAX_LOB).toInt()))
+            is java.sql.Clob -> value.getSubString(1, minOf(value.length(), MAX_LOB).toInt())
+            is java.sql.SQLXML -> value.string
             else -> value.toString()
         }
 
@@ -402,6 +519,8 @@ object JdbcConnectionManager {
 
     private fun closeQuietly(handle: Handle) {
         closeCursor(handle)
+        // Closing with an open transaction is up to the driver: some commit, Db2's refuses.
+        runCatching { if (!handle.connection.autoCommit) handle.connection.rollback() }
         closeConnectionQuietly(handle.connection)
         closeClassLoaderQuietly(handle.classLoader)
     }

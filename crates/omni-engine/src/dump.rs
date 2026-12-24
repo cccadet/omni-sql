@@ -130,6 +130,8 @@ struct Writer {
     dialect: Dialect,
     target: String,
     columns: Option<(String, Vec<String>)>,
+    /// Columns left out of the INSERTs.
+    generated: Vec<String>,
     rows: usize,
     limit: Option<usize>,
     truncated: bool,
@@ -138,6 +140,8 @@ struct Writer {
 
 impl Writer {
     fn batch(&mut self, batch: &arrow::record_batch::RecordBatch) -> Result<bool> {
+        let kept: Vec<usize> = batch.schema().fields().iter().enumerate().filter(|(_, f)| !self.generated.contains(f.name())).map(|(i, _)| i).collect();
+        let batch = &batch.project(&kept)?;
         if self.columns.is_none() {
             let schema = batch.schema();
             let names = schema.fields().iter().map(|f| self.dialect.quote_ident(f.name())).collect::<Vec<_>>().join(", ");
@@ -200,7 +204,7 @@ impl Engine {
             let e = this.entry(&conn_id)?;
             let params = this.params(&e)?;
             let dialect = params.config.dialect;
-            if matches!(dialect, Dialect::MongoDb | Dialect::S3 | Dialect::DuckDb) {
+            if !dialect.dumps() {
                 bail!("SQL dumps are available for relational connections");
             }
             let mut conn = this.driver(dialect)?.connect(&params).await?;
@@ -221,6 +225,7 @@ impl Engine {
                     dialect,
                     target: String::new(),
                     columns: None,
+                    generated: Vec::new(),
                     rows: 0,
                     limit: req.row_limit,
                     truncated: false,
@@ -246,10 +251,12 @@ impl Engine {
                         w.truncated = false;
                     }
                     let parts = match relation(table) {
-                        _ if !req.structure => TableDump::default(),
+                        // PostgreSQL's also says which columns take no values.
+                        _ if !req.structure && dialect != Dialect::Postgres => TableDump::default(),
                         Some(r) => conn.dump_table(&req.schema, r).await?,
                         None => TableDump { create: conn.definition(DefinitionKind::Table, &req.schema, table).await?, ..Default::default() },
                     };
+                    writer.lock().generated = parts.generated.clone();
                     if req.structure {
                         let mut w = writer.lock();
                         for sql in &parts.before {
@@ -258,14 +265,15 @@ impl Engine {
                         writeln!(w.out, "{}", statement_end(&parts.create))?;
                     }
                     let finish = |w: &mut Writer| -> Result<()> {
-                        let with_rows = if req.data { parts.after_rows.as_slice() } else { &[] };
-                        for sql in parts.after.iter().chain(with_rows) {
+                        let structure = if req.structure { parts.after.as_slice() } else { &[] };
+                        let with_rows = if req.structure && req.data { parts.after_rows.as_slice() } else { &[] };
+                        for sql in structure.iter().chain(with_rows) {
                             writeln!(w.out, "{}", statement_end(sql).trim_end())?;
                         }
                         writeln!(w.out)?;
                         Ok(())
                     };
-                    foreign_keys.extend(parts.foreign_keys.iter().map(|(name, definition)| (target.clone(), name.clone(), definition.clone())));
+                    foreign_keys.extend(parts.foreign_keys.iter().filter(|_| req.structure).map(|(name, definition)| (target.clone(), name.clone(), definition.clone())));
                     if !req.data {
                         finish(&mut writer.lock())?;
                         continue;

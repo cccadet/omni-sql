@@ -8,6 +8,15 @@
 | SQL Server | Supported | Native `mssql`/Tedious adapter; metadata queries and `SET SHOWPLAN_XML ON` in an isolated transaction for plans. |
 | Oracle | Supported | Native `oracledb` thin-mode adapter; Oracle metadata and `EXPLAIN PLAN` with available row, byte, cost, time estimates, and predicates. No Oracle Instant Client is required for thin mode. |
 | SQLite | Supported | Built-in `node:sqlite` (no extra driver); opens an existing local file, introspects `main` and attached databases, `EXPLAIN QUERY PLAN`, read-only connection for safe reads. See [SQLite](#sqlite). |
+| CockroachDB, YugabyteDB, TimescaleDB, Supabase, Neon | Beta | The PostgreSQL driver, with each product's port, TLS rule and differences. See [Compatible databases](#compatible-databases). |
+| TiDB, SingleStore | Beta | The MySQL driver. See [Compatible databases](#compatible-databases). |
+| ClickHouse | Beta | HTTP interface. See [ClickHouse](#clickhouse). |
+| Trino | Beta | HTTP protocol, one catalog per connection. See [Trino](#trino). |
+| BigQuery | Beta | REST API, tested against an emulator. See [BigQuery](#bigquery). |
+| Snowflake | Beta | SQL API, tested against an emulator. See [Snowflake](#snowflake). |
+| Cassandra, ScyllaDB | Beta | CQL through the `scylla` driver. See [Cassandra and ScyllaDB](#cassandra-and-scylladb). |
+| SAP HANA | Beta | Native protocol, no SAP client needed. See [SAP HANA](#sap-hana). |
+| IBM Db2 (LUW) | Beta | IBM's JDBC driver, which you provide, in the JVM. See [IBM Db2](#ibm-db2). |
 | Generic JDBC | Experimental | JVM sidecar loads a user-provided driver JAR and `java.sql.Driver` class, then connects through the supplied JDBC URL. |
 | ODBC | Experimental | Generic ODBC adapter with bounded query and stream support. Requires a separately installed 64-bit driver compatible with the target database. |
 | Arrow Flight SQL | Beta | Any Flight SQL server (Dremio, GizmoSQL…) through Apache's `arrow-flight`: no extra driver to install. Queries, statements, cancellation and schema/table/column metadata. See [Arrow Flight SQL](#arrow-flight-sql). |
@@ -39,6 +48,68 @@ typo. `:memory:` is accepted for scratch work. There are no credentials. Tick
 - `ALTER TABLE` in SQLite cannot change a column's type, nullability, default
   or the primary key; the table editor emits a comment asking you to rebuild
   the table for those changes.
+
+## Compatible databases
+
+Choose the product instead of PostgreSQL or MySQL: the connection then uses its
+usual port and keeps its name and logo. Supabase and Neon always use an
+encrypted connection. **Encrypt** verifies the server's certificate unless
+**Trust server certificate** is also checked.
+
+Rows can be edited in the grid as in PostgreSQL and MySQL.
+
+## Databases without grid editing
+
+The databases below open, run, cancel, browse and complete SQL. Editing rows in
+the grid and dumping a schema to a SQL file are not available for them yet. With
+read-only MCP access, their driver itself refuses statements that write.
+
+### BigQuery
+
+- **Project:** the project id that runs (and pays for) the queries.
+- **Service account key:** a `.json` key file. Leave it empty to use the
+  sign-in of the `gcloud` tool on this computer
+  (`gcloud auth application-default login`).
+- **Default dataset** and **Location** are optional.
+- **Maximum bytes billed per query:** Google charges for the bytes a query
+  reads, not for the rows shown. With a limit such as `10 GB`, BigQuery refuses
+  a query that would read more.
+- **API address:** only for an emulator.
+
+### Snowflake
+
+- **Account:** the account identifier, such as `myorg-myaccount`.
+- Sign in with a private key (`.p8`, key-pair authentication), or leave it empty
+  and use a programmatic access token as the password. The account's own
+  password is not accepted by Snowflake's SQL API.
+- **Warehouse**, **Role**, **Database** and **Default schema** are optional.
+
+### ClickHouse
+
+Address of the HTTP interface: port 8123, or usually 8443 with **Encrypt**.
+
+### Trino
+
+The database field is the catalog, optionally followed by a schema
+(`hive/sales`). Trino only accepts passwords over an encrypted connection.
+
+### Cassandra and ScyllaDB
+
+The database field is the keyspace. **Local datacenter** is optional. CQL has no
+joins and no execution plans, and Cassandra does not report how many rows a
+statement changed.
+
+### SAP HANA
+
+Use the tenant's SQL port (for example 39041 on HANA express, 443 with
+**Encrypt** on HANA Cloud).
+
+### IBM Db2
+
+Db2 for Linux, UNIX and Windows. IBM does not allow its JDBC driver to be bundled:
+download `jcc` from IBM or Maven Central, accept its licence and choose the
+`.jar` in the connection. Java 21 or later is required. Execution plans need
+Db2's explain tables.
 
 ## Generic JDBC
 

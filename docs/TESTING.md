@@ -28,7 +28,7 @@ The live tests are opt-in with `OMNI_SQL_LIVE=1` and use the fixtures in
 
 | Test | What it covers |
 | --- | --- |
-| `omni-drivers/tests/live.rs` | Each driver: types, paging, cancellation, errors, introspection (PostgreSQL, MySQL, MariaDB, SQL Server, Oracle, MongoDB, ODBC, JDBC/H2, Flight SQL/GizmoSQL) |
+| `omni-drivers/tests/live.rs` | Each driver: types, paging, cancellation, errors, introspection (PostgreSQL, MySQL, MariaDB, SQL Server, Oracle, MongoDB, ODBC, JDBC/H2, Flight SQL/GizmoSQL). `OMNI_SQL_LIVE_ENGINES` adds the ones that start one at a time (`docker/test-dbs/README.md`) |
 | `omni-engine/tests/live_dump.rs` | A dump restored on PostgreSQL, MySQL, MariaDB, SQL Server and Oracle: foreign keys, index, view, comments |
 | `omni-engine/tests/live_edit.rs` | Grid edits and MCP's read-only path on PostgreSQL, MySQL, MariaDB, SQL Server and Oracle |
 | `omni-engine/tests/live_analysis.rs` | DuckDB imports, S3 (MinIO) formats and joins with linked sources |

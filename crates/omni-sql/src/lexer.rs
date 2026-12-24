@@ -97,7 +97,7 @@ pub fn tokenize(input: &str, d: &SqlDialect) -> Vec<Token> {
             i = j.min(n);
             continue;
         }
-        if at(i, "--") || (d.backslash_strings && c == '#') {
+        if at(i, "--") || (d.hash_comments && c == '#') || (d.slash_comments && at(i, "//")) {
             let j = input[i..].find('\n').map_or(n, |p| i + p);
             push(&mut out, TokenKind::Comment, j, input[i..j].to_string());
             i = j;
@@ -116,6 +116,20 @@ pub fn tokenize(input: &str, d: &SqlDialect) -> Vec<Token> {
                 i = j;
                 continue;
             }
+        }
+        // BigQuery: '''…''' and """…""" run over lines and quotes, and "…" is a string.
+        if d.double_quoted_strings && matches!(c, '\'' | '"') {
+            let triple = bytes[i..].starts_with(&[bytes[i]; 3]);
+            let close = if triple { &input[i..i + 3] } else { &input[i..i + 1] };
+            let mut j = i + close.len();
+            while j < n && !input.as_bytes()[j..].starts_with(close.as_bytes()) {
+                j += if bytes[j] == b'\\' { 2 } else { 1 };
+            }
+            let j = (j + close.len()).min(n);
+            let j = (j..=n).find(|k| input.is_char_boundary(*k)).unwrap_or(n);
+            push(&mut out, TokenKind::String, j, input[i..j].to_string());
+            i = j;
+            continue;
         }
         // Strings, with dialect prefixes: E'' (pg), N'' (mssql), X''/B''.
         let prefix = if matches!(c, 'e' | 'E' | 'n' | 'N' | 'x' | 'X' | 'b' | 'B') && bytes.get(i + 1) == Some(&b'\'') {
@@ -272,6 +286,11 @@ mod tests {
         assert_eq!(pg[9], (QuotedIdent, "T".into()));
         let my = kinds("select 'a\\'b' # c\n, `x`", Dialect::MySql);
         assert_eq!(my.len(), 4);
+        // BigQuery: double quotes are strings, triple ones hold quotes and semicolons.
+        let bq = kinds("select \"a;'\", '''x'; \"y\"''', `p-1.d.t` # c", Dialect::BigQuery);
+        assert_eq!(bq.iter().map(|t| t.0).collect::<Vec<_>>(), [Keyword, String, Punct, String, Punct, QuotedIdent]);
+        assert_eq!(kinds("select 'a\\'b' // c\n, $$ ; $$", Dialect::Snowflake).len(), 4);
+        assert_eq!(kinds("select a // c\nfrom t", Dialect::Cassandra).len(), 4);
         assert_eq!(kinds("where a = $1 and b = :name and c = ?", Dialect::Postgres).iter().filter(|t| t.0 == Param).count(), 3);
     }
 

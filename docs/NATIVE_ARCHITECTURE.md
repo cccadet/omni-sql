@@ -37,6 +37,8 @@ crates/
                             execução de consultas, ResultSet (Arrow), eventos
   omni-drivers              trait Driver + Postgres, MySQL/MariaDB, SQL Server,
                             Oracle, SQLite, ODBC, Flight SQL, MongoDB,
+                            BigQuery, Snowflake, ClickHouse, Trino,
+                            Cassandra, SAP HANA, Db2 (JVM),
                             JDBC (JVM), DuckDB
   omni-sql                  dialetos, lexer, autocomplete, polyglot-sql
                             (CTE, diagnósticos, editabilidade, formatação)
@@ -234,8 +236,8 @@ services/jvm-sidecar        só JDBC, por stdio
 - Acesso por conexão, como antes: `mcpAccess` (off/read/write) e
   `mcpApproval` (ask/autoRead/auto), agora no diálogo de conexão. Off some
   da lista e recusa tudo; Read exige SQL somente leitura antes do diálogo e
-  executa em transação `READ ONLY` com `ROLLBACK` (PostgreSQL, MySQL,
-  MariaDB) ou com o arquivo aberto só para leitura (SQLite); nos outros
+  executa em transação `READ ONLY` com `ROLLBACK`, aberta pelo driver numa
+  sessão com `readOnly` (PostgreSQL, MySQL, MariaDB), ou com o arquivo aberto só para leitura (SQLite); nos outros
   bancos vale só a verificação do texto, como antes (o SQL Server não tem
   transação só de leitura, e o driver Oracle confirma cada comando, como o
   adaptador antigo). SQL destrutivo sempre
