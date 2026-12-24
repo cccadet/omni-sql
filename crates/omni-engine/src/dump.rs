@@ -387,6 +387,7 @@ mod tests {
     fn sqlite(engine: &Engine, path: &std::path::Path) -> String {
         let mut cfg = ConnectionConfig::new(Dialect::Sqlite);
         cfg.endpoint = path.display().to_string();
+        std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap();
         engine.save_connection(cfg.clone(), None).unwrap();
         cfg.id
     }

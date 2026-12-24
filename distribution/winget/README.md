@@ -78,11 +78,11 @@ manifest; the published manifests live only in `microsoft/winget-pkgs`, which
 validates every submission. It is not regenerated for each release. The release
 workflow tests the installer itself with `scripts/test-windows-installer.ps1`.
 
-`ProductCode` (`omni-sql`) and `AppsAndFeaturesEntries` must match what the
-installer writes to the registry (`distribution/windows/omni-sql.nsi`). Komac
-carries them forward from the previous manifest. The manifests of the previous app
-have `omnisql` as `Publisher`, and the native installer writes `omni-sql`: check
-that field in the first `winget-pkgs` PR of the native app.
+`ProductCode` (`omni-sql`) and `AppsAndFeaturesEntries` (`Publisher` is `omnisql`,
+as in the previous app) must match what the installer writes to the registry
+(`distribution/windows/omni-sql.nsi`). Komac carries them forward from the
+previous manifest, so if either changes, edit the generated manifest in the
+`winget-pkgs` PR.
 
 References: [manifest authoring](https://learn.microsoft.com/windows/package-manager/package/manifest),
 [repository submission](https://learn.microsoft.com/windows/package-manager/package/repository).

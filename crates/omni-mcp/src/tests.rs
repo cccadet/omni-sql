@@ -46,6 +46,7 @@ fn sqlite(engine: &Engine, dir: &std::path::Path, name: &str, access: &str, appr
     let mut c = ConnectionConfig::new(Dialect::Sqlite);
     c.label = name.into();
     c.endpoint = dir.join(format!("{name}.db")).display().to_string();
+    std::fs::OpenOptions::new().create(true).append(true).open(&c.endpoint).unwrap();
     c.options.insert("mcpAccess".into(), OptionValue::Text(access.into()));
     if let Some(a) = approval {
         c.options.insert("mcpApproval".into(), OptionValue::Text(a.into()));

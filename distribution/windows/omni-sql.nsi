@@ -24,7 +24,8 @@ RequestExecutionLevel user
 
 !define PRODUCTNAME "omni-sql"
 !define EXE "omni-sql.exe"
-!define PUBLISHER "omni-sql"
+; As in the previous app and the WinGet manifests (AppsAndFeaturesEntries).
+!define PUBLISHER "omnisql"
 !define HOMEPAGE "https://github.com/cccadet/omni-sql"
 !define UNINSTKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCTNAME}"
 ; The previous app's installer kept its folder here (manufacturer "omnisql").

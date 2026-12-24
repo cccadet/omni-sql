@@ -779,8 +779,8 @@ impl Workspace {
         self.explorer.update(cx, |e, cx| e.set_active(conn, cx));
     }
 
-    /// Asks the database whether it answers, for the title bar's state; with
-    /// no password stored and no answer, asks the user for it. `quiet` keeps
+    /// Asks the database whether it answers, for the title bar's state; asks
+    /// the user for the password when that may be what is wrong. `quiet` keeps
     /// the shown state meanwhile.
     fn check_health(&mut self, id: String, window: AnyWindowHandle, quiet: bool, cx: &mut Context<Self>) {
         if !quiet {
@@ -796,7 +796,7 @@ impl Workspace {
                         Ok(Ok(())) => (Health::Online, None),
                         Ok(Err(e)) => {
                             let why = format!("{e:#}");
-                            (Health::Offline(why.clone()), (this.engine.missing_password(&id) || omni_engine::is_auth_error(&why)).then_some(why))
+                            (Health::Offline(why.clone()), this.engine.password_may_help(&id, &why).then_some(why))
                         }
                         Err(_) => return None,
                     };
