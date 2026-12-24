@@ -74,8 +74,7 @@ fn main() {
     // `omni-sql mcp`: what MCP clients launch. Bridges stdio to the running
     // app; it never opens the window or the databases itself.
     if std::env::args().nth(1).as_deref() == Some("mcp") {
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tokio runtime");
-        if let Err(err) = runtime.block_on(omni_mcp::transport::bridge_stdio(&omni_mcp::transport::default_endpoint_file())) {
+        if let Err(err) = omni_mcp::transport::bridge_stdio(&omni_mcp::transport::default_endpoint_file()) {
             eprintln!("omni-sql mcp: {err:#}");
             std::process::exit(1);
         }

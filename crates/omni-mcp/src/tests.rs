@@ -222,6 +222,49 @@ async fn wrong_token(engine: Engine) {
     local.stop();
 }
 
+/// A client that keeps its end open and says nothing more.
+struct QuietClient(std::sync::mpsc::Receiver<Vec<u8>>);
+
+impl std::io::Read for QuietClient {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let Ok(line) = self.0.recv() else { return Ok(0) };
+        buf[..line.len()].copy_from_slice(&line);
+        Ok(line.len())
+    }
+}
+
+#[test]
+fn the_bridge_ends_with_the_app_while_the_client_is_quiet() {
+    let engine = Engine::with_store(Store::open_in_memory().unwrap()).unwrap();
+    let file = std::env::temp_dir().join(format!("omni-mcp-{}", uuid::Uuid::new_v4().simple())).join("endpoint.json");
+    let server = OmniSqlMcp::new(engine.clone(), Arc::new(FakeHost::default()), None, "test");
+    let local = engine.runtime().block_on(start_local(server, &file)).unwrap();
+
+    let (say, said) = std::sync::mpsc::channel();
+    let (output, answers) = tokio::io::duplex(64 * 1024);
+    let (ended, end) = std::sync::mpsc::channel();
+    // As `omni-sql mcp` runs it: the process ends once its runtime is gone.
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let result = runtime.block_on(crate::transport::bridge(&file, QuietClient(said), output));
+        drop(runtime);
+        ended.send(result.is_ok()).unwrap();
+    });
+    let init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}"#;
+    say.send(format!("{init}\n").into_bytes()).unwrap();
+    let answer = engine.runtime().block_on(async {
+        use tokio::io::AsyncBufReadExt;
+        let mut lines = tokio::io::BufReader::new(answers).lines();
+        tokio::time::timeout(std::time::Duration::from_secs(10), lines.next_line()).await.unwrap().unwrap().unwrap()
+    });
+    assert!(answer.contains("\"omni-sql\""), "{answer}");
+    say.send(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n".to_vec()).unwrap();
+
+    local.stop();
+    assert_eq!(end.recv_timeout(std::time::Duration::from_secs(10)), Ok(true), "still waiting for the client");
+    drop(say);
+}
+
 #[test]
 fn an_app_publishes_itself_again_when_a_second_copy_closes() {
     let engine = Engine::with_store(Store::open_in_memory().unwrap()).unwrap();

@@ -357,7 +357,16 @@ pub(crate) async fn connect(address: &str) -> Result<impl tokio::io::AsyncRead +
 
 /// Bridges this process's stdin/stdout to the running app, until either
 /// side closes.
-pub async fn bridge_stdio(file: &Path) -> Result<()> {
+pub fn bridge_stdio(file: &Path) -> Result<()> {
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+    runtime.block_on(bridge(file, std::io::stdin(), tokio::io::stdout()))
+}
+
+pub(crate) async fn bridge(
+    file: &Path,
+    input: impl std::io::Read + Send + 'static,
+    mut output: impl tokio::io::AsyncWrite + Unpin,
+) -> Result<()> {
     let endpoint = read_endpoint(file)
         .ok_or_else(|| anyhow!("omni-sql is not running: start the omni-sql app, then reconnect this MCP client"))?;
     let stream = connect(&endpoint.address)
@@ -376,11 +385,21 @@ pub async fn bridge_stdio(file: &Path) -> Result<()> {
         let (pending, stdin_done) = (pending.clone(), stdin_done.clone());
         move || stdin_done.load(Ordering::Acquire) && pending.lock().is_empty()
     };
+    // A thread of its own reads stdin: Tokio's stdin would keep the runtime, and
+    // so the process, alive after the app closes, until the client's next line.
+    let (typed, mut input_lines) = tokio::sync::mpsc::channel::<String>(16);
+    std::thread::spawn(move || {
+        for line in std::io::BufRead::lines(std::io::BufReader::new(input)) {
+            let Ok(line) = line else { break };
+            if typed.blocking_send(line).is_err() {
+                break;
+            }
+        }
+    });
     {
         let (pending, stdin_done, wake) = (pending.clone(), stdin_done.clone(), wake.clone());
         tokio::spawn(async move {
-            let mut lines = BufReader::new(tokio::io::stdin()).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
+            while let Some(line) = input_lines.recv().await {
                 if let Some(id) = request_id(&line) {
                     pending.lock().insert(id);
                 }
@@ -392,7 +411,6 @@ pub async fn bridge_stdio(file: &Path) -> Result<()> {
             wake.notify_one();
         });
     }
-    let mut stdout = tokio::io::stdout();
     let mut lines = BufReader::new(from_app).lines();
     loop {
         tokio::select! {
@@ -401,8 +419,8 @@ pub async fn bridge_stdio(file: &Path) -> Result<()> {
                 if let Some(id) = response_id(&line) {
                     pending.lock().remove(&id);
                 }
-                stdout.write_all(format!("{line}\n").as_bytes()).await?;
-                stdout.flush().await?;
+                output.write_all(format!("{line}\n").as_bytes()).await?;
+                output.flush().await?;
                 if finished() {
                     break;
                 }
