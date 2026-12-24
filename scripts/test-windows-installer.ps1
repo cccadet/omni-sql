@@ -48,6 +48,11 @@ foreach ($file in "omni-sql.exe", "omni-sql-sidecar.jar", "LICENSE.txt", "THIRD-
 Assert (-not (Test-Path (Join-Path $dir "resources"))) "no Tauri resources left"
 Assert (-not (Test-Path (Join-Path $dir "app.exe"))) "the previous app's executable is gone"
 Assert (-not (Test-Path (Join-Path $dir "duckdb.dll"))) "DuckDB is inside the executable"
+# Code signing requires the same product name and version in every signed file.
+foreach ($file in $Setup, (Join-Path $dir "omni-sql.exe")) {
+    $info = (Get-Item $file).VersionInfo
+    Assert ("$($info.ProductName)".Trim() -eq "omni-sql" -and "$($info.ProductVersion)".Trim() -eq $Version) "$(Split-Path -Leaf $file) says it is omni-sql $Version (got '$($info.ProductName)' '$($info.ProductVersion)')"
+}
 $reg = Get-ItemProperty $key
 Assert ($reg.DisplayVersion -eq $Version) "uninstall entry shows $Version (got $($reg.DisplayVersion))"
 Assert ($reg.UninstallString -eq "`"$dir\uninstall.exe`"") "UninstallString points to the folder"
