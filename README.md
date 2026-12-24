@@ -95,4 +95,4 @@ or [contribute code](CONTRIBUTING.md): it is written in Rust, and
 [Development](docs/DEVELOPMENT.md) shows how to build it. A star helps others find
 the project.
 
-[MIT license](LICENSE)
+[MIT license](LICENSE) · [Code signing policy](docs/CODE-SIGNING-POLICY.md)

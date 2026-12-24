@@ -97,4 +97,4 @@ ou [contribua com código](CONTRIBUTING.md): o projeto é escrito em Rust, e
 [Development](docs/DEVELOPMENT.md) mostra como compilar. Uma estrela ajuda outras
 pessoas a encontrar o projeto.
 
-[Licença MIT](LICENSE)
+[Licença MIT](LICENSE) · [Política de assinatura de código (Code signing policy)](docs/CODE-SIGNING-POLICY.md)

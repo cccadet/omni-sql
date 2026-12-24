@@ -90,4 +90,4 @@ omni-sql 仍处于早期阶段：请先使用开发数据试用，再连接重�
 [贡献代码](CONTRIBUTING.md)：项目使用 Rust 编写，构建方法见
 [Development](docs/DEVELOPMENT.md)。点一个 Star 也能帮助更多人发现它。
 
-[MIT 许可证](LICENSE)
+[MIT 许可证](LICENSE) · [代码签名政策（Code signing policy）](docs/CODE-SIGNING-POLICY.md)

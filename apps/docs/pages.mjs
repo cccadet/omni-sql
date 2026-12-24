@@ -43,6 +43,7 @@ export const sections = [
       { source: "docs/DATABASE-SUPPORT.md", slug: "reference/database-support" },
       { source: "docs/SHORTCUTS.md", slug: "reference/shortcuts" },
       { source: "docs/TROUBLESHOOTING.md", slug: "reference/troubleshooting" },
+      { source: "docs/CODE-SIGNING-POLICY.md", slug: "reference/code-signing-policy" },
     ],
   },
   {
