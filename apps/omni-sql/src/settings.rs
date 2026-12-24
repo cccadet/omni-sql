@@ -75,7 +75,7 @@ impl Settings {
             format: s.setting(FORMAT).or_else(|| legacy(engine, "formatterSettings")).unwrap_or_default(),
             compact: s.setting::<String>(DENSITY).or_else(|| legacy(engine, "density")).is_some_and(|d| d == "compact"),
             column_comments: s.setting(COLUMN_COMMENTS).or_else(|| legacy::<bool>(engine, "statusBar:columnComments")).unwrap_or(true),
-            linked_tables: s.setting(LINKED_TABLES).or_else(|| legacy::<bool>(engine, "linkedTables")).unwrap_or(false),
+            linked_tables: s.setting(LINKED_TABLES).or_else(|| legacy::<bool>(engine, "experimental:linkedTables")).unwrap_or(false),
             desktop_notifications: s.setting(DESKTOP_NOTIFICATIONS).or_else(|| legacy::<bool>(engine, "desktopNotifications")).unwrap_or(true),
             // The old app kept both inside its formatter settings.
             word_suggestions: s
@@ -443,7 +443,20 @@ impl Render for SettingsDialog {
 
 #[cfg(test)]
 mod tests {
-    use super::receives_betas;
+    use super::{receives_betas, Settings, LINKED_TABLES};
+    use omni_engine::Engine;
+    use omni_engine::omni_store::Store;
+
+    #[test]
+    fn linked_tables_follow_the_previous_app_until_changed_here() {
+        let engine = Engine::with_store(Store::open_in_memory().unwrap()).unwrap();
+        assert!(!Settings::load(&engine).linked_tables);
+        let old = [("omni-sql:experimental:linkedTables".to_string(), "true".to_string())].into();
+        engine.store().apply_local_storage(&old).unwrap();
+        assert!(Settings::load(&engine).linked_tables);
+        engine.store().set_setting(LINKED_TABLES, &false).unwrap();
+        assert!(!Settings::load(&engine).linked_tables);
+    }
 
     #[test]
     fn betas_are_offered_to_beta_users_unless_they_chose_otherwise() {

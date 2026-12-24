@@ -1166,10 +1166,14 @@ impl Workspace {
             self.tab_scroll.scroll_to_item(active);
         }
         let renaming = self.renaming.as_ref().map(|(i, input, _)| (*i, input.clone()));
+        let count = self.tabs.len();
         let tabs = self.tabs.iter().enumerate().map(|(i, t)| {
             let t = t.read(cx);
             let conn = t.connection().and_then(|id| self.engine.connection(&id));
             let selected = i == active;
+            let subtitle = crate::chrome::tab_subtitle(conn.as_ref());
+            // What a screen reader says; the unsaved mark is only a dot on screen.
+            let spoken = if t.dirty(cx) { tr!("{tab}, {connection}, not saved", tab = t.title, connection = subtitle) } else { format!("{}, {subtitle}", t.title) };
             let title: AnyElement = match &renaming {
                 Some((r, input)) if *r == i => div()
                     .w(px(160.))
@@ -1186,6 +1190,11 @@ impl Workspace {
             };
             h_flex()
                 .id(("query-tab", i))
+                .role(Role::Tab)
+                .aria_label(spoken)
+                .aria_selected(selected)
+                .aria_position_in_set(i + 1)
+                .aria_size_of_set(count)
                 .h_full()
                 .flex_shrink_0()
                 .pl_3()
@@ -1201,7 +1210,7 @@ impl Workspace {
                     v_flex()
                         .max_w(px(200.))
                         .child(title)
-                        .child(div().text_xs().truncate().text_color(theme.muted_foreground).child(crate::chrome::tab_subtitle(conn.as_ref()))),
+                        .child(div().text_xs().truncate().text_color(theme.muted_foreground).child(subtitle)),
                 )
                 .when(t.dirty(cx), |el| el.child(div().text_xs().text_color(amber).child("●")))
                 .child(
@@ -1210,6 +1219,7 @@ impl Workspace {
                         .xsmall()
                         .icon(IconName::Close)
                         .tooltip(crate::i18n::t("Close (Ctrl+W)"))
+                        .accessibility_label(tr!("Close {tab}", tab = t.title))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
                             this.close_tab_at(i, window, cx);
@@ -1233,7 +1243,7 @@ impl Workspace {
             .bg(theme.title_bar)
             .border_b_1()
             .border_color(theme.border)
-            .child(h_flex().id("query-tabs").h_full().min_w_0().overflow_x_scroll().track_scroll(&self.tab_scroll).children(tabs))
+            .child(h_flex().id("query-tabs").role(Role::TabList).aria_label(t("Open queries")).h_full().min_w_0().overflow_x_scroll().track_scroll(&self.tab_scroll).children(tabs))
             .child(
                 div().px_1().child(
                     Button::new("new-tab")

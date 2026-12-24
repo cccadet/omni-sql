@@ -31,6 +31,7 @@ if (Test-Path $key) { throw "omni-sql is already installed for this user; run th
 if ($PreviousSetup) {
     Invoke-Installer $PreviousSetup @("/S")
     Assert (Test-Path (Join-Path $dir "resources")) "the previous app installed its resources"
+    Assert (Test-Path (Join-Path $dir "app.exe")) "the previous app installed its executable"
     $old = (Get-ItemProperty $key).DisplayVersion
     Write-Host "previous version: $old"
     New-Item -ItemType Directory -Force $oldData | Out-Null
@@ -45,6 +46,7 @@ foreach ($file in "omni-sql.exe", "omni-sql-sidecar.jar", "LICENSE.txt", "uninst
     Assert (Test-Path (Join-Path $dir $file)) "$file installed"
 }
 Assert (-not (Test-Path (Join-Path $dir "resources"))) "no Tauri resources left"
+Assert (-not (Test-Path (Join-Path $dir "app.exe"))) "the previous app's executable is gone"
 Assert (-not (Test-Path (Join-Path $dir "duckdb.dll"))) "DuckDB is inside the executable"
 $reg = Get-ItemProperty $key
 Assert ($reg.DisplayVersion -eq $Version) "uninstall entry shows $Version (got $($reg.DisplayVersion))"

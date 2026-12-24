@@ -155,9 +155,30 @@ pub struct Run {
     pub cancel: CancellationToken,
 }
 
+/// The engine's Tokio runtime. Tasks running on it (the MCP server's) hold the
+/// engine too, so the last copy may be dropped on one of its own threads,
+/// where a plain `Runtime` panics: it would block there to shut down.
+struct EngineRuntime(Option<tokio::runtime::Runtime>);
+
+impl std::ops::Deref for EngineRuntime {
+    type Target = tokio::runtime::Runtime;
+    fn deref(&self) -> &Self::Target {
+        self.0.as_ref().expect("taken only on drop")
+    }
+}
+
+impl Drop for EngineRuntime {
+    fn drop(&mut self) {
+        if tokio::runtime::Handle::try_current().is_ok()
+            && let Some(rt) = self.0.take() {
+                rt.shutdown_background();
+            }
+    }
+}
+
 #[derive(Clone)]
 pub struct Engine {
-    rt: Arc<tokio::runtime::Runtime>,
+    rt: Arc<EngineRuntime>,
     store: Store,
     conns: Arc<RwLock<HashMap<String, Arc<ConnEntry>>>>,
     /// Local analysis (DuckDB), opened on first use.
@@ -315,7 +336,7 @@ impl Engine {
             .thread_name("omni-db")
             .enable_all()
             .build()?;
-        let engine = Self { rt: Arc::new(rt), store, conns: Default::default(), analysis: Default::default(), working: Default::default() };
+        let engine = Self { rt: Arc::new(EngineRuntime(Some(rt))), store, conns: Default::default(), analysis: Default::default(), working: Default::default() };
         for c in engine.store.connections()? {
             engine.install(c);
         }
@@ -1306,6 +1327,23 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The MCP server's tasks hold the engine too, and one may be the last to let it go.
+    #[test]
+    fn the_last_engine_can_go_away_inside_its_own_runtime() {
+        let engine = Engine::with_store(Store::open_in_memory().unwrap()).unwrap();
+        let (go, wait) = oneshot::channel::<()>();
+        let (done, finished) = std::sync::mpsc::channel();
+        let held = engine.clone();
+        engine.runtime().spawn(async move {
+            wait.await.unwrap();
+            drop(held);
+            done.send(()).unwrap();
+        });
+        drop(engine);
+        go.send(()).unwrap();
+        finished.recv_timeout(std::time::Duration::from_secs(10)).expect("dropping the engine panicked");
+    }
 
     #[test]
     fn a_server_that_is_off_is_not_a_missing_password() {

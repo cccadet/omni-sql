@@ -1644,6 +1644,9 @@ impl QueryTab {
             let active = self.view == view;
             div()
                 .id(id)
+                .role(Role::Tab)
+                .aria_label(label)
+                .aria_selected(active)
                 .h_full()
                 .px_2()
                 .flex()
@@ -1754,9 +1757,17 @@ impl QueryTab {
             .gap_3()
             .border_b_1()
             .border_color(theme.border)
-            .child(view_tab("view-data", ResultView::Data, t("Data"), Lucide::Table, cx))
-            .child(view_tab("view-messages", ResultView::Messages, t("Messages"), Lucide::MessageSquare, cx))
-            .child(view_tab("view-plan", ResultView::Plan, t("Plan"), Lucide::Network, cx))
+            .child(
+                h_flex()
+                    .id("result-views")
+                    .role(Role::TabList)
+                    .aria_label(t("Results"))
+                    .h_full()
+                    .gap_3()
+                    .child(view_tab("view-data", ResultView::Data, t("Data"), Lucide::Table, cx))
+                    .child(view_tab("view-messages", ResultView::Messages, t("Messages"), Lucide::MessageSquare, cx))
+                    .child(view_tab("view-plan", ResultView::Plan, t("Plan"), Lucide::Network, cx)),
+            )
             .children(statements)
             .child(
                 h_flex()
