@@ -248,7 +248,7 @@ fn the_bridge_ends_with_the_app_while_the_client_is_quiet() {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let result = runtime.block_on(crate::transport::bridge(&file, QuietClient(said), output));
         drop(runtime);
-        ended.send(result.is_ok()).unwrap();
+        ended.send(result.map_err(|e| format!("{e:#}"))).unwrap();
     });
     let init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}"#;
     say.send(format!("{init}\n").into_bytes()).unwrap();
@@ -261,8 +261,34 @@ fn the_bridge_ends_with_the_app_while_the_client_is_quiet() {
     say.send(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n".to_vec()).unwrap();
 
     local.stop();
-    assert_eq!(end.recv_timeout(std::time::Duration::from_secs(10)), Ok(true), "still waiting for the client");
+    assert_eq!(end.recv_timeout(std::time::Duration::from_secs(10)), Ok(Ok(())), "still waiting for the client");
     drop(say);
+}
+
+/// The app closes with a message of the client still in the socket.
+#[cfg(unix)]
+#[test]
+fn the_bridge_ends_well_when_the_app_leaves_a_message_unread() {
+    use std::io::Read as _;
+    let dir = std::env::temp_dir().join(format!("omni-mcp-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let address = dir.join("app.sock");
+    let app = std::os::unix::net::UnixListener::bind(&address).unwrap();
+    let file = dir.join("endpoint.json");
+    let endpoint = json!({ "address": address, "token": "t", "pid": 1 });
+    std::fs::write(&file, endpoint.to_string()).unwrap();
+    let (say, said) = std::sync::mpsc::channel();
+    say.send(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n".to_vec()).unwrap();
+    let bridge = std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(crate::transport::bridge(&file, QuietClient(said), tokio::io::sink())).map_err(|e| format!("{e:#}"))
+    });
+    let (mut client, _) = app.accept().unwrap();
+    client.read_exact(&mut [0; 3]).unwrap(); // the token's line, and then the "{" of the message
+    drop(client);
+    assert_eq!(bridge.join().unwrap(), Ok(()));
+    drop(say);
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]

@@ -415,7 +415,13 @@ pub(crate) async fn bridge(
     loop {
         tokio::select! {
             line = lines.next_line() => {
-                let Some(line) = line? else { break };
+                let line = match line {
+                    // Closed with a message of the client still unread: on
+                    // Linux that is a reset, and as normal as any other close.
+                    Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => break,
+                    line => line?,
+                };
+                let Some(line) = line else { break };
                 if let Some(id) = response_id(&line) {
                     pending.lock().remove(&id);
                 }
