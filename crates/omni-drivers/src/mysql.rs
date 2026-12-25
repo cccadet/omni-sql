@@ -599,6 +599,7 @@ impl Connection for MySqlConnection {
                     description: tcomment,
                     columns: vec![],
                     constraints: vec![],
+                    stats: None,
                 });
             }
             if let Some(name) = col {

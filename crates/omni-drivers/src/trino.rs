@@ -707,6 +707,7 @@ impl Connection for TrinoConnection {
                 description: comments.remove(&key).flatten().filter(|c| !c.is_empty()),
                 columns: by_table.remove(&key).unwrap_or_default(),
                 constraints: vec![],
+                stats: None,
             });
         }
         if out.len() <= MAX_FUNCTION_SCHEMAS {

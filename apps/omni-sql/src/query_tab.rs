@@ -4,6 +4,7 @@
 use crate::i18n::{t, tr};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use futures::StreamExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -58,6 +59,24 @@ pub enum QueryTabEvent {
     RunFailed(String, String),
     /// A finished run changed the catalog of this connection (DDL).
     SchemaChanged(String),
+    /// A run taught the cached catalog of this connection something new.
+    CatalogLearned,
+}
+
+/// The LIMIT offered for a query that would read a lot.
+const ADDED_LIMIT: u64 = 100;
+
+/// A warning's title, text, server message and page that solves it.
+pub fn run_warning_text(warning: &omni_core::RunWarning) -> (&'static str, String, Option<String>, Option<String>) {
+    use omni_core::RunWarning;
+    match warning {
+        RunWarning::MissingIndex { message, create_url } => {
+            (t("This query needs an index"), t("Firestore refuses it until a composite index exists. Creating one takes a few minutes and is done in Google's console.").to_string(), Some(message.clone()), create_url.clone())
+        }
+        RunWarning::ManyReads { at_least } => {
+            (t("This query reads many documents"), tr!("It can read {count} documents or more, and Google charges for each one.", count = at_least), None, None)
+        }
+    }
 }
 
 /// Where a result goes in local analysis.
@@ -97,11 +116,15 @@ pub struct QueryTab {
     shown_failure: bool,
     /// The run has no statement yet: its session is still being opened.
     connecting: bool,
+    /// The query being checked before it runs: dropped to cancel it.
+    checking: Option<Task<()>>,
     table: Option<(ResultSet, Entity<TableState<ResultTable>>)>,
     /// Whether the shown result can be edited, once it has finished.
     editable: Option<Result<EditableResult, String>>,
     /// MongoDB tab: run read-only SQL over the collections in DuckDB.
     mongo_sql: bool,
+    /// The same, for the editor's `/catalog`.
+    catalog_mongo_sql: Arc<AtomicBool>,
     /// The results are the preview of this CTE (name as written).
     cte_preview: Option<String>,
     /// CTE names that get a "Preview" lens, and the lines the editor keeps a
@@ -168,7 +191,8 @@ impl QueryTab {
     ) -> Self {
         let slot: ConnSlot = Arc::new(Mutex::new(conn));
         let editor = cx.new(|cx| EditorState::new(window, cx).language("sql").default_value(sql));
-        let provider = Rc::new(SqlCompletion { engine: engine.clone(), conn: slot.clone() });
+        let catalog_mongo_sql = Arc::new(AtomicBool::new(false));
+        let provider = Rc::new(SqlCompletion { engine: engine.clone(), conn: slot.clone(), mongo_sql: catalog_mongo_sql.clone() });
         let diags: crate::sql_diagnostics::Shared = Default::default();
         let convert = {
             let (engine, slot) = (engine.clone(), slot.clone());
@@ -229,9 +253,11 @@ impl QueryTab {
             selected_result: 0,
             shown_failure: false,
             connecting: false,
+            checking: None,
             table: None,
             editable: None,
             mongo_sql: false,
+            catalog_mongo_sql,
             starter: None,
             cte_preview: None,
             cte_names: vec![],
@@ -629,6 +655,7 @@ impl QueryTab {
     }
 
     pub fn cancel(&mut self, _: &Cancel, _: &mut Window, cx: &mut Context<Self>) {
+        self.checking = None;
         if let Some(run) = &self.run {
             run.cancel.cancel();
         }
@@ -696,7 +723,7 @@ impl QueryTab {
                 })
                 .ok();
         });
-        crate::commands::CommandLibrary::open(self.dialect(), insert, window, cx);
+        crate::commands::CommandLibrary::open(crate::commands::catalog_dialect(self.dialect(), self.mongo_sql), insert, window, cx);
     }
 
     fn confirm_and_run(&mut self, sql: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -791,7 +818,7 @@ impl QueryTab {
         let Some(conn) = self.connection() else { return };
         let risk = omni_sql::analyze_risk(&sql, self.dialect());
         if !crate::risk_dialog::needs_confirmation(&self.engine, &conn, &risk) {
-            self.start(conn, sql, window, cx);
+            self.check_and_start(conn, sql, window, cx);
             return;
         }
         let this = cx.entity().downgrade();
@@ -800,6 +827,91 @@ impl QueryTab {
             this.update(cx, |tab, cx| tab.start(run.clone(), sql.clone(), window, cx)).ok();
         });
         crate::risk_dialog::RiskDialog::open(self.engine.clone(), conn, risk, on_confirm, window, cx);
+    }
+
+    /// Firestore charges for each document read: what would fail for want of
+    /// an index, or read a lot, asks first.
+    fn check_and_start(&mut self, conn: String, sql: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dialect() != Dialect::Firestore {
+            self.start(conn, sql, window, cx);
+            return;
+        }
+        let rx = self.engine.preflight(&conn, &sql, self.query_limit as usize);
+        self.checking = Some(cx.spawn_in(window, async move |this, cx| {
+            let warning = rx.await.ok().and_then(Result::ok).and_then(|w| w.into_iter().next());
+            this.update_in(cx, |this, window, cx| {
+                // The tab may have moved to another connection meanwhile.
+                if this.connection().as_ref() == Some(&conn) {
+                    match warning {
+                        Some(w) => this.ask_run_warning(w, conn, sql, window, cx),
+                        None => this.start(conn, sql, window, cx),
+                    }
+                }
+                cx.notify();
+                this.checking.take()
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    fn ask_run_warning(&mut self, warning: omni_core::RunWarning, conn: String, sql: String, window: &mut Window, cx: &mut Context<Self>) {
+        use omni_core::RunWarning;
+        let limited = matches!(warning, RunWarning::ManyReads { .. }).then(|| omni_sql::firestore::with_limit(&sql, ADDED_LIMIT)).flatten();
+        let this = cx.entity().downgrade();
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let (title, text, detail, url) = run_warning_text(&warning);
+            let run = |sql: String| {
+                let (this, conn) = (this.clone(), conn.clone());
+                move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                    window.close_dialog(cx);
+                    this.update(cx, |tab, cx| tab.start(conn.clone(), sql.clone(), window, cx)).ok();
+                }
+            };
+            let limit = limited.clone().map(|limited| {
+                let (go, this, sql) = (run(limited.clone()), this.clone(), sql.clone());
+                Button::new("warning-limit").primary().label(tr!("Add LIMIT {count}", count = ADDED_LIMIT)).on_click(move |event, window, cx| {
+                    this.update(cx, |tab, cx| tab.replace_statement(&sql, &limited, window, cx)).ok();
+                    go(event, window, cx);
+                })
+            });
+            dialog
+                .centered()
+                .title(title)
+                .w(px(560.))
+                .on_ok(crate::chrome::enter_keeps_open)
+                .child(
+                    v_flex()
+                        .gap_2()
+                        .child(div().text_sm().child(text))
+                        .children(detail.map(|d| div().id("warning-detail").max_h(px(140.)).overflow_y_scroll().text_xs().text_color(cx.theme().muted_foreground).child(d))),
+                )
+                .footer(
+                    h_flex()
+                        .gap_2()
+                        .justify_end()
+                        .child(Button::new("warning-cancel").outline().label(t("Cancel")).on_click(|_, window, cx| window.close_dialog(cx)))
+                        .child(Button::new("warning-run").outline().label(t("Run anyway")).on_click(run(sql.clone())))
+                        .children(limit)
+                        .children(url.map(|url| {
+                            Button::new("warning-index").primary().label(t("Create index…")).on_click(move |_, window, cx| {
+                                window.close_dialog(cx);
+                                cx.open_url(&url);
+                            })
+                        })),
+                )
+        });
+    }
+
+    /// Changes `old` to `new` in the editor, when it is there exactly once.
+    fn replace_statement(&mut self, old: &str, new: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.sql(cx);
+        let old = old.trim();
+        if text.matches(old).count() == 1 {
+            // The statement's own semicolon stays outside `new`.
+            let new = if old.ends_with(';') { format!("{new};") } else { new.to_string() };
+            self.editor.update(cx, |e, cx| e.replace_all(text.replacen(old, new.trim_start(), 1), window, cx));
+        }
     }
 
     fn start(&mut self, conn: String, sql: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -832,6 +944,7 @@ impl QueryTab {
         let mut announced = false;
         // DDL makes the explorer's catalog stale: reload it once the run ends.
         let mut ddl = omni_sql::changes_schema(&sql, self.dialect());
+        let mut catalog = self.engine.catalog(&conn);
         cx.spawn_in(window, async move |this, cx| {
             while rx.next().await.is_some() {
                 // Coalesce bursts of progress into one repaint.
@@ -840,6 +953,11 @@ impl QueryTab {
                     this.refresh_results(window, cx);
                     let results = this.results();
                     this.connecting &= results.is_empty();
+                    let now = this.engine.catalog(&conn);
+                    if this.dialect() == Dialect::Firestore && !Arc::ptr_eq(&catalog, &now) {
+                        catalog = now;
+                        cx.emit(QueryTabEvent::CatalogLearned);
+                    }
                     if ddl && !results.is_empty() && !this.running() {
                         ddl = false;
                         if results.iter().any(|r| matches!(r.state(), ResultState::Done | ResultState::Truncated)) {
@@ -1457,7 +1575,7 @@ impl QueryTab {
     /// Run (or Cancel while running), EXPLAIN; on the right Analyze locally
     /// and the tab's menu, as in the old app.
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let running = self.running();
+        let running = self.running() || self.checking.is_some();
         let has_conn = self.connection().is_some();
         let run: AnyElement = if running {
             Button::new("cancel")
@@ -1522,6 +1640,7 @@ impl QueryTab {
                         .tooltip(t("Run read-only SQL over the collections (DuckDB). Off: SQL is converted to a MongoDB query."))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.mongo_sql = !this.mongo_sql;
+                            this.catalog_mongo_sql.store(this.mongo_sql, Ordering::Relaxed);
                             cx.notify();
                         })),
                 )
@@ -1555,8 +1674,9 @@ impl QueryTab {
             .child(div().flex_1())
             .when(!local, |el| {
                 let view = cx.entity().downgrade();
-                // Mongo SQL mode's statement runs in DuckDB, not on the connection.
-                let rerunnable = !(self.mongo_sql && self.dialect() == Dialect::MongoDb);
+                // Mongo SQL mode's statement runs in DuckDB, not on the connection;
+                // Firestore charges for reading again.
+                let rerunnable = !(self.mongo_sql && self.dialect() == Dialect::MongoDb) && self.dialect() != Dialect::Firestore;
                 let linked = crate::settings::Settings::get(cx).linked_tables;
                 el.child(
                     Button::new("analyze")

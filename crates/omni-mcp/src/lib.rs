@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use omni_core::{CellValue, ConnectionConfig, McpAccess, PlanFormat, RelationKind, ResultState};
+use omni_core::{CellValue, ConnectionConfig, McpAccess, PlanFormat, RelationKind, ResultState, RunWarning};
 use omni_engine::Engine;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::skill_catalog::SkillCatalog;
@@ -77,6 +77,10 @@ pub struct ApprovalRequest {
     /// The connection the agent suggested (or the active one).
     pub connection_id: String,
     pub limit: u32,
+    /// What the check before running found on that connection (a missing
+    /// index, many billed reads). The host checks again if the user picks
+    /// another connection.
+    pub warnings: Vec<RunWarning>,
     /// Fires when the client gives up; the dialog should close.
     pub cancel: CancellationToken,
 }
@@ -425,6 +429,14 @@ fn auto_run(c: &ConnectionConfig, sql: &str) -> Option<bool> {
     }
 }
 
+/// Why the user was warned, for the client that wrote the SQL.
+fn warning_text(w: &RunWarning) -> String {
+    match w {
+        RunWarning::MissingIndex { message, .. } => format!(". It was warned that the query needs an index: {message}"),
+        RunWarning::ManyReads { at_least } => format!(". It was warned that the query can read {at_least} billed documents or more"),
+    }
+}
+
 // ───────── results
 
 fn json_cell(v: CellValue) -> Value {
@@ -726,7 +738,7 @@ impl OmniSqlMcp {
         .await
     }
 
-    /// Execute SQL after explicit approval in the desktop. Runs on the active connection unless connectionId suggests another one; the user can change the connection when approving, and the result's connectionId is the one actually used. Defaults to 100 rows, at most 1000. Results are also byte-limited. May modify data or schema only where the connection's mcpAccess is write; with mcpAccess read, SQL that is not read-only is refused with code read_only, without asking the user.
+    /// Execute SQL after explicit approval in the desktop. Runs on the active connection unless connectionId suggests another one; the user can change the connection when approving, and the result's connectionId is the one actually used. Defaults to 100 rows, at most 1000. Results are also byte-limited. May modify data or schema only where the connection's mcpAccess is write; with mcpAccess read, SQL that is not read-only is refused with code read_only, without asking the user. Firestore bills every document read: a query that lacks its index or may read many documents always asks, so filter and use a small LIMIT.
     #[tool(name = "executeSql", title = "Execute SQL (requires approval)", annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = false, open_world_hint = false))]
     async fn execute_sql(&self, Parameters(args): Parameters<ExecuteArgs>, ctx: RequestContext<RoleServer>) -> Result<Json<ExecuteResult>, ToolError> {
         self.timed("executeSql", async {
@@ -740,10 +752,16 @@ impl OmniSqlMcp {
                 return Err(ToolError::read_only(reason));
             }
             let cancel = ctx.ct.child_token();
-            let (conn, read_only, auto) = match auto_run(&suggested, &args.sql) {
+            let warnings = tokio::select! {
+                w = self.engine.preflight(&suggested.id, &args.sql, limit as usize) => w.ok().and_then(Result::ok).unwrap_or_default(),
+                () = cancel.cancelled() => return Err(ToolError::new("cancelled", "The request was cancelled")),
+            };
+            // What the window would warn about always asks, whatever the mode.
+            let (conn, read_only, auto) = match auto_run(&suggested, &args.sql).filter(|_| warnings.is_empty()) {
                 Some(read_only) => (suggested, read_only, true),
                 None => {
-                    let request = ApprovalRequest { sql: args.sql.clone(), connection_id: suggested.id.clone(), limit, cancel: cancel.clone() };
+                    let reasons: String = warnings.iter().map(warning_text).collect();
+                    let request = ApprovalRequest { sql: args.sql.clone(), connection_id: suggested.id.clone(), limit, warnings, cancel: cancel.clone() };
                     let chosen = match tokio::time::timeout(APPROVAL_TIMEOUT, self.host.approve(request)).await {
                         Ok(r) => r?,
                         Err(_) => {
@@ -752,7 +770,7 @@ impl OmniSqlMcp {
                         }
                     };
                     let Some(id) = chosen else {
-                        return Err(ToolError::rejected("The user rejected the SQL"));
+                        return Err(ToolError::rejected(format!("The user rejected the SQL{reasons}")));
                     };
                     // The approval never widens the chosen connection's permission:
                     // re-read it, it may have changed while the dialog was open.

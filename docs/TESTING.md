@@ -36,6 +36,7 @@ The live tests are opt-in with `OMNI_SQL_LIVE=1` and use the fixtures in
 | Test | What it covers |
 | --- | --- |
 | `omni-drivers/tests/live.rs` | Each driver: types, paging, cancellation, errors, introspection (PostgreSQL, MySQL, MariaDB, SQL Server, Oracle, MongoDB, ODBC, JDBC/H2, Flight SQL/GizmoSQL). `OMNI_SQL_LIVE_ENGINES` adds the ones that start one at a time (`docker/test-dbs/README.md`) |
+| `omni-engine/tests/live.rs`, `omni-mcp/tests/live.rs` | Firestore through the engine (fields, counts, warnings) and through MCP (tools, approval when a query is warned about); only with `OMNI_SQL_LIVE_ENGINES=firestore` |
 | `omni-engine/tests/live_dump.rs` | A dump restored on PostgreSQL, MySQL, MariaDB, SQL Server and Oracle: foreign keys, index, view, comments |
 | `omni-engine/tests/live_edit.rs` | Grid edits and MCP's read-only path on PostgreSQL, MySQL, MariaDB, SQL Server and Oracle |
 | `omni-engine/tests/live_analysis.rs` | DuckDB imports, S3 (MinIO) formats and joins with linked sources |
@@ -49,8 +50,8 @@ its fixture is missing; the ODBC test on Linux runs only with
 `main` installs Microsoft's `msodbcsql18` and sets it to the SQL Server
 fixture, so ODBC runs on Linux as on Windows (bundled "SQL Server" driver).
 
-After the main set, the script runs ClickHouse, the BigQuery and Snowflake
-emulators, Trino and Cassandra, one at a time because of memory.
+After the main set, the script runs ClickHouse, the BigQuery, Snowflake and
+Firestore emulators, Trino and Cassandra, one at a time because of memory.
 `OMNI_SQL_INTEGRATION_ENGINES` changes that list (names from
 `docker-compose.engines.yml`; empty runs none). SAP HANA, Db2, SingleStore and
 the PostgreSQL and MySQL compatible databases are not in it: run them when

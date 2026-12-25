@@ -1089,7 +1089,7 @@ pub(crate) mod shared {
 
     impl Catalog {
         pub fn relation(&mut self, schema: String, name: String, kind: RelationKind, description: String) {
-            let relation = RelationMeta { name: name.clone(), kind, description: Some(description).filter(|d| !d.is_empty()), columns: vec![], constraints: vec![] };
+            let relation = RelationMeta { name: name.clone(), kind, description: Some(description).filter(|d| !d.is_empty()), columns: vec![], constraints: vec![], stats: None };
             self.relations.entry(schema).or_default().insert(name, relation);
         }
 

@@ -556,6 +556,7 @@ impl Workspace {
                 }
             }
             QueryTabEvent::SchemaChanged(conn) => this.explorer.update(cx, |e, cx| e.refresh(conn.clone(), window, cx)),
+            QueryTabEvent::CatalogLearned => this.explorer.update(cx, |e, cx| e.rebuild(cx)),
             QueryTabEvent::OpenHistory => this.open_history(window, cx),
             QueryTabEvent::ColumnComment => cx.notify(),
             QueryTabEvent::OpenFile { title, sql, path } => {

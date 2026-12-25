@@ -9,7 +9,6 @@
 //! when the request is dropped. It carries out dry runs and rolls them back.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -24,21 +23,18 @@ use omni_core::{
 };
 use reqwest::{Client, Method, Url, header};
 use serde_json::{Value, json};
-use tokio::sync::Mutex;
 
 use crate::batch::{BatchWriter, ColSpec, Kind, Val};
+use crate::google::SignIn;
 use crate::http::{Backoff, CANCEL_TIMEOUT, client, or_cancel, transport_error};
-use crate::jwt::RsaKey;
 use crate::snowflake::{Tok, statements, tokens};
 
 const GOOGLE_API: &str = "https://bigquery.googleapis.com";
-const GOOGLE_TOKENS: &str = "https://oauth2.googleapis.com/token";
 const SCOPE: &str = "https://www.googleapis.com/auth/bigquery";
-/// For signing in; statements have no limit.
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long the server holds a request while the query runs. Short: the job
 /// to cancel is only known from the first answer.
 const HOLD: Duration = Duration::from_secs(1);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// Rows asked for at a time; the server also cuts pages by size.
 const PAGE_ROWS: usize = 10_000;
 /// Tries of a request the server was too busy for.
@@ -68,64 +64,6 @@ fn literal(value: &str) -> String {
 
 fn text<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or_default()
-}
-
-// ───────────────────────── signing in
-
-enum Auth {
-    None,
-    Token(String),
-    /// A service account: a signed claim is exchanged for a token.
-    Account { email: String, key: Box<RsaKey>, key_id: Option<String>, tokens: Url },
-    /// A person's sign-in kept by gcloud.
-    Person { client_id: String, client_secret: String, refresh_token: String, tokens: Url },
-}
-
-impl Auth {
-    /// Reads a service account key or gcloud's credentials file. Also returns
-    /// the project a person's requests count against.
-    fn from_file(path: &Path) -> Result<(Self, Option<String>)> {
-        let content = std::fs::read_to_string(path).with_context(|| format!("cannot read the credentials file {}", path.display()))?;
-        // Without the parser's message, which may quote the file.
-        let file: Value = serde_json::from_str(&content).map_err(|_| anyhow!("{} is not a JSON credentials file", path.display()))?;
-        let field = |key: &str| match text(&file, key) {
-            "" => Err(anyhow!("the credentials file {} has no {key}", path.display())),
-            value => Ok(value.to_string()),
-        };
-        match text(&file, "type") {
-            "service_account" => {
-                let tokens = Url::parse(file["token_uri"].as_str().unwrap_or(GOOGLE_TOKENS)).ok();
-                let safe = |u: &Url| u.scheme() == "https" || u.host_str() == Some("127.0.0.1");
-                let auth = Auth::Account {
-                    email: field("client_email")?,
-                    key: Box::new(RsaKey::from_pem(&field("private_key")?, None)?),
-                    key_id: field("private_key_id").ok(),
-                    tokens: tokens.filter(safe).context("the credentials file has an invalid token_uri")?,
-                };
-                Ok((auth, None))
-            }
-            "authorized_user" => {
-                let auth = Auth::Person {
-                    client_id: field("client_id")?,
-                    client_secret: field("client_secret")?,
-                    refresh_token: field("refresh_token")?,
-                    tokens: Url::parse(GOOGLE_TOKENS)?,
-                };
-                Ok((auth, field("quota_project_id").ok()))
-            }
-            other => bail!("credentials of type \"{other}\" are not supported: use a service account key or gcloud auth application-default login"),
-        }
-    }
-}
-
-/// Where Google's own tools look for the sign-in of this computer.
-fn default_credentials() -> Option<PathBuf> {
-    let set = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
-    if let Some(file) = set("GOOGLE_APPLICATION_CREDENTIALS") {
-        return Some(file);
-    }
-    let folder = set("CLOUDSDK_CONFIG").or_else(|| if cfg!(windows) { Some(set("APPDATA")?.join("gcloud")) } else { Some(set("HOME")?.join(".config/gcloud")) })?;
-    Some(folder.join("application_default_credentials.json")).filter(|f| f.is_file())
 }
 
 // ───────────────────────── the API
@@ -165,9 +103,7 @@ struct Api {
     base: Url,
     emulator: bool,
     project: String,
-    auth: Auth,
-    quota_project: Option<String>,
-    token: Mutex<Option<(String, Instant)>>,
+    sign_in: SignIn,
     location: Option<String>,
     dataset: Option<String>,
     max_bytes: Option<u64>,
@@ -215,27 +151,13 @@ impl Api {
         let option = |key: &str| config.option_str(key).map(str::trim).filter(|s| !s.is_empty());
         let base = Self::address(option("apiEndpoint"))?;
         let emulator = base.scheme() == "http";
-        let password = params.password.as_deref().map(str::trim).filter(|p| !p.is_empty());
-        let (auth, quota_project) = if emulator {
-            (Auth::None, None)
-        } else if let Some(path) = option("keyFile") {
-            Auth::from_file(Path::new(path))?
-        } else if let Some(token) = password {
-            (Auth::Token(token.to_string()), None)
-        } else {
-            let file = default_credentials().context(
-                "authentication failed: no credentials found. Choose a service account key file, or run: gcloud auth application-default login",
-            )?;
-            Auth::from_file(&file)?
-        };
+        let sign_in = if emulator { SignIn::none() } else { SignIn::choose(option("keyFile"), params.password.as_deref(), SCOPE)? };
         Ok(Self {
             http: client(false)?,
             base,
             emulator,
             project,
-            auth,
-            quota_project,
-            token: Mutex::default(),
+            sign_in,
             location: option("location").map(str::to_string),
             dataset: option("dataset").map(str::to_string),
             max_bytes: Self::max_bytes(config)?,
@@ -269,46 +191,6 @@ impl Api {
         Ok(url)
     }
 
-    async fn bearer(&self) -> Result<Option<String>> {
-        let (url, form) = match &self.auth {
-            Auth::None => return Ok(None),
-            Auth::Token(token) => return Ok(Some(token.clone())),
-            Auth::Account { tokens, .. } | Auth::Person { tokens, .. } => (tokens, &self.auth),
-        };
-        let mut token = self.token.lock().await;
-        if let Some((token, until)) = &*token
-            && Instant::now() < *until
-        {
-            return Ok(Some(token.clone()));
-        }
-        let form: Vec<(&str, String)> = match form {
-            Auth::Account { email, key, key_id, tokens } => {
-                let now = chrono::Utc::now().timestamp();
-                let claims = json!({ "iss": email, "scope": SCOPE, "aud": tokens.as_str(), "iat": now, "exp": now + 3600 });
-                vec![("grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer".into()), ("assertion", key.sign(&claims, key_id.as_deref())?)]
-            }
-            Auth::Person { client_id, client_secret, refresh_token, .. } => vec![
-                ("grant_type", "refresh_token".into()),
-                ("client_id", client_id.clone()),
-                ("client_secret", client_secret.clone()),
-                ("refresh_token", refresh_token.clone()),
-            ],
-            _ => return Ok(None),
-        };
-        let response = self.http.post(url.clone()).form(&form).timeout(CONNECT_TIMEOUT).send().await.map_err(transport_error).context("cannot sign in to Google")?;
-        let status = response.status();
-        let body: Value = response.json().await.unwrap_or_default();
-        let Some(new) = body["access_token"].as_str().filter(|t| status.is_success() && !t.is_empty()) else {
-            let parts: Vec<&str> = [text(&body, "error"), text(&body, "error_description")].into_iter().filter(|p| !p.is_empty()).collect();
-            bail!("authentication failed: {}", if parts.is_empty() { format!("the sign-in server answered {status}") } else { parts.join(": ") });
-        };
-        let seconds = body["expires_in"].as_u64().unwrap_or(3600);
-        // Renewed five minutes early.
-        let usable = if seconds > 600 { seconds - 300 } else { seconds / 2 };
-        *token = Some((new.to_string(), Instant::now() + Duration::from_secs(usable)));
-        Ok(Some(new.to_string()))
-    }
-
     /// One request under the project. `path` segments are encoded.
     async fn call(&self, method: Method, path: &[&str], query: &[(&str, &str)], body: Option<&Value>) -> Result<Value> {
         let mut url = self.base.clone();
@@ -333,10 +215,10 @@ impl Api {
                 None if method == Method::POST => request.header(header::CONTENT_LENGTH, 0),
                 None => request,
             };
-            if let Some(token) = self.bearer().await? {
+            if let Some(token) = self.sign_in.bearer(&self.http).await? {
                 request = request.bearer_auth(token);
             }
-            if let Some(project) = &self.quota_project {
+            if let Some(project) = &self.sign_in.quota_project {
                 request = request.header("x-goog-user-project", project);
             }
             let answer = match request.send().await {
@@ -353,8 +235,8 @@ impl Api {
             match answer {
                 Ok(Ok(value)) if value.is_object() => return Ok(value),
                 Ok(Ok(_)) => bail!("the server's answer is not one of the BigQuery API"),
-                Ok(Err((status, _))) if status == 401 && !renewed && matches!(self.auth, Auth::Account { .. } | Auth::Person { .. }) => {
-                    *self.token.lock().await = None;
+                Ok(Err((status, _))) if status == 401 && !renewed && self.sign_in.renews() => {
+                    self.sign_in.expire().await;
                     renewed = true;
                 }
                 Ok(Err((status, body))) => {
@@ -773,7 +655,7 @@ impl BigQueryConnection {
         for [name, kind] in tables {
             at.insert(name.clone(), meta.relations.len());
             let kind = if kind.contains("VIEW") { RelationKind::View } else { RelationKind::Table };
-            meta.relations.push(RelationMeta { name, kind, description: None, columns: vec![], constraints: vec![] });
+            meta.relations.push(RelationMeta { name, kind, description: None, columns: vec![], constraints: vec![], stats: None });
         }
         for [table, name, nullable, data_type, default] in columns {
             let Some(i) = at.get(&table) else { continue };
@@ -946,6 +828,7 @@ fn relation(table: &Value) -> RelationMeta {
         description: some(&table["description"]),
         columns: columns(fields_of(&table["schema"])),
         constraints: vec![],
+        stats: None,
     };
     let keys = &table["tableConstraints"];
     let primary: Vec<String> = keys["primaryKey"]["columns"].as_array().into_iter().flatten().filter_map(some).collect();
@@ -1161,6 +1044,7 @@ impl Connection for BigQueryConnection {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::google::Auth;
     use crate::jwt::testing::{Reply, Request, plain_pem, reply, serve};
     use omni_core::result::CellValue;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1225,7 +1109,7 @@ mod tests {
         }
         let mut api = Api::new(&ConnectParams { config, password: None }).unwrap();
         api.emulator = false;
-        api.auth = auth;
+        api.sign_in = SignIn::new(auth, None, SCOPE);
         BigQueryConnection { api: Arc::new(api), read_only: false }
     }
 

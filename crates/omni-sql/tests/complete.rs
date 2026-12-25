@@ -14,7 +14,7 @@ fn fk(name: &str, table: &str, column: &str) -> ColumnMeta {
 }
 
 fn table(name: &str, columns: Vec<ColumnMeta>) -> RelationMeta {
-    RelationMeta { name: name.into(), kind: RelationKind::Table, description: None, columns, constraints: vec![] }
+    RelationMeta { name: name.into(), kind: RelationKind::Table, description: None, columns, constraints: vec![], stats: None }
 }
 
 fn catalog() -> Catalog {

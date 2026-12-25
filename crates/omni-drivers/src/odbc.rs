@@ -262,7 +262,7 @@ impl Connection for OdbcConnection {
                             }
                         }
                     }
-                    let relation = RelationMeta { name: r.name, kind: r.kind, description: r.description, columns, constraints: vec![] };
+                    let relation = RelationMeta { name: r.name, kind: r.kind, description: r.description, columns, constraints: vec![], stats: None };
                     match grouped.iter_mut().find(|s| s.name == r.display_schema) {
                         Some(s) => s.relations.push(relation),
                         None => grouped.push(SchemaMeta { name: r.display_schema, relations: vec![relation], functions: vec![] }),

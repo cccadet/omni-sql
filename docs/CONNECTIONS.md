@@ -20,7 +20,7 @@ dialog, and the **⋯** beside it has **Manage…**, **Import…** and **Export�
 The connection dialog walks through:
 
 1. **Database type:** PostgreSQL, MySQL, MariaDB, SQL Server, Oracle, SAP HANA,
-   IBM Db2, SQLite, BigQuery, Snowflake, ClickHouse, Trino, Cassandra, MongoDB,
+   IBM Db2, SQLite, BigQuery, Snowflake, ClickHouse, Trino, Cassandra, MongoDB, Firestore,
    DuckDB (local analysis), S3, Arrow Flight SQL, generic JDBC or ODBC, and databases compatible with
    them: CockroachDB, YugabyteDB, TimescaleDB, Supabase, Neon, TiDB, SingleStore
    and ScyllaDB.

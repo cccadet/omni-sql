@@ -97,7 +97,7 @@ anywhere in the text, ignoring strings, comments and quoted identifiers.
 Side-effecting functions cannot be detected from text, so on PostgreSQL, MySQL
 and MariaDB the statement also runs inside a read-only transaction that is
 always rolled back, and on SQLite it runs on a connection opened read-only.
-On those three, and on BigQuery, Snowflake, ClickHouse, Trino, Cassandra, SAP HANA
+On those three, and on BigQuery, Snowflake, Firestore, ClickHouse, Trino, Cassandra, SAP HANA
 and Db2, it runs on a separate session where the driver refuses writes as well,
 including known functions with effects outside the transaction. TiDB and
 SingleStore have no read-only transaction: the driver's check is their only one.
@@ -129,7 +129,12 @@ Each connection with MCP access also has an **MCP approval** setting
 
 Destructive SQL (`DROP`, `TRUNCATE`, `DELETE`/`UPDATE` without `WHERE`, MongoDB
 deletes and updates without a filter) always shows the dialog, whatever the
-mode. Auto-approved runs appear in the MCP history marked as such.
+mode. So does a Firestore query that lacks its index or may read many documents,
+which Google bills: the dialog says why, and checks again when you choose another
+connection. The same settings as in the editor apply (**Warn before reading this
+many documents** and **Check indexes and size before large queries**); a client
+gets at most 1,000 rows, so with the default limit of 10,000 documents only a
+large `OFFSET` reaches the second warning. Auto-approved runs appear in the MCP history marked as such.
 
 **☰ → MCP server…**, or the MCP state in the status bar, opens the MCP panel: the
 local endpoint's state, the configuration for each client, the HTTP listener and,

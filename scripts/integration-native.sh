@@ -22,7 +22,7 @@ case "${1:-}" in
   --publish) publish=1 ;;
   *) echo "usage: $0 [--publish]" >&2; exit 2 ;;
 esac
-default_engines="clickhouse bigquery snowflake trino cassandra"
+default_engines="clickhouse bigquery snowflake firestore trino cassandra"
 read -r -a engines <<< "${OMNI_SQL_INTEGRATION_ENGINES-$default_engines}"
 
 commit=$(git rev-parse HEAD)
@@ -129,6 +129,7 @@ engine_ready() {
     trino) url=http://127.0.0.1:8085/v1/info ;;
     bigquery) url=http://127.0.0.1:9050/ ;;
     snowflake) url=http://127.0.0.1:8086/ ;;
+    firestore) url=http://127.0.0.1:8087/ ;;
     *) return 0 ;;
   esac
   for _ in $(seq 1 90); do

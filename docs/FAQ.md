@@ -39,8 +39,8 @@ Only for IBM Db2, JDBC and ODBC. The other databases are built in. See
 
 ## What does beta mean beside a database?
 
-It connects and runs queries, but has had less use and testing. BigQuery and
-Snowflake were tested only against emulators, and Neon was not tested. If you use
+It connects and runs queries, but has had less use and testing. BigQuery,
+Snowflake and Firestore were tested only against emulators, and Neon was not tested. If you use
 one of them, [tell us how it went](https://github.com/cccadet/omni-sql/issues/new/choose).
 
 ## Why does Windows warn about the installer?

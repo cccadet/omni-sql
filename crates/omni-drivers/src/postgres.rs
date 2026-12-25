@@ -1243,6 +1243,7 @@ impl Connection for PgConnection {
                     description: rdesc,
                     columns: vec![],
                     constraints: vec![],
+                    stats: None,
                 });
             }
             if let Some(name) = r.get::<_, Option<String>>(4) {

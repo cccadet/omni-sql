@@ -37,8 +37,8 @@ crates/
                             execução de consultas, ResultSet (Arrow), eventos
   omni-drivers              trait Driver + Postgres, MySQL/MariaDB, SQL Server,
                             Oracle, SQLite, ODBC, Flight SQL, MongoDB,
-                            BigQuery, Snowflake, ClickHouse, Trino,
-                            Cassandra, SAP HANA, Db2 (JVM),
+                            BigQuery, Snowflake, Firestore, ClickHouse,
+                            Trino, Cassandra, SAP HANA, Db2 (JVM),
                             JDBC (JVM), DuckDB
   omni-sql                  dialetos, lexer, autocomplete, polyglot-sql
                             (CTE, diagnósticos, editabilidade, formatação)

@@ -20,7 +20,7 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use omni_core::{ConnectionConfig, McpAccess};
+use omni_core::{ConnectionConfig, Dialect, McpAccess, RunWarning};
 use omni_engine::Engine;
 use omni_mcp::transport::{self, HttpServer, LocalServer};
 use omni_mcp::{ActiveTab, ApprovalRequest, CallRecord, Host, OmniSqlMcp, Proposal, ToolError};
@@ -189,9 +189,35 @@ struct ApprovalView {
     suggested: String,
     active: Option<String>,
     selected: String,
+    /// What the check before running found on the selected connection.
+    found: Vec<RunWarning>,
+    /// The check of a connection just picked; Run waits for it.
+    checking: Option<Task<()>>,
 }
 
 impl ApprovalView {
+    fn select(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.selected == id {
+            return;
+        }
+        self.selected = id;
+        self.found.clear();
+        self.checking = None;
+        if self.blocked().is_none() && self.selected_connection().is_some_and(|c| c.dialect == Dialect::Firestore) {
+            let rx = self.engine.preflight(&self.selected, &self.sql, self.limit as usize);
+            self.checking = Some(cx.spawn(async move |this, cx| {
+                let found = rx.await.ok().and_then(Result::ok).unwrap_or_default();
+                this.update(cx, |this, cx| {
+                    this.found = found;
+                    cx.notify();
+                    this.checking.take()
+                })
+                .ok();
+            }));
+        }
+        cx.notify();
+    }
+
     fn selected_connection(&self) -> Option<ConnectionConfig> {
         self.engine.connection(&self.selected).filter(|c| c.mcp_access() != McpAccess::Off)
     }
@@ -243,11 +269,7 @@ impl Render for ApprovalView {
                                 let view = view.clone();
                                 let id = c.id.clone();
                                 menu = menu.item(PopupMenuItem::new(connection_label(&c, cx)).checked(c.id == current).on_click(move |_, _, cx| {
-                                    view.update(cx, |this, cx| {
-                                        this.selected = id.clone();
-                                        cx.notify();
-                                    })
-                                    .ok();
+                                    view.update(cx, |this, cx| this.select(id.clone(), cx)).ok();
                                 }));
                             }
                             menu
@@ -255,6 +277,18 @@ impl Render for ApprovalView {
                 ),
             )
             .children(warnings.into_iter().map(|w| div().text_sm().text_color(cx.theme().warning).child(w)))
+            .children(self.found.iter().enumerate().map(|(i, w)| {
+                let (title, text, detail, url) = crate::query_tab::run_warning_text(w);
+                v_flex()
+                    .gap_1()
+                    .text_sm()
+                    .child(div().text_color(cx.theme().warning).child(format!("{title}. {text}")))
+                    .children(detail.map(|d| div().id(("mcp-warning-detail", i)).max_h(px(100.)).overflow_y_scroll().text_xs().text_color(cx.theme().muted_foreground).child(d)))
+                    .children(url.map(|url| {
+                        h_flex().child(Button::new(("mcp-warning-index", i)).outline().small().label(t("Create index…")).on_click(move |_, _, cx| cx.open_url(&url)))
+                    }))
+            }))
+            .when(self.checking.is_some(), |el| el.child(div().text_sm().text_color(cx.theme().muted_foreground).child(t("Checking…"))))
             .children(blocked.map(|b| div().text_sm().text_color(cx.theme().danger).child(b)))
     }
 }
@@ -290,6 +324,8 @@ pub fn open_approval(engine: Engine, request: ApprovalRequest, active: Option<St
         suggested: request.connection_id.clone(),
         active,
         selected: request.connection_id.clone(),
+        found: request.warnings.clone(),
+        checking: None,
     });
     let reply: Reply<Option<String>> = Rc::new(RefCell::new(Some(reply)));
     let (r1, r2, r3) = (reply.clone(), reply.clone(), reply.clone());
@@ -297,7 +333,7 @@ pub fn open_approval(engine: Engine, request: ApprovalRequest, active: Option<St
         let dialog = dialog.centered();
         let (run, reject, closed) = (r1.clone(), r2.clone(), r3.clone());
         let v = view.clone();
-        let blocked = view.read(cx).blocked().is_some();
+        let blocked = view.read(cx).blocked().is_some() || view.read(cx).checking.is_some();
         dialog
             .title(t("Run SQL from an MCP client?"))
             .w(px(640.))

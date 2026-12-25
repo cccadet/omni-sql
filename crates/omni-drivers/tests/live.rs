@@ -14,6 +14,8 @@ mod clickhouse;
 mod compatible;
 #[path = "live/db2.rs"]
 mod db2;
+#[path = "live/firestore.rs"]
+mod firestore;
 #[path = "live/hana.rs"]
 mod hana;
 #[path = "live/snowflake.rs"]
@@ -143,7 +145,15 @@ async fn sqlserver() {
     let mut c = config(Dialect::SqlServer, "127.0.0.1:1433/master", "sa");
     c.options.insert("trustServerCertificate".into(), OptionValue::Bool(true));
     let sql = "select n, label, cast(amount as decimal(20,2)) as amount, cast(nothing as nvarchar(10)) as nothing from (values (1, N'um', 1.5, NULL), (2, N'dois', 12345678901234.56, NULL), (3, N'três', 0, NULL)) v(n, label, amount, nothing) order by n".to_string();
-    exercise(c, "Omni!2024", &sql, "dbo").await;
+    exercise(c.clone(), "Omni!2024", &sql, "dbo").await;
+    // The editor drops the final `;`, which MERGE requires.
+    let mut c = omni_drivers::driver_for(Dialect::SqlServer).unwrap().connect(&ConnectParams { config: c, password: Some("Omni!2024".into()) }).await.unwrap();
+    let merge = "merge into #m as t using (values (1)) as s (id) on t.id = s.id when not matched then insert (id) values (s.id)";
+    for (sql, rows) in [("create table #m (id int)", None), (merge, Some(1))] {
+        let rs = ResultSet::new(sql);
+        c.execute(sql, &rs, &CancellationToken::new()).await.unwrap_or_else(|e| panic!("{sql}: {e:#}"));
+        assert!(rows.is_none() || rs.rows_affected() == rows, "{sql}: {:?}", rs.rows_affected());
+    }
 }
 
 #[tokio::test]
