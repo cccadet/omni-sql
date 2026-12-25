@@ -63,6 +63,17 @@ libraries in the package (`scripts/third-party-licenses.ps1`) and writes to
 throwaway machine (the release workflow runs it), optionally over an
 installed previous version as its updater would.
 
+### Microsoft Store package
+
+```powershell
+./scripts/package-msix.ps1 -Version 0.31.0
+```
+
+It makes `target/package/store/omni-sql_<version>_x64-store.msix` from the files
+staged above (needs the Windows SDK), and `scripts/test-msix.ps1` tests it on a
+throwaway machine. How the Store version differs and how to submit it:
+[distribution/msix](../distribution/msix/README.md).
+
 ## Updates
 
 The app checks `releases/latest/download/latest.json` 10 seconds after
@@ -72,7 +83,8 @@ beta versions" in Settings it also reads
 in the status bar; it downloads the installer, checks its minisign signature
 against the key built into the app and runs it with `/P /UPDATE /R`. The
 manifest format, the key and the installer flags are the previous (Tauri)
-app's, so v0.28 installs update to the native app. Only Windows has updates;
+app's, so v0.28 installs update to the native app. The Microsoft Store updates its
+own version, which makes no checks. Only Windows has updates;
 macOS installs of v0.28 stay on it.
 
 ## Releases
@@ -83,7 +95,8 @@ macOS installs of v0.28 stay on it.
   builds and tests the installer (also as an update over v0.28.0), signs it
   with the `TAURI_SIGNING_PRIVATE_KEY` secret, checks the signature with the
   app's key, publishes the release with `latest.json` and `SHA256SUMS`, and
-  submits the WinGet update (`WINGET_TOKEN`).
+  submits the WinGet update (`WINGET_TOKEN`). The Store package, in the
+  `store-package` artifact, is submitted by hand.
 - `vX.Y.Z-beta.N`: a commit of `develop` with green CI and the database
   integration published for it; a prerelease, and its `latest.json` goes to
   the `beta-channel` release.

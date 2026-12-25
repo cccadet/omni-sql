@@ -137,8 +137,15 @@ impl McpService {
         }
     }
 
-    /// The command a STDIO client starts: this executable.
+    /// The command a STDIO client starts: this executable, or the alias that
+    /// Windows keeps for the Store version, whose own folder has the version
+    /// in its name and changes with each update.
     pub fn command() -> String {
+        if crate::update::from_store()
+            && let Some(local) = dirs::data_local_dir()
+        {
+            return local.join("Microsoft").join("WindowsApps").join("omni-sql.exe").display().to_string();
+        }
         std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "omni-sql".into())
     }
 

@@ -30,7 +30,7 @@ pub fn default_path() -> PathBuf {
     if let Ok(p) = std::env::var("OMNI_SQL_ANALYSIS_DB") {
         return PathBuf::from(p);
     }
-    dirs_data().join("omni-sql").join("analysis").join("local.duckdb")
+    omni_core::paths::data_dir().unwrap_or_else(|| PathBuf::from(".")).join("omni-sql").join("analysis").join("local.duckdb")
 }
 
 /// The previous app's `local.duckdb` (Tauri's app data folder), copied on
@@ -39,11 +39,7 @@ pub fn legacy_path() -> PathBuf {
     if let Ok(p) = std::env::var("OMNI_SQL_LEGACY_ANALYSIS_DB") {
         return PathBuf::from(p);
     }
-    dirs_data().join("dev.omnisql").join("analysis").join("local.duckdb")
-}
-
-fn dirs_data() -> PathBuf {
-    dirs::data_dir().unwrap_or_else(|| PathBuf::from("."))
+    dirs::data_dir().unwrap_or_else(|| PathBuf::from(".")).join("dev.omnisql").join("analysis").join("local.duckdb")
 }
 
 /// The delimiter of a CSV file: the one of `;`, tab and `,` its header uses most.

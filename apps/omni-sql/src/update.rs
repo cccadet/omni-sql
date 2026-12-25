@@ -226,10 +226,19 @@ pub async fn download(update: &Update, dir: &Path, progress: impl Fn(u8)) -> Res
     Ok(path)
 }
 
-/// Checks run in release builds on Windows, the platform releases ship for.
+/// The Microsoft Store installed this copy, and updates it.
+pub fn from_store() -> bool {
+    omni_core::paths::package_family().is_some()
+}
+
+/// Checks run in release builds on Windows, the platform releases ship for,
+/// except in the Microsoft Store version.
 /// `OMNI_SQL_UPDATE_CHECK=1` turns them on in a development build (to test
 /// the flow), `0` turns them off.
 pub fn enabled() -> bool {
+    if from_store() {
+        return false;
+    }
     match std::env::var("OMNI_SQL_UPDATE_CHECK").as_deref() {
         Ok("1") => cfg!(windows),
         Ok("0") => false,

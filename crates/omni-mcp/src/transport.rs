@@ -149,7 +149,7 @@ pub fn default_endpoint_file() -> PathBuf {
     if let Some(path) = std::env::var_os("OMNI_SQL_MCP_ENDPOINT") {
         return PathBuf::from(path);
     }
-    dirs::data_dir().unwrap_or_else(std::env::temp_dir).join("omni-sql").join("mcp-endpoint.json")
+    omni_core::paths::data_dir().unwrap_or_else(std::env::temp_dir).join("omni-sql").join("mcp-endpoint.json")
 }
 
 fn write_private(path: &Path, contents: &[u8]) -> Result<()> {
