@@ -1,6 +1,7 @@
 # Installation
 
-omni-sql is packaged for **Windows 10/11 x64**. The quickest way is
+omni-sql is packaged for **Windows 10/11 x64**. Get it from the
+[Microsoft Store](https://apps.microsoft.com/detail/9PF4NQLD6DF6), or with
 [WinGet](https://learn.microsoft.com/windows/package-manager/winget/):
 
 ```powershell
@@ -18,6 +19,16 @@ client. Generic JDBC and ODBC connections still need their database drivers
 
 Linux and macOS are not packaged; you can build the app from source
 ([Building](BUILDING.md)). macOS installs of v0.28 stay on that version.
+
+## Microsoft Store
+
+Microsoft signs this version, so Windows does not warn about it, and the Store
+updates it. It has no beta versions.
+
+It keeps its own connections, tabs and history, apart from an installed or portable
+copy. To move your connections to it,
+[export them](CONNECTIONS.md#export-and-import) from the other copy; passwords are not
+exported. **Uninstalling the Store version deletes its data.**
 
 ## Installer and portable copy
 
@@ -51,7 +62,8 @@ first start shows the `mcpServers` entry to use (see [MCP](MCP.md)).
 ## Where data is stored
 
 Connections and passwords are shared between an installed and a portable copy
-on the same account. On Windows:
+on the same account. The Microsoft Store version keeps the first three in
+`%LOCALAPPDATA%\Packages\<its package>\LocalState\omni-sql` instead. On Windows:
 
 | Data | Location |
 | --- | --- |
