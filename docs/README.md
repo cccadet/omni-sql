@@ -8,7 +8,7 @@ also read fine here on GitHub.
 
 | Guide | What it covers |
 | --- | --- |
-| [Installation](INSTALL.md) | WinGet, installer and portable copy, upgrading from v0.28, beta versions, data locations |
+| [Installation](INSTALL.md) | Microsoft Store, WinGet, installer and portable copy, upgrading from v0.28, beta versions, data locations |
 | [Getting started](GETTING-STARTED.md) | From a file or a connection to your first query |
 | [SQL editor](SQL-EDITOR.md) | Running SQL, completion, CTE preview, templates, results and plans |
 | [Connections](CONNECTIONS.md) | Switcher, folders, environments, export and import |
