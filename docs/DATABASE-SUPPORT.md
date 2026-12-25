@@ -14,6 +14,7 @@
 | Trino | Beta | HTTP protocol, one catalog per connection. See [Trino](#trino). |
 | BigQuery | Beta | REST API, tested against an emulator. See [BigQuery](#bigquery). |
 | Snowflake | Beta | SQL API, tested against an emulator. See [Snowflake](#snowflake). |
+| Firestore | Beta | REST API, read-only, tested against an emulator. See [Firestore](#firestore). |
 | Cassandra, ScyllaDB | Beta | CQL through the `scylla` driver. See [Cassandra and ScyllaDB](#cassandra-and-scylladb). |
 | SAP HANA | Beta | Native protocol, no SAP client needed. See [SAP HANA](#sap-hana). |
 | IBM Db2 (LUW) | Beta | IBM's JDBC driver, which you provide, in the JVM. See [IBM Db2](#ibm-db2). |
@@ -67,6 +68,53 @@ read-only MCP access, their driver itself refuses statements that write.
   reads, not for the rows shown. With a limit such as `10 GB`, BigQuery refuses
   a query that would read more.
 - **API address:** only for an emulator.
+
+### Firestore
+
+Reads Google Cloud Firestore (Firebase) in Native mode, Standard edition.
+
+- **Project:** the Firebase or Google Cloud project id.
+- **Service account key:** a `.json` key file; only its path is saved. Leave it
+  empty to use the sign-in of the `gcloud` tool on this computer. The account
+  needs the role Cloud Datastore Viewer.
+- **Database:** empty for `(default)`.
+- **API address:** only for an emulator, such as `http://localhost:8080`.
+
+Write one `SELECT` over one collection:
+
+```sql
+SELECT name, address.city AS city FROM users
+WHERE active = true AND created_at >= TIMESTAMP '2026-01-01' ORDER BY created_at DESC LIMIT 50
+```
+
+- `__name__` is the document's id.
+- `FROM "users/alice/orders"` reads a subcollection and `FROM "*/orders"` every
+  collection named `orders`.
+- Filters: comparisons, `AND`, `OR`, `NOT`, `IN`, `BETWEEN`, `IS NULL`,
+  `LIKE 'prefix%'` and `ARRAY_CONTAINS(field, value)`. Quote a field whose name
+  has dots or spaces.
+- `COUNT(*)`, `SUM` and `AVG` work over the whole result. There is no `JOIN`,
+  `GROUP BY`, `DISTINCT`, `MIN` or `MAX`; use **Analyze locally** on the result.
+- `ORDER BY` leaves out the documents without that field, and `IS NULL` finds
+  only fields saved as null, not missing ones. Text never equals a timestamp.
+- A result keeps at most 100,000 documents or 16 MB.
+
+**Reads and cost.** Google charges for each document read, so omni-sql reads only
+when you ask:
+
+| Action | Reads |
+| --- | --- |
+| Connect and list the collections | About 1 |
+| Open a collection in the explorer for the first time | Up to 20 documents, to find its fields |
+| Run a query | The documents shown, plus one; never more than **Row limit** plus one, except for `OFFSET`, whose skipped documents are charged too |
+| Check whether a query that combines fields has its index | 1, once per kind of query |
+| Check the size of a query that could pass the warning limit | 1 per 1,000 documents, up to the limit (10 for 10,000) |
+| **Update statistics** on a collection | 1 per 1,000 documents, plus up to 20 |
+
+The warning appears before the query runs and lets you run it anyway, add a
+`LIMIT` or cancel. A missing index comes with Google's link to create it. Set the
+limit in **Warn before reading this many documents**, or clear **Check indexes and
+size before large queries** to never spend reads on checks.
 
 ### Snowflake
 

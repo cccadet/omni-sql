@@ -20,7 +20,7 @@ use omni_engine::Engine;
 type OnSaved = Rc<dyn Fn(String, &mut Window, &mut App)>;
 
 /// Dialects with a native driver today.
-const SUPPORTED: [Dialect; 19] = [
+const SUPPORTED: [Dialect; 20] = [
     Dialect::Postgres,
     Dialect::MySql,
     Dialect::MariaDb,
@@ -35,6 +35,7 @@ const SUPPORTED: [Dialect; 19] = [
     Dialect::Trino,
     Dialect::Cassandra,
     Dialect::MongoDb,
+    Dialect::Firestore,
     Dialect::Odbc,
     Dialect::Jdbc,
     Dialect::FlightSql,
@@ -65,6 +66,12 @@ fn extras(d: Dialect) -> &'static [Extra] {
             extra("location", n("Location"), n("e.g. US or southamerica-east1 (optional)")),
             extra("maximumBytesBilled", n("Maximum bytes billed per query"), n("e.g. 10 GB (optional)")),
             extra("apiEndpoint", n("API address"), n("empty for Google; an emulator is http://localhost:9050")),
+        ] },
+        Dialect::Firestore => const { &[
+            Extra { file: true, ..extra("keyFile", n("Service account key (.json)"), n("empty to use the gcloud sign-in of this computer")) },
+            extra("database", n("Database"), "(default)"),
+            extra("warnReads", n("Warn before reading this many documents"), "10000"),
+            extra("apiEndpoint", n("API address"), n("empty for Google; an emulator is http://localhost:8080")),
         ] },
         Dialect::Snowflake => const { &[
             Extra { file: true, ..extra("privateKeyFile", n("Private key (.p8)"), n("empty to sign in with a token as the password")) },
@@ -119,6 +126,8 @@ pub struct ConnectionDialog {
     driver_class: Entity<InputState>,
     encrypt: bool,
     trust_cert: bool,
+    /// Firestore: checks before a query may read (`costChecks`).
+    cost_checks: bool,
     /// SQLite: open the file read-only (`readOnly`).
     read_only: bool,
     /// `mcpAccess` (off/read/write) and `mcpApproval` (ask/autoRead/auto).
@@ -379,6 +388,7 @@ impl ConnectionDialog {
             tls: c.option_bool("tls").unwrap_or(false),
             encrypt: c.option_bool("encrypt").unwrap_or(true),
             trust_cert: c.option_bool("trustServerCertificate").unwrap_or(false),
+            cost_checks: c.option_bool("costChecks").unwrap_or(true),
             read_only: c.option_bool("readOnly").unwrap_or(false),
             mcp_access: match c.mcp_access() {
                 McpAccess::Off => "off",
@@ -649,7 +659,7 @@ impl ConnectionDialog {
             Dialect::Jdbc => "jdbc:vendor://host:port/database".to_string(),
             Dialect::FlightSql => t("grpc://host:32010  or  grpc+tls://host:443").to_string(),
             Dialect::DuckDb => String::new(),
-            Dialect::BigQuery => t("project id, e.g. my-project-123").to_string(),
+            Dialect::BigQuery | Dialect::Firestore => t("project id, e.g. my-project-123").to_string(),
             Dialect::Snowflake => t("account, e.g. myorg-myaccount").to_string(),
             d => tr!("host:{port}/database  or  {scheme}://…", port = d.default_port().unwrap_or(0), scheme = if d == Dialect::Postgres { "postgres" } else { "mysql" }),
         };
@@ -778,7 +788,7 @@ impl ConnectionDialog {
             return Err(match self.dialect {
                 Dialect::Sqlite => t("Choose a database file."),
                 Dialect::Jdbc => t("Enter the JDBC URL."),
-                Dialect::BigQuery => t("Enter the project."),
+                Dialect::BigQuery | Dialect::Firestore => t("Enter the project."),
                 Dialect::Snowflake => t("Enter the account."),
                 _ => t("Enter the server address."),
             }
@@ -793,6 +803,13 @@ impl ConnectionDialog {
         if self.dialect == Dialect::SqlServer {
             c.options.insert("encrypt".into(), OptionValue::Bool(self.encrypt));
             c.options.insert("trustServerCertificate".into(), OptionValue::Bool(self.trust_cert));
+        }
+        c.options.remove("costChecks");
+        if self.dialect == Dialect::Firestore {
+            c.options.insert("costChecks".into(), OptionValue::Bool(self.cost_checks));
+            if c.option_str("warnReads").is_some_and(|n| !n.parse::<u64>().is_ok_and(|n| n > 0)) {
+                return Err(t("The number of documents to warn from must be a whole number above zero.").into());
+            }
         }
         if self.dialect == Dialect::Sqlite && self.read_only {
             c.options.insert("readOnly".into(), OptionValue::Bool(true));
@@ -1246,7 +1263,7 @@ impl Render for ConnectionDialog {
                         Dialect::Jdbc => t("JDBC URL"),
                         Dialect::MongoDb => t("Connection string"),
                         Dialect::Odbc => t("DSN or connection string"),
-                        Dialect::BigQuery => t("Project"),
+                        Dialect::BigQuery | Dialect::Firestore => t("Project"),
                         Dialect::Snowflake => t("Account"),
                         _ => t("Server"),
                     },
@@ -1293,14 +1310,23 @@ impl Render for ConnectionDialog {
             .when(dialect == Dialect::BigQuery, |el| {
                 el.child(muted(t("Google charges for the bytes a query reads, not for the rows shown. The limit refuses a query that would read more.")))
             })
+            .when(dialect == Dialect::Firestore, |el| {
+                el.child(
+                    Checkbox::new("cost-checks").label(t("Check indexes and size before large queries")).checked(self.cost_checks).on_click(cx.listener(|this, checked: &bool, _, cx| {
+                        this.cost_checks = *checked;
+                        cx.notify();
+                    })),
+                )
+                .child(muted(t("Google charges for each document read. Connecting only lists the collections; the checks cost from 1 to about 10 reads and are kept for a while. This connection only reads.")))
+            })
             .when(dialect == Dialect::Snowflake, |el| {
                 el.child(muted(t("With a private key, the password field takes the key's passphrase, if it has one.")))
             })
             .when(dialect == Dialect::Db2, |el| {
                 el.child(muted(t("Db2 uses IBM's JDBC driver, which you download from IBM. It runs in Java 21 or later, started when the connection is first used.")))
             })
-            // BigQuery signs in with the key file or gcloud.
-            .when(!matches!(dialect, Dialect::Sqlite | Dialect::DuckDb | Dialect::BigQuery), |el| {
+            // BigQuery and Firestore sign in with the key file or gcloud.
+            .when(!matches!(dialect, Dialect::Sqlite | Dialect::DuckDb | Dialect::BigQuery | Dialect::Firestore), |el| {
                 let (user, password) = match dialect {
                     Dialect::S3 => (t("Access key ID"), t("Secret access key")),
                     Dialect::Snowflake => (t("User"), t("Token or key passphrase")),
@@ -1349,7 +1375,7 @@ impl Render for ConnectionDialog {
                         ))),
                 )
             })
-            .when(!matches!(dialect, Dialect::DuckDb | Dialect::S3 | Dialect::Sqlite), |el| el.child(self.render_schemas(cx)))
+            .when(!matches!(dialect, Dialect::DuckDb | Dialect::S3 | Dialect::Sqlite | Dialect::Firestore), |el| el.child(self.render_schemas(cx)))
     }
 }
 

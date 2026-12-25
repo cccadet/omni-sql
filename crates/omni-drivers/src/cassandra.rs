@@ -807,7 +807,7 @@ impl Connection for CassandraConnection {
                 })
                 .collect();
             let constraints = if primary.is_empty() { vec![] } else { vec![ConstraintMeta { name: "PRIMARY".into(), kind: ConstraintKind::Primary, columns: primary }] };
-            schema.relations.push(RelationMeta { name: key.1, kind, description: Some(cell(&mut r, 2)).filter(|c| !c.is_empty()), columns, constraints });
+            schema.relations.push(RelationMeta { name: key.1, kind, description: Some(cell(&mut r, 2)).filter(|c| !c.is_empty()), columns, constraints, stats: None });
         }
         match self.functions(&filter).await {
             Ok(functions) => {

@@ -153,6 +153,13 @@ fn short_type(t: &str) -> String {
     replaced.unwrap_or_else(|| t.to_string())
 }
 
+/// A table's name as its database takes it in SQL.
+fn table_name(dialect: Dialect, schema: &str, rel: &str) -> String {
+    let d = omni_sql::SqlDialect::get(dialect);
+    // A Firestore connection reads one database.
+    if dialect == Dialect::Firestore { d.ident(rel, true) } else { format!("{}.{}", d.ident(schema, true), d.ident(rel, true)) }
+}
+
 fn id(parts: &[&str]) -> SharedString {
     parts.join(&SEP.to_string()).into()
 }
@@ -166,6 +173,8 @@ pub struct Explorer {
     expanded: HashSet<SharedString>,
     collapsed: HashSet<SharedString>,
     loading: HashSet<String>,
+    /// Collections whose fields are being read (Firestore), by their id.
+    sampling: HashSet<SharedString>,
     datasets: Vec<omni_engine::omni_analysis::DatasetRef>,
     analysis_open: bool,
     /// Objects shown per category list (its id), past the first page.
@@ -182,12 +191,13 @@ impl Explorer {
         let tree = cx.new(|cx| TreeState::new(cx));
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder(t("Search tables, columns…")));
         let subs = vec![
-            cx.subscribe(&tree, |this, _, event: &TreeEvent, cx| {
+            cx.subscribe_in(&tree, window, |this, _, event: &TreeEvent, window, cx| {
                 match event {
                     TreeEvent::Expanded(id) => {
                         this.collapsed.remove(id);
                         this.expanded.insert(id.clone());
                         if matches!(parse(id), Node::Relation(..)) {
+                            this.sample(id.clone(), window, cx);
                             this.rebuild(cx);
                         }
                     }
@@ -213,6 +223,7 @@ impl Explorer {
             expanded: HashSet::new(),
             collapsed: HashSet::new(),
             loading: HashSet::new(),
+            sampling: HashSet::new(),
             datasets: vec![],
             analysis_open: false,
             limits: HashMap::new(),
@@ -255,6 +266,7 @@ impl Explorer {
             let single = catalog.schemas.len() == 1;
             for s in &catalog.schemas {
                 let sid = id(&["s", &c.id, &s.name]);
+                let schema_name = &s.name;
                 let matches = |name: &str, cols: &[omni_core::ColumnMeta]| {
                     filter.is_empty() || name.to_lowercase().contains(&filter) || cols.iter().any(|col| col.name.to_lowercase().contains(&filter))
                 };
@@ -274,13 +286,28 @@ impl Explorer {
                             // column with its key badge and its type on the right. The
                             // label carries name, type and key, split when drawn.
                             let cols: Vec<TreeItem> = if open {
-                                let heading = TreeItem::new(id(&["h", &c.id, &s.name, &r.name]), tr!("COLUMNS ({count})", count = r.columns.len())).disabled(true);
-                                std::iter::once(heading)
+                                let label = if self.sampling.contains(&rid) { t("Loading fields…").to_string() } else { tr!("COLUMNS ({count})", count = r.columns.len()) };
+                                let heading = TreeItem::new(id(&["h", &c.id, &s.name, &r.name]), label).disabled(true);
+                                let stats = r.stats.as_ref().map(|s| {
+                                    let date = chrono::DateTime::from_timestamp_millis(s.counted_at).map(|d| d.with_timezone(&chrono::Local).format("%Y-%m-%d").to_string()).unwrap_or_default();
+                                    tr!("≈ {count} documents · {date}", count = s.rows, date = date)
+                                });
+                                let stats = stats.map(|label| TreeItem::new(id(&["h", &c.id, &s.name, &r.name, "rows"]), label).disabled(true));
+                                let indexes = r.stats.as_ref().map(|s| {
+                                    let label = s.indexes.as_ref().map_or_else(|| t("Indexes not available").to_string(), |i| tr!("COMPOSITE INDEXES ({count})", count = i.len()));
+                                    let heading = TreeItem::new(id(&["h", &c.id, schema_name, &r.name, "indexes"]), label).disabled(true);
+                                    let rows = s.indexes.iter().flatten().map(|i| TreeItem::new(id(&["i", &c.id, schema_name, &r.name, &i.name]), format!("{}{SEP}{SEP}", i.columns.join(", "))));
+                                    std::iter::once(heading).chain(rows).collect::<Vec<_>>()
+                                });
+                                stats
+                                    .into_iter()
+                                    .chain(std::iter::once(heading))
                                     .chain(r.columns.iter().map(|col| {
                                         let key = if col.is_primary_key { "PK" } else if col.foreign_key_to.is_some() { "FK" } else { "" };
                                         let label = format!("{}{SEP}{}{SEP}{key}", col.name, col.data_type);
                                         TreeItem::new(id(&["k", &c.id, &s.name, &r.name, &col.name]), label)
                                     }))
+                                    .chain(indexes.into_iter().flatten())
                                     .collect()
                             } else {
                                 vec![]
@@ -320,6 +347,52 @@ impl Explorer {
         }
         self.tree.update(cx, |t, cx| t.set_items(items, cx));
         cx.notify();
+    }
+
+    /// Reads the fields of a Firestore collection opened for the first time.
+    fn sample(&mut self, rid: SharedString, window: &mut Window, cx: &mut Context<Self>) {
+        let Node::Relation(c, s, r, _) = parse(&rid) else { return };
+        let unknown = || Some(self.engine.catalog(&c).schemas.iter().find(|x| x.name == s)?.relations.iter().find(|x| x.name == r)?.columns.is_empty());
+        if self.engine.connection(&c).is_none_or(|x| x.dialect != Dialect::Firestore) || unknown() != Some(true) || !self.sampling.insert(rid.clone()) {
+            return;
+        }
+        let rx = self.engine.sample_columns(&c, &s, &r);
+        cx.spawn_in(window, async move |this, cx| {
+            let result = rx.await;
+            this.update_in(cx, |this, window, cx| {
+                this.sampling.remove(&rid);
+                this.rebuild(cx);
+                if let Ok(Err(e)) = result {
+                    window.push_notification(format!("{r}: {e:#}"), cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Counts a collection and reads its fields and indexes again.
+    fn update_statistics(&mut self, rid: SharedString, window: &mut Window, cx: &mut Context<Self>) {
+        let Node::Relation(c, s, r, _) = parse(&rid) else { return };
+        if !self.sampling.insert(rid.clone()) {
+            return;
+        }
+        self.rebuild(cx);
+        let rx = self.engine.update_statistics(&c, &s, &r);
+        cx.spawn_in(window, async move |this, cx| {
+            let result = rx.await;
+            this.update_in(cx, |this, window, cx| {
+                this.sampling.remove(&rid);
+                this.rebuild(cx);
+                match result {
+                    Ok(Ok(rows)) => window.push_notification(tr!("{name}: {count} documents", name = r, count = rows), cx),
+                    Ok(Err(e)) => window.push_notification(format!("{r}: {e:#}"), cx),
+                    Err(_) => {}
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     pub fn refresh(&mut self, conn: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -597,8 +670,7 @@ impl Explorer {
     }
 
     fn select_sql(dialect: Dialect, schema: &str, rel: &str) -> String {
-        let q = |s: &str| omni_sql::SqlDialect::get(dialect).ident(s, true);
-        let target = format!("{}.{}", q(schema), q(rel));
+        let target = table_name(dialect, schema, rel);
         match dialect {
             Dialect::MongoDb => serde_json::to_string_pretty(
                 &serde_json::json!({ "database": schema, "collection": rel, "operation": "find", "filter": {} }),
@@ -671,8 +743,7 @@ impl Explorer {
     fn insert_name(&mut self, node_id: &str, cx: &mut Context<Self>) {
         let Node::Relation(c, s, r, _) = parse(node_id) else { return };
         let dialect = self.engine.connection(&c).map_or(Dialect::Postgres, |x| x.dialect);
-        let d = omni_sql::SqlDialect::get(dialect);
-        cx.emit(ExplorerEvent::InsertText(format!("{}.{}", d.ident(&s, true), d.ident(&r, true))));
+        cx.emit(ExplorerEvent::InsertText(table_name(dialect, &s, &r)));
     }
 
     /// Opens a local dataset in a new tab of the DuckDB connection.
@@ -991,7 +1062,8 @@ impl Render for Explorer {
                                 let sql = Explorer::select_sql(dialect, &s, &r);
                                 let (v1, v2) = (view.clone(), view.clone());
                                 let (c1, c2, s2, r1, r2) = (c.clone(), c.clone(), s.clone(), r.clone(), r.clone());
-                                let qualified = format!("{}.{}", omni_sql::SqlDialect::get(dialect).ident(&s, true), omni_sql::SqlDialect::get(dialect).ident(&r, true));
+                                let qualified = table_name(dialect, &s, &r);
+                                let (v4, rid) = (view.clone(), entry.item().id.clone());
                                 // A dataset: a table of the DuckDB connection, or under `local` in an S3 one.
                                 let dataset = (dialect == Dialect::DuckDb || (dialect == Dialect::S3 && s == "local")).then(|| r.clone());
                                 let v3 = view.clone();
@@ -1003,10 +1075,17 @@ impl Render for Explorer {
                                         v3.update(cx, |this, cx| this.drop_dataset(relation.clone(), window, cx)).ok();
                                     }))
                                 })
-                                .item(PopupMenuItem::new(t("Show DDL")).on_click(move |_, window, cx| {
-                                    let kind = if kind == RelationKind::View { DefinitionKind::View } else { DefinitionKind::Table };
-                                    v2.update(cx, |this, cx| this.show_definition(c2.clone(), kind, s2.clone(), r2.clone(), window, cx)).ok();
-                                }))
+                                .when(dialect != Dialect::Firestore, |menu| {
+                                    menu.item(PopupMenuItem::new(t("Show DDL")).on_click(move |_, window, cx| {
+                                        let kind = if kind == RelationKind::View { DefinitionKind::View } else { DefinitionKind::Table };
+                                        v2.update(cx, |this, cx| this.show_definition(c2.clone(), kind, s2.clone(), r2.clone(), window, cx)).ok();
+                                    }))
+                                })
+                                .when(dialect == Dialect::Firestore, |menu| {
+                                    menu.item(PopupMenuItem::new(t("Update statistics")).on_click(move |_, window, cx| {
+                                        v4.update(cx, |this, cx| this.update_statistics(rid.clone(), window, cx)).ok();
+                                    }))
+                                })
                                 .item(PopupMenuItem::new(t("Copy name")).on_click(move |_, _, cx| {
                                     cx.write_to_clipboard(ClipboardItem::new_string(qualified.clone()));
                                 }))
@@ -1114,6 +1193,14 @@ mod tests {
         assert_eq!(groups[1].2, ["s3://b/lake/main/items", "s3://b/lake/main/orders", "s3://b/lake/sales/x"]);
         let fixture = group_ducklake(&["s3://omni-test/ducklake/data/main/orders".to_string()]);
         assert_eq!(fixture[0].1, "s3://omni-test/ducklake/data");
+    }
+
+    #[test]
+    fn firestore_collections_go_without_the_database() {
+        use super::{table_name, Dialect};
+        assert_eq!(table_name(Dialect::Firestore, "(default)", "users"), "users");
+        assert_eq!(table_name(Dialect::Firestore, "(default)", "my-users"), "\"my-users\"");
+        assert_eq!(table_name(Dialect::Postgres, "public", "users"), "public.users");
     }
 
     #[test]

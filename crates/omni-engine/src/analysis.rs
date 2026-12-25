@@ -287,6 +287,7 @@ fn dataset_relations(data: &DataEngine, workspace: &str) -> Result<Vec<RelationM
             kind: RelationKind::Table,
             columns: d.columns.iter().map(|c| column(&c.name, &c.data_type)).collect(),
             constraints: Vec::new(),
+            stats: None,
         })
         .collect())
 }
@@ -611,6 +612,7 @@ impl Connection for S3Connection {
                 description: Some(format!("{} · {}", format_name(t.format), t.uri)),
                 columns: Vec::new(),
                 constraints: Vec::new(),
+                stats: None,
             });
         }
         let mut out: Vec<SchemaMeta> = schemas.into_iter().map(|(name, relations)| SchemaMeta { name, relations, functions: Vec::new() }).collect();

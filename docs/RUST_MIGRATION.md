@@ -311,6 +311,20 @@ Falta testar com um Dremio real: os testes usam o GizmoSQL (DuckDB).
   não validam credenciais; Supabase é testado pela imagem do Postgres deles, e
   o Neon não tem imagem.
 
+### Firestore (decidido e feito em 2026-12-25)
+
+- **API REST (`reqwest`), somente leitura**, edição Standard. O login do Google
+  é o do BigQuery (`google.rs`). O SQL vira `StructuredQuery` em
+  `omni-sql/src/firestore.rs`; o que a API não faz é recusado com o motivo.
+- **Custo por documento lido:** conectar só lista coleções. Campos vêm de 20
+  documentos ao abrir a coleção, ou de graça de um `SELECT *`; a contagem só com
+  **Atualizar estatísticas**. Tudo fica no cache e sobrevive ao refresh.
+- **Avisos antes de rodar** (`Connection::preflight`): índice ausente, por um
+  Explain sem execução, e leitura grande, por um `COUNT` limitado. A checagem
+  nunca impede a consulta e pode ser desligada (`costChecks`, `warnReads`).
+- **Limite dos testes:** o emulador não exige índices, não os lista e não
+  devolve plano; isso só foi testado contra respostas simuladas.
+
 ## Testes
 
 - Os testes Node atuais servem de oráculo de comportamento durante o port e

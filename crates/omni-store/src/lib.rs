@@ -307,6 +307,17 @@ impl Store {
         Ok(())
     }
 
+    /// Saves details learned about a cached catalog, which stays as old as it was.
+    pub fn update_metadata(&self, connection_id: &str, schemas: &[SchemaMeta]) -> Result<()> {
+        let mut db = self.db.lock();
+        let tx = db.transaction()?;
+        for s in schemas {
+            tx.execute("UPDATE metadata SET payload_json = ?3 WHERE connection_id = ?1 AND schema = ?2", params![connection_id, s.name, serde_json::to_string(s)?])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn metadata(&self, connection_id: &str) -> Result<(Vec<SchemaMeta>, Option<i64>)> {
         let db = self.db.lock();
         let mut st = db.prepare(
@@ -542,6 +553,7 @@ mod tests {
                     fields: vec![],
                 }],
                 constraints: vec![],
+                stats: None,
             }],
             functions: vec![],
         };

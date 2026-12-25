@@ -48,6 +48,8 @@ const EDIT_SESSION: &str = "__omni_edit__";
 const MCP_SESSION: &str = "__omni_mcp__";
 /// MCP's read-only statements, where the driver itself refuses writes.
 const MCP_READ_SESSION: &str = "__omni_mcp_read__";
+/// How long the checks before a run may hold it back.
+const PREFLIGHT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 /// Setting with the DuckDB memory limit (MB) the user chose.
 const MEMORY_LIMIT_SETTING: &str = "analysis.memoryLimitMb";
 /// Memory limits offered for local analysis, in MB.
@@ -300,9 +302,31 @@ fn default_schemas(config: &ConnectionConfig) -> Vec<String> {
         // catalog/schema
         Dialect::Trino => omni_drivers::endpoint::parse_host_endpoint(&config.endpoint).database.and_then(|d| Some(d.split_once('/')?.1.to_string())).into_iter().collect(),
         Dialect::BigQuery => config.option_str("dataset").map(str::to_string).into_iter().collect(),
+        Dialect::Firestore => vec![config.option_str("database").map(str::trim).filter(|d| !d.is_empty()).unwrap_or("(default)").to_string()],
         Dialect::Snowflake => vec![config.option_str("schema").unwrap_or("PUBLIC").to_string()],
         Dialect::Hana | Dialect::Db2 => vec![config.option_str("schema").map_or_else(|| config.user.to_uppercase(), str::to_string)],
         _ => vec![],
+    }
+}
+
+/// The root collection whose every field `sql` shows, without a filter, as
+/// the catalog has it.
+fn learned_relation<'a>(catalog: &'a Catalog, sql: &str) -> Option<(&'a str, &'a RelationMeta)> {
+    let q = omni_sql::firestore_query(sql).ok().filter(|q| q.shows_all_fields())?;
+    let schema = catalog.schemas.first()?;
+    Some((&schema.name, schema.relations.iter().find(|r| r.name == q.collection)?))
+}
+
+/// Carries the columns and counts read for each table into a new listing.
+fn keep_learned(new: &mut [SchemaMeta], old: &[SchemaMeta]) {
+    for schema in new {
+        let Some(old) = old.iter().find(|s| s.name == schema.name) else { continue };
+        for r in &mut schema.relations {
+            if let Some(old) = old.relations.iter().find(|o| o.name == r.name) {
+                r.columns = old.columns.clone();
+                r.stats = old.stats.clone();
+            }
+        }
     }
 }
 
@@ -620,9 +644,10 @@ impl Engine {
             let e = this.entry(&id)?;
             let params = this.params(&e)?;
             let schemas_filter = params.config.schemas.clone();
+            let params_dialect = params.config.dialect;
             let mut guard = this.ensure(params.clone(), &e.meta).await?;
             let conn = guard.as_mut().unwrap();
-            let (meta, notes) = match conn.introspect(&schemas_filter).await {
+            let (mut meta, notes) = match conn.introspect(&schemas_filter).await {
                 Ok(m) => (m, conn.catalog_notes()),
                 Err(err) => {
                     // A dropped connection: reconnect once.
@@ -634,6 +659,10 @@ impl Engine {
                 }
             };
             *e.notes.write() = notes;
+            if params_dialect == Dialect::Firestore {
+                // Its listing has no fields, and reading them again costs.
+                keep_learned(&mut meta, &e.catalog.read().schemas);
+            }
             let count = meta.iter().map(|s| s.relations.len()).sum();
             this.store.save_metadata(&id, &meta)?;
             let (all, synced) = this.store.metadata(&id)?;
@@ -641,6 +670,103 @@ impl Engine {
             *e.synced_at.write() = synced;
             Ok(count)
         })
+    }
+
+    /// Changes one relation of the cached catalog.
+    fn update_relation(&self, e: &ConnEntry, id: &str, schema: &str, table: &str, change: impl FnOnce(&mut RelationMeta)) -> Result<()> {
+        let mut catalog = e.catalog.write();
+        let mut schemas = catalog.schemas.clone();
+        let relation = schemas.iter_mut().find(|s| s.name == schema).and_then(|s| s.relations.iter_mut().find(|r| r.name == table));
+        change(relation.with_context(|| format!("{table} is not in the cached metadata"))?);
+        self.store.update_metadata(id, &schemas)?;
+        *catalog = Arc::new(Catalog::new(schemas, default_schemas(&e.config.read())));
+        Ok(())
+    }
+
+    /// Reads a table's columns from a few of its rows, for databases whose
+    /// listing has none (Firestore).
+    pub fn sample_columns(&self, id: &str, schema: &str, table: &str) -> oneshot::Receiver<Result<()>> {
+        let (this, id, schema, table) = (self.clone(), id.to_string(), schema.to_string(), table.to_string());
+        self.spawn(async move {
+            let e = this.entry(&id)?;
+            let columns = this.ensure(this.params(&e)?, &e.meta).await?.as_mut().unwrap().sample(&schema, &table).await?;
+            this.update_relation(&e, &id, &schema, &table, |r| r.columns = columns)
+        })
+    }
+
+    /// Counts a table's rows, and reads its columns and indexes again.
+    pub fn update_statistics(&self, id: &str, schema: &str, table: &str) -> oneshot::Receiver<Result<u64>> {
+        let (this, id, schema, table) = (self.clone(), id.to_string(), schema.to_string(), table.to_string());
+        self.spawn(async move {
+            let e = this.entry(&id)?;
+            let mut guard = this.ensure(this.params(&e)?, &e.meta).await?;
+            let conn = guard.as_mut().unwrap();
+            let rows = conn.count_rows(&schema, &table).await?;
+            let columns = conn.sample(&schema, &table).await?;
+            // Listing indexes takes a permission that reading does not.
+            let indexes = conn.indexes(&schema, &table).await.inspect_err(|e| tracing::debug!("cannot list the indexes: {e:#}")).ok();
+            drop(guard);
+            this.update_relation(&e, &id, &schema, &table, |r| {
+                r.columns = columns;
+                r.stats = Some(RelationStats { rows, counted_at: omni_store::now_ms(), indexes });
+            })?;
+            Ok(rows)
+        })
+    }
+
+    /// What `sql` would meet if it ran now keeping `max_rows` rows, on
+    /// databases that charge by document. Checks that fail or take long say
+    /// nothing: they never keep a query from running.
+    pub fn preflight(&self, id: &str, sql: &str, max_rows: usize) -> oneshot::Receiver<Result<Vec<RunWarning>>> {
+        let (this, id, sql) = (self.clone(), id.to_string(), sql.to_string());
+        self.spawn(async move {
+            let e = this.entry(&id)?;
+            if e.config.read().dialect != Dialect::Firestore {
+                return Ok(vec![]);
+            }
+            let params = this.params(&e)?;
+            let check = async {
+                let mut guard = this.ensure(params, &e.meta).await?;
+                let conn = guard.as_mut().unwrap();
+                let mut out = vec![];
+                for st in omni_sql::split(&sql, omni_sql::SqlDialect::get(Dialect::Firestore)) {
+                    let st = &sql[st.range];
+                    let known = learned_relation(&e.catalog.read(), st).and_then(|(_, r)| Some(r.stats.as_ref()?.rows));
+                    out.extend(conn.preflight(st, max_rows, known).await?);
+                }
+                anyhow::Ok(out)
+            };
+            Ok(match tokio::time::timeout(PREFLIGHT_TIMEOUT, check).await {
+                Ok(Ok(warnings)) => warnings,
+                Ok(Err(e)) => {
+                    tracing::debug!("cannot check the query before running it: {e:#}");
+                    vec![]
+                }
+                Err(_) => vec![],
+            })
+        })
+    }
+
+    /// Fields a `SELECT *` already paid for, for a collection without any yet.
+    fn learn_columns(&self, e: &ConnEntry, id: &str, sql: &str, rs: &ResultSet) {
+        if e.config.read().dialect != Dialect::Firestore || rs.row_count() == 0 {
+            return;
+        }
+        let Some((schema, table)) = learned_relation(&e.catalog.read(), sql).filter(|(_, r)| r.columns.is_empty()).map(|(s, r)| (s.to_string(), r.name.clone())) else { return };
+        let columns = rs.columns().into_iter().enumerate().map(|(i, c)| ColumnMeta {
+            name: c.name,
+            data_type: c.data_type,
+            nullable: i > 0,
+            // The document's id comes first.
+            is_primary_key: i == 0,
+            default_value: None,
+            description: None,
+            foreign_key_to: None,
+            fields: vec![],
+        });
+        if let Err(err) = self.update_relation(e, id, &schema, &table, |r| r.columns = columns.collect()) {
+            tracing::debug!("cannot keep the fields of {table}: {err:#}");
+        }
     }
 
     pub fn indexes(&self, id: &str, schema: &str, table: &str) -> oneshot::Receiver<Result<Vec<IndexMeta>>> {
@@ -771,6 +897,7 @@ impl Engine {
                 ticker.abort();
                 let failed = match &result {
                     Ok(()) => {
+                        this.learn_columns(&e, &conn_id, &st, &rs);
                         rs.finish(ResultState::Done, elapsed);
                         false
                     }
@@ -850,6 +977,9 @@ impl Engine {
                 result
             };
             let elapsed = started.elapsed();
+            if result.is_ok() {
+                this.learn_columns(&e, &conn_id, &sql, &rs);
+            }
             rs.finish(
                 match &result {
                     Ok(()) => ResultState::Done,
@@ -1023,7 +1153,7 @@ impl Engine {
         self.spawn(async move {
             let data = this.analysis()?;
             let dialect = this.entry(&conn_id)?.config.read().dialect;
-            let streamable = omni_drivers::driver_for(dialect).is_some() && dialect != Dialect::MongoDb;
+            let streamable = omni_drivers::driver_for(dialect).is_some() && !matches!(dialect, Dialect::MongoDb | Dialect::Firestore);
             tokio::task::spawn_blocking(move || {
                 let truncated = rs.state() == ResultState::Truncated;
                 if truncated && streamable {

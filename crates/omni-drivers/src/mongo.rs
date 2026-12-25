@@ -317,6 +317,7 @@ impl Connection for MongoConnection {
                     description: None,
                     columns: metadata_columns(&docs, &names, 0),
                     constraints: vec![],
+                    stats: None,
                 });
             }
             relations.sort_by(|a, b| a.name.cmp(&b.name));

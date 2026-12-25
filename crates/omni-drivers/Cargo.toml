@@ -8,6 +8,7 @@ description = "Database drivers for omni-sql, all producing Arrow batches"
 
 [dependencies]
 omni-core.workspace = true
+omni-sql.workspace = true
 anyhow.workspace = true
 async-trait.workspace = true
 futures.workspace = true
@@ -58,5 +59,4 @@ hdbconnect_async = "0.33"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 
 [dev-dependencies]
-omni-sql.workspace = true
 tokio = { workspace = true }

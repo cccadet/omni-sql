@@ -3,6 +3,7 @@
 //! engine answers in well under a millisecond for typical catalogs.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::Result;
 use gpui_kit::component::input::{CompletionProvider, RopeExt as _};
@@ -24,6 +25,8 @@ pub type ConnSlot = Arc<Mutex<Option<String>>>;
 pub struct SqlCompletion {
     pub engine: Engine,
     pub conn: ConnSlot,
+    /// MongoDB's SQL mode, whose `/catalog` offers SQL instead of JSON.
+    pub mongo_sql: Arc<AtomicBool>,
 }
 
 fn lsp_kind(kind: ItemKind) -> CompletionItemKind {
@@ -111,9 +114,8 @@ impl CompletionProvider for SqlCompletion {
             None => (Dialect::Postgres, Default::default()),
         };
         let line_start = text[..offset].rfind('\n').map_or(0, |i| i + 1);
-        if dialect != Dialect::MongoDb
-            && let Some((back, commands)) = catalog_items(&text[line_start..offset], dialect)
-        {
+        let catalog_dialect = crate::commands::catalog_dialect(dialect, self.mongo_sql.load(Ordering::Relaxed));
+        if let Some((back, commands)) = catalog_items(&text[line_start..offset], catalog_dialect) {
             let range = lsp_types::Range { start: rope.offset_to_position(offset - back), end: rope.offset_to_position(offset) };
             let items = commands
                 .into_iter()

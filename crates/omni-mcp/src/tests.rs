@@ -356,3 +356,51 @@ fn http_settings_need_a_real_token_and_plain_origins() {
     assert!(validate_http_settings("0123456789abcdef", &["https://x.com/path".into()]).is_err());
     assert!(validate_http_settings("0123456789abcdef", &["ftp://x.com".into()]).is_err());
 }
+
+/// A server that answers every request as Firestore does without the index.
+async fn firestore_without_index() -> String {
+    use tokio::io::AsyncReadExt;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut request = [0; 16 * 1024];
+                let _ = s.read(&mut request).await;
+                let message = "The query requires an index. You can create it here: https://console.firebase.google.com/v1/r/project/p/firestore/indexes?create_composite=abc";
+                let body = json!([{ "error": { "code": 400, "status": "FAILED_PRECONDITION", "message": message } }]).to_string();
+                let _ = s.write_all(format!("HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await;
+            });
+        }
+    });
+    address
+}
+
+#[test]
+fn a_firestore_query_without_its_index_asks_even_when_reads_are_approved() {
+    let engine = Engine::with_store(Store::open_in_memory().unwrap()).unwrap();
+    engine.runtime().block_on(async {
+        let mut c = ConnectionConfig::new(Dialect::Firestore);
+        c.endpoint = "p".into();
+        for (key, value) in [("mcpAccess", "read".to_string()), ("mcpApproval", "autoRead".into()), ("apiEndpoint", firestore_without_index().await)] {
+            c.options.insert(key.into(), OptionValue::Text(value));
+        }
+        engine.save_connection(c.clone(), None).unwrap();
+        let host = Arc::new(FakeHost::default());
+        let file = std::env::temp_dir().join(format!("omni-mcp-{}", uuid::Uuid::new_v4().simple())).join("endpoint.json");
+        let local = start_local(OmniSqlMcp::new(engine.clone(), host.clone(), None, "test"), &file).await.unwrap();
+        let endpoint: Endpoint = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        let (read, mut write) = tokio::io::split(crate::transport::connect(&endpoint.address).await.unwrap());
+        write.write_all(format!("{}\n", endpoint.token).as_bytes()).await.unwrap();
+        let client = ().serve((read, write)).await.unwrap();
+
+        let r = call(&client, "executeSql", json!({ "connectionId": c.id, "sql": "SELECT * FROM t WHERE a = 1 ORDER BY b" })).await;
+        assert_eq!(error_code(&r), "rejected");
+        assert!(r.content[0].as_text().unwrap().text.contains("requires an index"), "the client learns why: {:?}", r.content);
+        let asked = std::mem::take(&mut *host.approvals.lock());
+        assert_eq!(asked.len(), 1);
+        assert!(matches!(&asked[0].warnings[..], [RunWarning::MissingIndex { create_url: Some(_), .. }]), "{:?}", asked[0].warnings);
+        client.cancel().await.unwrap();
+        local.stop();
+    });
+}

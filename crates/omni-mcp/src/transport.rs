@@ -337,7 +337,7 @@ fn listen(server: OmniSqlMcp, token: Arc<str>, stop: CancellationToken, clients:
 // ───────── `omni-sql mcp`
 
 #[cfg(windows)]
-pub(crate) async fn connect(address: &str) -> Result<impl tokio::io::AsyncRead + tokio::io::AsyncWrite + use<>> {
+pub async fn connect(address: &str) -> Result<impl tokio::io::AsyncRead + tokio::io::AsyncWrite + use<>> {
     use tokio::net::windows::named_pipe::ClientOptions;
     const ERROR_PIPE_BUSY: i32 = 231;
     for _ in 0..50 {
@@ -351,7 +351,7 @@ pub(crate) async fn connect(address: &str) -> Result<impl tokio::io::AsyncRead +
 }
 
 #[cfg(unix)]
-pub(crate) async fn connect(address: &str) -> Result<impl tokio::io::AsyncRead + tokio::io::AsyncWrite + use<>> {
+pub async fn connect(address: &str) -> Result<impl tokio::io::AsyncRead + tokio::io::AsyncWrite + use<>> {
     Ok(tokio::net::UnixStream::connect(address).await?)
 }
 
