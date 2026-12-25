@@ -11,7 +11,7 @@ winget install cccadet.omni-sql
 ```
 
 <p align="center">
-  <a href="https://apps.microsoft.com/detail/STORE_ID"><strong>Microsoft Store</strong></a> ·
+  <a href="https://apps.microsoft.com/detail/9PF4NQLD6DF6"><strong>Microsoft Store</strong></a> ·
   <a href="https://github.com/cccadet/omni-sql/releases/latest"><strong>Baixar para Windows</strong></a> ·
   <a href="https://cccadet.github.io/omni-sql/docs/">Documentação (em inglês)</a> ·
   <a href="#bancos-de-dados">Bancos de dados</a>
@@ -72,7 +72,7 @@ ODBC (experimental). [O que funciona em cada um](docs/DATABASE-SUPPORT.md)
 
 O omni-sql funciona no Windows 10 e 11 (x64). Escolha uma opção:
 
-- **[Microsoft Store](https://apps.microsoft.com/detail/STORE_ID):** assinado pela Microsoft, que também o atualiza.
+- **[Microsoft Store](https://apps.microsoft.com/detail/9PF4NQLD6DF6):** assinado pela Microsoft, que também o atualiza.
 - **WinGet:** o comando acima.
 - **[Instalador ou zip portátil](https://github.com/cccadet/omni-sql/releases/latest):**
   na versão mais recente.

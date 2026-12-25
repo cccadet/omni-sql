@@ -11,7 +11,7 @@ winget install cccadet.omni-sql
 ```
 
 <p align="center">
-  <a href="https://apps.microsoft.com/detail/STORE_ID"><strong>Microsoft Store</strong></a> ·
+  <a href="https://apps.microsoft.com/detail/9PF4NQLD6DF6"><strong>Microsoft Store</strong></a> ·
   <a href="https://github.com/cccadet/omni-sql/releases/latest"><strong>Download for Windows</strong></a> ·
   <a href="https://cccadet.github.io/omni-sql/docs/">Documentation</a> ·
   <a href="#databases">Databases</a>
@@ -72,7 +72,7 @@ CSV, JSON, Parquet and S3 work too, and other databases connect through JDBC or 
 
 omni-sql runs on Windows 10 and 11 (x64). Choose one:
 
-- **[Microsoft Store](https://apps.microsoft.com/detail/STORE_ID):** signed by Microsoft, which also updates it.
+- **[Microsoft Store](https://apps.microsoft.com/detail/9PF4NQLD6DF6):** signed by Microsoft, which also updates it.
 - **WinGet:** the command above.
 - **[Installer or portable zip](https://github.com/cccadet/omni-sql/releases/latest):**
   from the latest release.

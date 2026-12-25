@@ -1,7 +1,7 @@
 # Installation
 
 omni-sql is packaged for **Windows 10/11 x64**. Get it from the
-[Microsoft Store](https://apps.microsoft.com/detail/STORE_ID), or with
+[Microsoft Store](https://apps.microsoft.com/detail/9PF4NQLD6DF6), or with
 [WinGet](https://learn.microsoft.com/windows/package-manager/winget/):
 
 ```powershell
