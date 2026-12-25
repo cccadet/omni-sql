@@ -13,3 +13,6 @@ Optional hooks (`git config core.hooksPath .githooks`) check staged whitespace a
 commit, and run clippy and the tests at push. Check changes to the window in the
 running app.
 Do not commit credentials, database data, local tool state or generated output.
+
+Found a security problem? Report it privately, as the [security policy](SECURITY.md)
+explains, instead of opening an issue.
