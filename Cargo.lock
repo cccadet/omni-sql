@@ -6665,6 +6665,7 @@ dependencies = [
  "anyhow",
  "arrow",
  "async-trait",
+ "dirs 6.0.0",
  "parking_lot",
  "serde",
  "serde_json",

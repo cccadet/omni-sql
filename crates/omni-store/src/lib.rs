@@ -77,7 +77,7 @@ pub fn default_path() -> PathBuf {
     if let Ok(p) = std::env::var("OMNI_SQL_DB") {
         return PathBuf::from(p);
     }
-    dirs::data_dir()
+    omni_core::paths::data_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join("omni-sql")
         .join("omni-sql.db")

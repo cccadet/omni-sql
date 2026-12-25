@@ -237,11 +237,15 @@ impl SettingsDialog {
                 cx.notify();
             })))
             .child(hint(t("While omni-sql is in the background, show a system notification and flash the taskbar when an MCP client asks for approval or a query that ran for 10 seconds or more finishes.")))
-            .child(Checkbox::new("beta-updates").label(t("Receive beta versions")).checked(self.draft.beta_updates).on_click(cx.listener(|this, v: &bool, _, cx| {
-                this.draft.beta_updates = *v;
-                cx.notify();
-            })))
-            .child(hint(t("Also offer prereleases (vX.Y.Z-beta.N), which ship before a stable version. A newer stable version is still offered.")));
+            // The Store updates its version, and has no betas.
+            .when(!crate::update::from_store(), |general| {
+                general
+                    .child(Checkbox::new("beta-updates").label(t("Receive beta versions")).checked(self.draft.beta_updates).on_click(cx.listener(|this, v: &bool, _, cx| {
+                        this.draft.beta_updates = *v;
+                        cx.notify();
+                    })))
+                    .child(hint(t("Also offer prereleases (vX.Y.Z-beta.N), which ship before a stable version. A newer stable version is still offered.")))
+            });
         let language = self.draft.language;
         let view = cx.entity().downgrade();
         let languages = v_flex()

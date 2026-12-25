@@ -18,10 +18,13 @@ on:
     paths:
       - .github/workflows/release.yml
       - distribution/windows/**
+      - distribution/msix/**
       - distribution/licenses/**
       - scripts/package-windows.ps1
       - scripts/third-party-licenses.ps1
       - scripts/test-windows-installer.ps1
+      - scripts/package-msix.ps1
+      - scripts/test-msix.ps1
       - apps/omni-sql/src/update.rs
   workflow_dispatch:
 
@@ -160,6 +163,17 @@ jobs:
       - name: Package
         shell: pwsh
         run: ./scripts/package-windows.ps1 -Version $env:VERSION
+      # Not published with the release: Windows does not install it unsigned, and
+      # Microsoft signs it in the Store (distribution/msix/README.md).
+      - name: Package for the Microsoft Store
+        shell: pwsh
+        run: ./scripts/package-msix.ps1 -Version $env:VERSION
+      - uses: actions/upload-artifact@v4
+        with:
+          name: store-package
+          path: target/package/store/*
+          if-no-files-found: error
+          retention-days: 30
 
       - name: Sign for the updater
         if: github.event_name != 'pull_request'
@@ -198,6 +212,9 @@ jobs:
       - name: Test a clean install
         shell: pwsh
         run: ./scripts/test-windows-installer.ps1 -Setup "target/package/out/omni-sql_${env:VERSION}_x64-setup.exe" -Version $env:VERSION
+      - name: Test the Store package
+        shell: pwsh
+        run: ./scripts/test-msix.ps1 -Package "target/package/store/omni-sql_${env:VERSION}_x64-store.msix" -Version $env:VERSION
 
       # Only its own tag could read a cache saved by a tag.
       - name: Save cargo cache

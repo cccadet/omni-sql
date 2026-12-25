@@ -23,8 +23,12 @@ pub fn desktop(title: &str, body: &str, window: &mut Window, cx: &App) {
         let mut note = notify_rust::Notification::new();
         note.appname("omni-sql").summary(&title).body(&body);
         // Without an identity of its own Windows shows it as PowerShell's.
+        // The Store version has the package's, and may use no other.
         #[cfg(windows)]
-        if register_identity() {
+        if let Some(family) = omni_core::paths::package_family() {
+            // The application's `Id` in distribution/msix/AppxManifest.xml.
+            note.app_id(&format!("{family}!App"));
+        } else if register_identity() {
             note.app_id(APP_ID);
         }
         match note.show() {

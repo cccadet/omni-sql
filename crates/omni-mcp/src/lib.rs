@@ -502,7 +502,7 @@ pub fn default_skills_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("OMNI_SQL_MCP_SKILLS") {
         return PathBuf::from(dir);
     }
-    dirs::data_dir().unwrap_or_else(std::env::temp_dir).join("omni-sql").join("mcp-skills")
+    omni_core::paths::data_dir().unwrap_or_else(std::env::temp_dir).join("omni-sql").join("mcp-skills")
 }
 
 #[derive(Clone)]
