@@ -274,15 +274,7 @@ jobs:
           restore-keys: cargo-release-macos-${{ matrix.arch }}-
       - name: Build and package
         run: bash scripts/package-macos.sh "$VERSION"
-      - name: Test the packaged app
-        run: bash scripts/test-macos-app.sh "target/package/out/omni-sql_${VERSION}_${{ matrix.arch }}.dmg" "$VERSION" "$RUNNER_TEMP/window.png"
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: macos-window-${{ matrix.arch }}
-          path: ${{ runner.temp }}/window.png
-          if-no-files-found: ignore
-          retention-days: 7
+      # Before the test, so that a failure there does not cost the build again.
       - name: Save cargo cache
         if: github.ref_type != 'tag' && steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
@@ -297,6 +289,15 @@ jobs:
           name: macos-release-${{ matrix.arch }}
           path: target/package/out/*
           if-no-files-found: error
+          retention-days: 7
+      - name: Test the packaged app
+        run: bash scripts/test-macos-app.sh "target/package/out/omni-sql_${VERSION}_${{ matrix.arch }}.dmg" "$VERSION" "$RUNNER_TEMP/window.png"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macos-window-${{ matrix.arch }}
+          path: ${{ runner.temp }}/window.png
+          if-no-files-found: ignore
           retention-days: 7
 
   publish:

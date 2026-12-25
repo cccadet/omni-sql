@@ -33,9 +33,10 @@ ok "files and version"
 
 exe="$app/Contents/MacOS/omni-sql"
 for binary in "$exe" "$app"/Contents/Frameworks/*.dylib; do
-  outside=$(otool -L "$binary" | tail -n +2 | awk '{print $1}' | grep -v -E '^(/usr/lib/|/System/Library/|@executable_path/|@rpath/)' || true)
+  # Indented lines only: a library for both processors has a heading for each.
+  outside=$(otool -L "$binary" | awk '/^[[:space:]]/ {print $1}' | grep -v -E '^(/usr/lib/|/System/Library/|@executable_path/|@rpath/)' || true)
   [[ -z "$outside" ]] || fail "$(basename "$binary") needs $outside"
-  minimum=$(vtool -show-build "$binary" | awk '/minos|version/ {print $2; exit}')
+  minimum=$(vtool -show-build "$binary" | awk '$1 == "minos" || $1 == "version" {print $2; exit}')
   [[ "${minimum%%.*}" -le 12 ]] || fail "$(basename "$binary") needs macOS $minimum"
 done
 ok "no library from outside the app, macOS 12 or later"
@@ -59,21 +60,21 @@ done
 sleep 5
 if [[ -n "$screenshot" ]]; then screencapture -x "$screenshot" || echo "no screenshot"; fi
 # The system's list of windows on screen.
-windows=$(swift - "$pid" <<'SWIFT'
+cat > "$work/windows.swift" <<'SWIFT'
 import CoreGraphics
-let pid = Int(CommandLine.arguments[1])!
+let pid = Int(CommandLine.arguments.last!)!
 let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
 for w in all where w[kCGWindowOwnerPID as String] as? Int == pid && w[kCGWindowLayer as String] as? Int == 0 {
     let b = w[kCGWindowBounds as String] as! [String: Double]
     if b["Width"]! >= 800 && b["Height"]! >= 500 { print("\(b["Width"]!)x\(b["Height"]!)") }
 }
 SWIFT
-)
+windows=$(swift "$work/windows.swift" "$pid") || fail "cannot list the windows"
 [[ -n "$windows" ]] || fail "the app has no window on screen"
 ok "window on screen: $windows"
 
 # The bridge reaches the running app. Its answer comes before stdin closes.
-reply=$( (printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}'; sleep 3) | "$exe" mcp 2>> "$work/app.log" | head -n1)
+reply=$( (printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}'; sleep 3) | "$exe" mcp 2>> "$work/app.log" | head -n1) || true
 grep -q '"serverInfo"' <<< "$reply" || fail "MCP answers through the bridge (got: $reply)"
 ok "MCP answers"
 kill -0 "$pid" 2>/dev/null || fail "the app closed by itself"
