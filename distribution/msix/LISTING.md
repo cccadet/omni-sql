@@ -165,10 +165,9 @@ servidor mcp
 
 ## Screenshots
 
-The Store takes PNG files of at least 1366 × 768. The captures in
-`docs/images/app` are 1360 wide or smaller, so take new ones of the whole window,
-with the fictional data of `docs/demo`, for the five captions above. Do not
-enlarge the old ones or add text to them.
+The five PNG files of `docs/images/store`, 1600 × 900, in the order of the captions.
+They are real windows of the app in English, with fictional data, and serve both
+languages. The Store wants at least 1366 × 768 and no text or logo added to them.
 
 ## Other fields
 
