@@ -8,6 +8,8 @@
   with the C++ workload (native crates compile C/C++; DuckDB only in release
   builds).
 - macOS: Xcode's command line tools and unixODBC (`brew install unixodbc`).
+  On Intel, also set `MACOSX_DEPLOYMENT_TARGET=12.0`: the SQL Server driver does
+  not build for the older macOS that Rust assumes there.
 - Linux: a C/C++ toolchain and `unixodbc-dev` for the core crates. The GPUI
   window has not been built on Linux in this repository yet; its system
   packages (X11/Wayland, Vulkan, fontconfig) still have to be listed here.

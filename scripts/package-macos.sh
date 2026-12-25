@@ -57,11 +57,12 @@ if [[ ! -f "$odbc/lib/libodbc.2.dylib" ]]; then
 fi
 
 # ── the app, with DuckDB's official library beside it
-LIBRARY_PATH="$odbc/lib" cargo build --release --locked -p omni-sql-app
+LIBRARY_PATH="$odbc/lib" cargo build --release --locked -p omni-sql-app --message-format=json-render-diagnostics > "$work/build.json"
 release="${CARGO_TARGET_DIR:-$root/target}/release"
 cp "$release/omni-sql" "$contents/MacOS/omni-sql"
-duckdb=$(find "$release" -name libduckdb.dylib -print -quit)
-[[ -n "$duckdb" ]] || { echo "libduckdb.dylib not found under $release" >&2; exit 1; }
+# The one this build linked: a cache may hold those of earlier versions.
+duckdb="$(jq -r 'select(.reason == "build-script-executed" and (.package_id | contains("libduckdb-sys"))) | .out_dir' "$work/build.json" | tail -n1)/libduckdb.dylib"
+[[ -f "$duckdb" ]] || { echo "$duckdb not found" >&2; exit 1; }
 cp -L "$duckdb" "$contents/Frameworks/libduckdb.dylib"
 cp -L "$odbc/lib/libodbc.2.dylib" "$contents/Frameworks/libodbc.2.dylib"
 chmod u+w "$contents"/Frameworks/*.dylib
