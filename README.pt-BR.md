@@ -72,8 +72,8 @@ ODBC (experimental). [O que funciona em cada um](docs/DATABASE-SUPPORT.md)
 
 O omni-sql funciona no Windows 10 e 11 (x64). Use o comando do WinGet acima ou baixe
 o instalador ou o zip portátil na
-[versão mais recente](https://github.com/cccadet/omni-sql/releases/latest).
-Atualizações, avisos de segurança e outros sistemas estão no
+[versão mais recente](https://github.com/cccadet/omni-sql/releases/latest). Há também
+uma [versão beta para macOS](docs/INSTALL.md#macos). Atualizações, avisos de segurança e outros sistemas estão no
 [guia de instalação](docs/INSTALL.md).
 
 O omni-sql é recente: experimente com dados de desenvolvimento antes de usar em um

@@ -31,6 +31,16 @@ pub fn desktop(title: &str, body: &str, window: &mut Window, cx: &App) {
         } else if register_identity() {
             note.app_id(APP_ID);
         }
+        // As omni-sql, with its icon; otherwise macOS shows it as Finder's.
+        #[cfg(target_os = "macos")]
+        {
+            static NAMED: std::sync::Once = std::sync::Once::new();
+            NAMED.call_once(|| {
+                if let Err(e) = notify_rust::set_application("dev.omnisql") {
+                    tracing::warn!("notifications without the app's name: {e}");
+                }
+            });
+        }
         match note.show() {
             Ok(_) => tracing::info!("desktop notification shown: {title}"),
             Err(e) => tracing::warn!("desktop notification failed: {e}"),

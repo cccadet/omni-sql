@@ -71,7 +71,7 @@ winget install cccadet.omni-sql
 ## 安装
 
 omni-sql 支持 Windows 10 和 11（x64）。使用上面的 WinGet 命令安装，或从[最新版本](https://github.com/cccadet/omni-sql/releases/latest)下载安装程序或便携版
-zip。升级、安全警告和其他系统的说明见[安装指南](docs/INSTALL.md)。
+zip。另有 [macOS 测试版](docs/INSTALL.md#macos)。升级、安全警告和其他系统的说明见[安装指南](docs/INSTALL.md)。
 
 omni-sql 仍处于早期阶段：请先使用开发数据试用，再连接重要的数据库。
 

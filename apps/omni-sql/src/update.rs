@@ -1,4 +1,5 @@
-//! Updates (Windows). Same manifest, key and installer arguments as the
+//! Updates. On macOS the app only says that there is a new version and opens
+//! its release page: the disk image is installed by hand. On Windows, same manifest, key and installer arguments as the
 //! previous (Tauri) app, so an installed v0.28 updates itself to this one and
 //! this one keeps updating from the same releases:
 //!
@@ -114,12 +115,21 @@ pub struct Update {
 }
 
 /// The update a manifest offers over `current`, if any. A manifest without
-/// this platform offers none (the previous app also served macOS).
+/// this platform offers none (the previous app also served macOS). macOS has
+/// no entry: every release has its disk images, and with an entry the previous
+/// app would try to install them.
 pub fn offered(manifest_json: &str, current: Version) -> Result<Option<Update>> {
+    offered_to(manifest_json, current, cfg!(target_os = "macos"))
+}
+
+fn offered_to(manifest_json: &str, current: Version, macos: bool) -> Result<Option<Update>> {
     let m: Manifest = serde_json::from_str(manifest_json).context("invalid update manifest")?;
     let version = Version::parse(&m.version).ok_or_else(|| anyhow!("invalid version {:?} in the update manifest", m.version))?;
     if version <= current {
         return Ok(None);
+    }
+    if macos {
+        return Ok(Some(Update { version, url: release_page(&version), signature: String::new() }));
     }
     let Some(p) = m.platforms.get(PLATFORM) else { return Ok(None) };
     if !p.url.starts_with("https://") {
@@ -231,25 +241,27 @@ pub fn from_store() -> bool {
     omni_core::paths::package_family().is_some()
 }
 
-/// Checks run in release builds on Windows, the platform releases ship for,
-/// except in the Microsoft Store version.
+/// Checks run in release builds on Windows and macOS, the platforms releases
+/// ship for, except in the Microsoft Store version.
 /// `OMNI_SQL_UPDATE_CHECK=1` turns them on in a development build (to test
 /// the flow), `0` turns them off.
 pub fn enabled() -> bool {
     if from_store() {
         return false;
     }
+    let shipped = cfg!(any(windows, target_os = "macos"));
     match std::env::var("OMNI_SQL_UPDATE_CHECK").as_deref() {
-        Ok("1") => cfg!(windows),
+        Ok("1") => shipped,
         Ok("0") => false,
-        _ => cfg!(windows) && !cfg!(debug_assertions),
+        _ => shipped && !cfg!(debug_assertions),
     }
 }
 
-/// The portable zip has a `.portable` file beside the executable; the
-/// installer would not update that copy, so it gets the release page.
-pub fn is_portable() -> bool {
-    std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join(".portable"))).is_some_and(|marker| marker.exists())
+/// The update is installed by hand, from the release page: on macOS, and in
+/// the portable zip, which has a `.portable` file beside the executable (the
+/// installer would not update that copy).
+pub fn by_hand() -> bool {
+    cfg!(target_os = "macos") || std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join(".portable"))).is_some_and(|marker| marker.exists())
 }
 
 pub fn release_page(version: &Version) -> String {
@@ -297,16 +309,20 @@ mod tests {
 
     #[test]
     fn a_manifest_offers_only_a_newer_windows_installer() {
-        let u = offered(MANIFEST, v("0.29.0")).unwrap().expect("newer");
+        let u = offered_to(MANIFEST, v("0.29.0"), false).unwrap().expect("newer");
         assert_eq!(u.version, v("0.30.0"));
         assert!(u.url.ends_with("_x64-setup.exe"));
-        assert_eq!(offered(MANIFEST, v("0.30.0")).unwrap(), None, "same version");
-        assert_eq!(offered(MANIFEST, v("0.31.0-beta.1")).unwrap(), None, "older than the running beta");
+        assert_eq!(offered_to(MANIFEST, v("0.30.0"), false).unwrap(), None, "same version");
+        assert_eq!(offered_to(MANIFEST, v("0.31.0-beta.1"), false).unwrap(), None, "older than the running beta");
         let mac_only = r#"{"version":"0.30.0","platforms":{"darwin-aarch64":{"signature":"x","url":"https://example.com/a"}}}"#;
-        assert_eq!(offered(mac_only, v("0.29.0")).unwrap(), None);
+        assert_eq!(offered_to(mac_only, v("0.29.0"), false).unwrap(), None);
         let http = MANIFEST.replace("https://github.com", "http://github.com");
-        assert!(offered(&http, v("0.29.0")).is_err());
-        assert!(offered("not json", v("0.29.0")).is_err());
+        assert!(offered_to(&http, v("0.29.0"), false).is_err());
+        assert!(offered_to("not json", v("0.29.0"), false).is_err());
+        // macOS has no entry: a newer version leads to its release page.
+        let mac = offered_to(MANIFEST, v("0.29.0"), true).unwrap().expect("newer");
+        assert_eq!(mac.url, "https://github.com/cccadet/omni-sql/releases/tag/v0.30.0");
+        assert_eq!(offered_to(MANIFEST, v("0.30.0"), true).unwrap(), None, "same version");
     }
 
     fn update(version: &str) -> Update {

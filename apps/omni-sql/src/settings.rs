@@ -33,7 +33,7 @@ const FORMAT_SHORTCUT: &str = "formatShortcut";
 /// `beta` or `stable`, as the previous app kept it.
 const UPDATE_CHANNEL: &str = "updateChannel";
 /// The format shortcut when none was chosen (the old app's default).
-pub const DEFAULT_FORMAT_SHORTCUT: &str = "Ctrl+Alt+L";
+pub const DEFAULT_FORMAT_SHORTCUT: &str = if cfg!(target_os = "macos") { "Cmd+Alt+L" } else { "Ctrl+Alt+L" };
 
 #[derive(Clone, PartialEq)]
 pub struct Settings {
@@ -46,7 +46,7 @@ pub struct Settings {
     pub word_suggestions: bool,
     /// Shortcut of Format SQL as shown, e.g. `Ctrl+Alt+L`.
     pub format_shortcut: String,
-    /// Offer beta versions too (they ship for Windows only).
+    /// Offer beta versions too (Windows and macOS).
     pub beta_updates: bool,
     pub language: Language,
 }
@@ -371,7 +371,7 @@ impl SettingsDialog {
                 v_flex()
                     .gap_1()
                     .child(div().text_sm().child(tr!("Preview ({dialect})", dialect = self.dialect.label())))
-                    .child(div().id("fmt-preview").max_h(px(220.)).overflow_y_scroll().p_2().rounded_md().bg(cx.theme().secondary).font_family("monospace").text_xs().whitespace_normal().child(preview)),
+                    .child(div().id("fmt-preview").max_h(px(220.)).overflow_y_scroll().p_2().rounded_md().bg(cx.theme().secondary).font_family(cx.theme().mono_font_family.clone()).text_xs().whitespace_normal().child(preview)),
             )
     }
 }

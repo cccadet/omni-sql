@@ -214,7 +214,7 @@ impl Render for CommandLibrary {
                                     .child(div().text_xs().text_color(cx.theme().muted_foreground).child(format!("· {}", c.category.label()))),
                             )
                             .child(div().text_sm().text_color(cx.theme().muted_foreground).child(t_dyn(c.description)))
-                            .child(div().p_2().rounded_md().bg(cx.theme().secondary).font_family("monospace").text_sm().child(c.sql))
+                            .child(div().p_2().rounded_md().bg(cx.theme().secondary).font_family(cx.theme().mono_font_family.clone()).text_sm().child(c.sql))
                             .child(h_flex().justify_end().child(Button::new(("cmd-insert", i)).primary().small().label(t("Insert")).on_click(
                                 move |_, window, cx| {
                                     window.close_dialog(cx);

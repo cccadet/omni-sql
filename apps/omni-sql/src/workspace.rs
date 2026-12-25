@@ -29,22 +29,38 @@ use crate::query_tab::{QueryTab, QueryTabEvent};
 
 actions!(omni, [RunStatement, RunAll, Cancel, Explain, PreviewCte, FormatSql, NewTab, CloseTab, ReopenTab, ToggleTheme, NextTab, FocusSearch, SaveTab, SwitchConnection]);
 
+/// The keys with the platform's main modifier: Cmd on macOS, Ctrl elsewhere.
+/// Ctrl+Space and Ctrl+Tab are the same on both.
+#[cfg(target_os = "macos")]
+macro_rules! primary {
+    ($keys:literal) => {
+        concat!("cmd-", $keys)
+    };
+}
+#[cfg(not(target_os = "macos"))]
+macro_rules! primary {
+    ($keys:literal) => {
+        concat!("ctrl-", $keys)
+    };
+}
+pub(crate) use primary;
+
 pub fn init(cx: &mut App) {
     cx.bind_keys([
-        KeyBinding::new("ctrl-enter", RunStatement, Some("QueryTab")),
+        KeyBinding::new(primary!("enter"), RunStatement, Some("QueryTab")),
         KeyBinding::new("f5", RunAll, Some("QueryTab")),
-        KeyBinding::new("ctrl-shift-enter", RunAll, Some("QueryTab")),
-        KeyBinding::new("ctrl-shift-c", Cancel, Some("QueryTab")),
-        KeyBinding::new("ctrl-e", Explain, Some("QueryTab")),
-        KeyBinding::new("ctrl-alt-enter", PreviewCte, Some("QueryTab")),
-        KeyBinding::new("ctrl-s", SaveTab, Some("QueryTab")),
+        KeyBinding::new(primary!("shift-enter"), RunAll, Some("QueryTab")),
+        KeyBinding::new(primary!("shift-c"), Cancel, Some("QueryTab")),
+        KeyBinding::new(primary!("e"), Explain, Some("QueryTab")),
+        KeyBinding::new(primary!("alt-enter"), PreviewCte, Some("QueryTab")),
+        KeyBinding::new(primary!("s"), SaveTab, Some("QueryTab")),
         KeyBinding::new("ctrl-space", gpui_kit::component::input::ShowCompletions, Some("Input && mode == editor")),
-        KeyBinding::new("ctrl-t", NewTab, Some("Workspace")),
-        KeyBinding::new("ctrl-w", CloseTab, Some("Workspace")),
-        KeyBinding::new("ctrl-shift-t", ReopenTab, Some("Workspace")),
+        KeyBinding::new(primary!("t"), NewTab, Some("Workspace")),
+        KeyBinding::new(primary!("w"), CloseTab, Some("Workspace")),
+        KeyBinding::new(primary!("shift-t"), ReopenTab, Some("Workspace")),
         KeyBinding::new("ctrl-tab", NextTab, Some("Workspace")),
-        KeyBinding::new("ctrl-p", FocusSearch, Some("Workspace")),
-        KeyBinding::new("ctrl-alt-o", SwitchConnection, Some("Workspace")),
+        KeyBinding::new(primary!("p"), FocusSearch, Some("Workspace")),
+        KeyBinding::new(primary!("alt-o"), SwitchConnection, Some("Workspace")),
     ]);
 }
 
@@ -340,9 +356,9 @@ impl Workspace {
     }
 
     /// Downloads and verifies the installer, starts it and quits; the
-    /// installer starts the app again. A portable copy opens the release page.
+    /// installer starts the app again. A portable copy and macOS open the release page.
     fn install_update(&mut self, update: crate::update::Update, window: &mut Window, cx: &mut Context<Self>) {
-        if crate::update::is_portable() {
+        if crate::update::by_hand() {
             cx.open_url(&crate::update::release_page(&update.version));
             return;
         }
@@ -426,7 +442,7 @@ impl Workspace {
                                 .p_2()
                                 .rounded_md()
                                 .bg(cx.theme().muted)
-                                .font_family("Consolas")
+                                .font_family(cx.theme().mono_font_family.clone())
                                 .text_xs()
                                 .child(config.clone()),
                         )
@@ -1348,7 +1364,7 @@ impl Workspace {
 impl Workspace {
     /// The status bar's update button: offered, downloading or failed.
     fn render_update(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let portable = crate::update::is_portable();
+        let by_hand = crate::update::by_hand();
         Some(match &self.update {
             UpdateState::None => return None,
             UpdateState::Available(u) => {
@@ -1358,7 +1374,7 @@ impl Workspace {
                     .primary()
                     .xsmall()
                     .label(format!("{}{channel}", tr!("Update to {version}", version = u.version)))
-                    .tooltip(if portable {
+                    .tooltip(if by_hand {
                         t("Open the release page to download the new version")
                     } else {
                         t("Download, verify and install the new version; omni-sql closes and opens again")

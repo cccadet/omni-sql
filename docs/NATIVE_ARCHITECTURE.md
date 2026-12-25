@@ -507,8 +507,13 @@ Para o fim:
     partições (`apple-tool:` só). O teste agora acrescenta o `cdhash` do
     binário com `set-generic-password-partition-list`, usando a senha do
     keychain temporário (`OMNI_SQL_KEYCHAIN_PASSWORD`, só no CI). **Passou no
-    PR #85 (2026-12-20, execução 50636640017): os dois testes.** O app ainda
-    não é compilado nem lançado para macOS.
+    PR #85 (2026-12-20, execução 50636640017): os dois testes.**
+    **App no macOS (2026-12-25):** pacote `.dmg` por processador, pedido pelo
+    usuário para a beta.16 (`scripts/package-macos.sh`, testado pelo
+    `scripts/test-macos-app.sh` no `release.yml`). Assinatura ad hoc, sem
+    certificado da Apple nem notarização; a atualização abre a página da
+    versão. unixODBC compilado do fonte e a biblioteca oficial do DuckDB vão
+    dentro do app.
 ## Ordem das etapas pendentes
 
 Decidida pelo usuário em 2026-12-16: o layout fica por último; o teste de
