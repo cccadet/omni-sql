@@ -305,7 +305,12 @@ impl ManageConnections {
     }
 
     fn remove_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let ids = self.selected.clone();
+        let ids: Vec<String> = self.selected.iter().filter(|id| !self.engine.is_local_analysis(id)).cloned().collect();
+        if ids.is_empty() {
+            self.error = Some(t("Local analysis is part of the app and cannot be removed.").into());
+            cx.notify();
+            return;
+        }
         let this = cx.entity().downgrade();
         let on_action = self.on_action.clone();
         window.open_alert_dialog(cx, move |alert, _, _| {

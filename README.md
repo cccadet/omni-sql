@@ -81,7 +81,7 @@ omni-sql is young: try it with development data before a database that matters.
 ## Your first query
 
 **From a file:** click **+** beside **Local analysis**, choose a CSV, and query it
-from a DuckDB connection.
+from the **Local analysis** connection.
 
 **From a database:** press **Ctrl+Alt+O**, create a connection, write SQL and press
 **Ctrl+Enter**.

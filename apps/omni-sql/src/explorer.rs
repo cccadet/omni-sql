@@ -747,10 +747,13 @@ impl Explorer {
     }
 
     /// Opens a local dataset in a new tab of the DuckDB connection.
-    fn open_dataset(&mut self, relation: String, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(duck) = self.engine.connections().into_iter().find(|c| c.dialect == Dialect::DuckDb) else {
-            window.push_notification(t("Create a DuckDB connection to query local datasets."), cx);
-            return;
+    pub fn open_dataset(&mut self, relation: String, window: &mut Window, cx: &mut Context<Self>) {
+        let duck = match self.engine.local_analysis_connection(t("Local analysis")) {
+            Ok(c) => c,
+            Err(e) => {
+                window.push_notification(format!("{e:#}"), cx);
+                return;
+            }
         };
         let sql = Self::select_sql(Dialect::DuckDb, "main", &relation);
         cx.emit(ExplorerEvent::NewQuery { conn: duck.id, title: relation, sql });

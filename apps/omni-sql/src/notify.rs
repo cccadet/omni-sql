@@ -67,6 +67,23 @@ fn register_identity() -> bool {
     unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), REG_SZ, value.as_ptr(), (value.len() * 2) as u32) == 0 }
 }
 
+/// In-window notice with a button that opens what it tells about.
+pub fn with_open(message: String, open: impl Fn(&mut Window, &mut App) + 'static, window: &mut Window, cx: &mut App) {
+    use gpui_kit::component::button::{Button, ButtonVariants as _};
+    use gpui_kit::component::notification::Notification;
+    use gpui_kit::component::{h_flex, v_flex, Sizable as _, WindowExt as _};
+    let open = std::rc::Rc::new(open);
+    let note = Notification::new().autohide(true).content(move |_, _, _| {
+        let open = open.clone();
+        v_flex()
+            .gap_2()
+            .child(message.clone())
+            .child(h_flex().child(Button::new("notice-open").xsmall().primary().label(t("Open")).on_click(move |_, window, cx| open(window, cx))))
+            .into_any_element()
+    });
+    window.push_notification(note, cx);
+}
+
 /// In-window notice that a file was written, with buttons to open it in its
 /// app or show it in its folder, as the old export notice. Goes away by itself: it covers the tabs.
 pub fn file_written(message: String, path: std::path::PathBuf, window: &mut Window, cx: &mut App) {

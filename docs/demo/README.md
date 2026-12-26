@@ -16,8 +16,7 @@ step 1.
 3. Click **+** beside **Local analysis** in the sidebar, pick
    [targets.csv](targets.csv) and choose **Import**. It becomes the dataset
    `targets`.
-4. Create a **DuckDB** connection if you do not have one (**New connection →
-   DuckDB**), then click a dataset under **Local analysis** to open a tab on it.
+4. Click a dataset under **Local analysis** to open a tab on it.
 5. Replace the tab's SQL with [join.sql](join.sql) and press **Ctrl+Enter**.
 6. Use the download button of the results to save the joined rows as CSV.
 

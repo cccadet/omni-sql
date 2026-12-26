@@ -11,9 +11,7 @@ You do not need a database to start.
    CSV, JSON or Parquet file. For CSV, check the preview and the delimiter, then
    choose **Import**.
 2. The file becomes a dataset listed under **Local analysis**.
-3. Create a DuckDB connection, only the first time: open the connection menu,
-   choose **New connection**, then **DuckDB**, and save. There is nothing to fill in.
-4. Click the dataset to open it in a tab, write a query and press **Ctrl+Enter**:
+3. Click the dataset to open it in a tab, write a query and press **Ctrl+Enter**:
 
    ```sql
    SELECT region, count(*) AS orders, sum(total) AS revenue
@@ -59,7 +57,7 @@ More in [SQL editor](SQL-EDITOR.md).
 
 After running a query, choose **Analyze locally → Copy into DuckDB…** and name the
 dataset. It appears under **Local analysis**, where you can join it with imported
-files in a tab of the DuckDB connection. The [database + CSV tutorial](demo/README.md) walks through
+files in a tab of the **Local analysis** connection. The [database + CSV tutorial](demo/README.md) walks through
 a complete example.
 
 ## Next steps
