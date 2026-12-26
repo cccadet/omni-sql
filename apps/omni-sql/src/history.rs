@@ -143,7 +143,7 @@ impl Render for HistoryPanel {
                         .p_2()
                         .rounded_md()
                         .bg(cx.theme().secondary)
-                        .font_family("monospace")
+                        .font_family(cx.theme().mono_font_family.clone())
                         .text_sm()
                         .child(sql),
                 )
@@ -204,7 +204,7 @@ impl Render for HistoryPanel {
                                             .text_color(if e.error.is_some() { cx.theme().danger } else { cx.theme().muted_foreground })
                                             .child(self.header(e)),
                                     )
-                                    .child(div().font_family("monospace").text_xs().child(preview)),
+                                    .child(div().font_family(cx.theme().mono_font_family.clone()).text_xs().child(preview)),
                             )
                             .child(
                                 Button::new(("history-copy-row", i))

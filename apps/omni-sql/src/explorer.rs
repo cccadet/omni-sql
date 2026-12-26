@@ -477,7 +477,7 @@ impl Explorer {
                                 .gap_1()
                                 .child(div().font_weight(FontWeight::SEMIBOLD).child(format!("{bucket} ({})", prefixes.len())))
                                 .child(div().text_sm().text_color(muted).child(tr!("Lake root: {root}", root = common)))
-                                .children(prefixes.iter().map(|p| div().pl_3().text_xs().font_family("monospace").child(p.clone())))
+                                .children(prefixes.iter().map(|p| div().pl_3().text_xs().font_family(cx.theme().mono_font_family.clone()).child(p.clone())))
                         })),
                 )
                 .footer(

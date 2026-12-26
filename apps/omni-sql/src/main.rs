@@ -64,6 +64,26 @@ fn attach_parent_console() {
     }
 }
 
+/// macOS' menu bar: Quit, and the editing commands, which the system's own
+/// dialogs also take from it. The rest is in the window's ☰ menu.
+#[cfg(target_os = "macos")]
+fn set_menu_bar(cx: &mut App) {
+    use gpui_kit::component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
+    use i18n::t;
+    cx.set_menus([
+        Menu::new("omni-sql").items([MenuItem::action(t("Quit"), Quit)]),
+        Menu::new(t("Edit")).items([
+            MenuItem::os_action(t("Undo"), Undo, OsAction::Undo),
+            MenuItem::os_action(t("Redo"), Redo, OsAction::Redo),
+            MenuItem::separator(),
+            MenuItem::os_action(t("Cut"), Cut, OsAction::Cut),
+            MenuItem::os_action(t("Copy"), Copy, OsAction::Copy),
+            MenuItem::os_action(t("Paste"), Paste, OsAction::Paste),
+            MenuItem::os_action(t("Select all"), SelectAll, OsAction::SelectAll),
+        ]),
+    ]);
+}
+
 fn main() {
     #[cfg(windows)]
     attach_parent_console();
@@ -88,7 +108,9 @@ fn main() {
         }
     };
 
-    gpui_kit::application().with_assets(chrome::AppAssets).run(move |cx| {
+    // Closing the window quits on macOS too: there is one window, and closing
+    // it already ended the sessions (`Workspace::finish`).
+    gpui_kit::application().with_quit_mode(QuitMode::LastWindowClosed).with_assets(chrome::AppAssets).run(move |cx| {
         gpui_kit::init(cx);
         loading::follow_system_motion(cx);
         workspace::init(cx);
@@ -100,7 +122,9 @@ fn main() {
         }
         cx.set_global(settings);
         cx.set_global(environments::Environments::load(&engine));
-        cx.bind_keys([KeyBinding::new("ctrl-q", Quit, None)]);
+        cx.bind_keys([KeyBinding::new(workspace::primary!("q"), Quit, None)]);
+        #[cfg(target_os = "macos")]
+        set_menu_bar(cx);
         cx.on_action(|_: &Quit, cx| workspace::quit(cx));
         cx.on_app_quit(|_| {
             logs::closed();

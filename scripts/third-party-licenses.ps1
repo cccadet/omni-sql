@@ -1,4 +1,4 @@
-# Writes the licenses of everything the Windows package contains besides
+# Writes the licenses of everything the package contains besides
 # omni-sql itself: the Rust crates (read from Cargo's local copy of each one)
 # and standard library, the C++ libraries inside DuckDB and the libraries
 # inside the JDBC sidecar.
@@ -9,7 +9,7 @@
 # It fails when a crate has neither a license file nor a license with a
 # standard text in distribution\licenses, so nothing is left out silently.
 # CI runs it too, so that a dependency does not stop a release.
-param([Parameter(Mandatory)][string]$Out)
+param([Parameter(Mandatory)][string]$Out, [string]$Target = "x86_64-pc-windows-msvc")
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 $texts = Join-Path $root "distribution\licenses"
@@ -19,7 +19,7 @@ $texts = Join-Path $root "distribution\licenses"
 $metadataFile = New-TemporaryFile
 try {
     $cargo = Start-Process cargo -NoNewWindow -Wait -PassThru -WorkingDirectory $root -RedirectStandardOutput $metadataFile.FullName -ArgumentList `
-        "metadata --locked --format-version 1 --filter-platform x86_64-pc-windows-msvc --features omni-sql-app/bundled-duckdb"
+        "metadata --locked --format-version 1 --filter-platform $Target --features omni-sql-app/bundled-duckdb"
     if ($cargo.ExitCode) { throw "cargo metadata failed" }
     $metadata = Get-Content $metadataFile -Raw -Encoding utf8 | ConvertFrom-Json -AsHashtable
 } finally { Remove-Item $metadataFile }

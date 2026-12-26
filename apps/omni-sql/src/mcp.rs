@@ -177,7 +177,7 @@ fn code_block(id: &'static str, text: String, cx: &App) -> impl IntoElement {
         .border_1()
         .border_color(cx.theme().border)
         .bg(cx.theme().secondary)
-        .font_family("monospace")
+        .font_family(cx.theme().mono_font_family.clone())
         .text_sm()
         .whitespace_normal()
         .child(text)
