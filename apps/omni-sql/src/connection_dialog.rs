@@ -1152,7 +1152,9 @@ impl Render for ConnectionDialog {
         let dialect = self.dialect;
         let amber = crate::chrome::amber();
         // 1 · the type, as a grid of tiles with each database's logo.
-        let kinds = SUPPORTED.iter().flat_map(|&d| std::iter::once((d, None)).chain(PRODUCTS.iter().filter(move |p| p.dialect == d).map(move |p| (d, Some(p)))));
+        // Every DuckDB connection is the local datasets, which have theirs from the start.
+        let local = self.existing.as_ref().is_some_and(|c| c.dialect == Dialect::DuckDb);
+        let kinds = SUPPORTED.iter().filter(move |&&d| (d == Dialect::DuckDb) == local).flat_map(|&d| std::iter::once((d, None)).chain(PRODUCTS.iter().filter(move |p| p.dialect == d).map(move |p| (d, Some(p)))));
         let product = self.product;
         let tiles = kinds.enumerate().map(|(i, (d, p))| {
             let selected = d == dialect && p == product;
@@ -1200,7 +1202,6 @@ impl Render for ConnectionDialog {
             .gap_3()
             .child(Self::section(t("1 · DATABASE TYPE"), cx))
             .child(grid)
-            .child(muted(t("Local DuckDB holds the datasets of local analysis (results, files, tables copied for joins).")))
             .child(Self::section(t("2 · DETAILS"), cx))
             .child(
                 h_flex()

@@ -2,7 +2,8 @@
 
 omni-sql embeds DuckDB for local analysis. Import query results, local files and
 S3 objects as datasets, then query and join them with DuckDB SQL in the
-tab of a DuckDB connection (create one once: **New connection → DuckDB**).
+tab of the **Local analysis** connection, which is ready from the first start.
+MCP clients may only read it, with your approval; edit the connection to change that.
 
 ![Six steps: run a query, choose Analyze locally, copy the result into DuckDB, import a CSV, write a join, and read the combined result](images/app/local-analysis.gif)
 
@@ -10,7 +11,7 @@ tab of a DuckDB connection (create one once: **New connection → DuckDB**).
 
 | Source | How |
 | --- | --- |
-| Query result | Run a query and choose **Analyze locally → Copy into DuckDB…**, then name the dataset. Your tab keeps its SQL and connection. |
+| Query result | Run a query and choose **Analyze locally → Copy into DuckDB…**, then name the dataset; **Open** in the notice shows it in a new tab. Your tab keeps its SQL and connection. |
 | Local file | **+** beside **Local analysis** in the sidebar accepts CSV, JSON and Parquet. CSV imports show a preview of up to 20 rows and let you pick comma, semicolon, Tab or a custom single-character delimiter. |
 | S3 | Create an S3 connection; buckets appear as schemas in **Objects**. CSV and Parquet work out of the box; Delta, Iceberg and DuckLake depend on DuckDB extensions that may need network access on first use. |
 

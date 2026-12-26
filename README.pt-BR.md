@@ -82,7 +82,7 @@ banco importante.
 ## Sua primeira consulta
 
 **Com um arquivo:** clique em **+** ao lado de **Análise local**, escolha um CSV e
-consulte-o em uma conexão DuckDB.
+consulte-o na conexão **Análise local**.
 
 **Com um banco:** pressione **Ctrl+Alt+O**, crie uma conexão, escreva o SQL e
 pressione **Ctrl+Enter**.

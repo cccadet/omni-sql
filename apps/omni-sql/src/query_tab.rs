@@ -48,6 +48,8 @@ pub enum QueryTabEvent {
     Open { title: String, text: String },
     /// A dataset was added to local analysis: reload the DuckDB and S3 tables.
     DatasetsChanged,
+    /// Open a local dataset in a new tab.
+    OpenDataset(String),
     /// Show the query history.
     OpenHistory,
     /// The column comment under the cursor changed (status bar).
@@ -1520,7 +1522,15 @@ impl QueryTab {
                                     this.update_in(cx, |_, window, cx| match result {
                                         Ok(Ok(d)) => {
                                             let what = if d.linked { t("linked").to_string() } else { tr!("{count} rows", count = d.row_count) };
-                                            window.push_notification(tr!("{name} ready: {what}", name = d.relation_name, what = what), cx);
+                                            let ready = tr!("{name} ready: {what}", name = d.relation_name, what = what);
+                                            if to == Destination::Local {
+                                                let (tab, relation) = (cx.entity().downgrade(), d.relation_name.clone());
+                                                crate::notify::with_open(ready, move |_, cx| {
+                                                    tab.update(cx, |_, cx| cx.emit(QueryTabEvent::OpenDataset(relation.clone()))).ok();
+                                                }, window, cx);
+                                            } else {
+                                                window.push_notification(ready, cx);
+                                            }
                                             cx.emit(QueryTabEvent::DatasetsChanged);
                                         }
                                         Ok(Err(e)) => window.push_notification(tr!("{action} failed: {error}", action = title, error = format!("{e:#}")), cx),

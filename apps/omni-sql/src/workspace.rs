@@ -119,6 +119,12 @@ enum Health {
 /// Closed tabs kept to be reopened.
 const CLOSED_TABS: usize = 20;
 
+/// The connection of a new first tab: a database, not local analysis, so
+/// without one the window still offers to connect.
+fn default_connection(engine: &Engine) -> Option<String> {
+    engine.connections().into_iter().find(|c| c.dialect != omni_core::Dialect::DuckDb).map(|c| c.id)
+}
+
 /// Whether `at` is over the title bar's close button, its last one.
 fn on_close_button(at: Point<Pixels>, window: &Window) -> bool {
     use gpui_kit::component::TITLE_BAR_HEIGHT;
@@ -257,7 +263,11 @@ impl Workspace {
             this.dock.follow(&workspace, cx);
         });
         let saved = engine.store().tabs().unwrap_or_default();
-        let default_conn = engine.connections().first().map(|c| c.id.clone());
+        // Local analysis is ready from the first start.
+        if let Err(e) = engine.local_analysis_connection(t("Local analysis")) {
+            tracing::warn!("creating the local analysis connection: {e:#}");
+        }
+        let default_conn = default_connection(&engine);
         if saved.is_empty() {
             this.add_tab(tr!("Query {number}", number = 1), default_conn, String::new(), window, cx);
         } else {
@@ -562,6 +572,7 @@ impl Workspace {
                 cx.notify();
             }
             QueryTabEvent::DatasetsChanged => this.explorer.update(cx, |e, cx| e.refresh_analysis(window, cx)),
+            QueryTabEvent::OpenDataset(relation) => this.explorer.update(cx, |e, cx| e.open_dataset(relation.clone(), window, cx)),
             QueryTabEvent::RunFailed(conn, why) => {
                 // Another session may still be open with the old password.
                 if omni_engine::is_auth_error(why) {
@@ -664,7 +675,7 @@ impl Workspace {
             self.engine.close_session(&conn, &id);
         }
         if self.tabs.is_empty() {
-            let conn = self.engine.connections().first().map(|c| c.id.clone());
+            let conn = default_connection(&self.engine);
             self.add_tab(tr!("Query {number}", number = 1), conn, String::new(), window, cx);
         }
         self.active = self.active.min(self.tabs.len() - 1);

@@ -159,7 +159,8 @@ services/jvm-sidecar        só JDBC, por stdio
 - `local.duckdb` em `<dados>/omni-sql/analysis/` (ou `OMNI_SQL_ANALYSIS_DB`),
   aberto no primeiro uso; o do app antigo (`<dados>/dev.omnisql/analysis/`,
   ou `OMNI_SQL_LEGACY_ANALYSIS_DB`) é copiado uma vez.
-- Conexão **DuckDB**: os datasets locais (workspace `local-duckdb`) como
+- Conexão **Análise local** (DuckDB; criada na abertura se não houver, MCP só
+  leitura, a última não sai): os datasets locais (workspace `local-duckdb`) como
   tabelas de `main`, consulta só leitura em Arrow direto para a grade.
   Explorer: "Import file…" (CSV com `;`, tab ou `,` detectado no cabeçalho,
   TSV, Parquet, JSON) e "Delete dataset…".

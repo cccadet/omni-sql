@@ -461,7 +461,31 @@ impl Engine {
         Ok(())
     }
 
+    /// The connection to the local analysis datasets, created with `label` when
+    /// there is none. MCP clients may only read a created one.
+    pub fn local_analysis_connection(&self, label: &str) -> Result<ConnectionConfig> {
+        if let Some(c) = self.connections().into_iter().find(|c| c.dialect == Dialect::DuckDb) {
+            return Ok(c);
+        }
+        let mut c = ConnectionConfig::new(Dialect::DuckDb);
+        c.label = label.into();
+        c.endpoint = "local.duckdb".into();
+        c.options.insert("mcpAccess".into(), OptionValue::Text("read".into()));
+        self.save_connection(c.clone(), None)?;
+        Ok(c)
+    }
+
+    /// Whether this is the only connection to the local datasets, which stays:
+    /// they would have nowhere to open. Older versions allowed several.
+    pub fn is_local_analysis(&self, id: &str) -> bool {
+        let mut local = self.connections().into_iter().filter(|c| c.dialect == Dialect::DuckDb);
+        local.next().is_some_and(|c| c.id == id) && local.next().is_none()
+    }
+
     pub fn delete_connection(&self, id: &str) -> Result<()> {
+        if self.is_local_analysis(id) {
+            bail!("the local analysis connection is part of the app and cannot be removed");
+        }
         if let Some(e) = self.conns.write().remove(id) {
             e.runs.lock().values().for_each(CancellationToken::cancel);
             let cfg = e.config.read().clone();
@@ -1547,6 +1571,26 @@ mod tests {
         engine.delete_connection(&cfg.id).unwrap();
         wait("the removed connection's query goes on", &|| engine.running() == 0);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn local_analysis_has_one_connection_that_stays() {
+        let store = Store::open_in_memory().unwrap();
+        let engine = Engine::with_store(store.clone()).unwrap();
+        let local = engine.local_analysis_connection("Local analysis").unwrap();
+        assert_eq!((local.dialect, local.mcp_access()), (Dialect::DuckDb, McpAccess::Read));
+        assert!(engine.delete_connection(&local.id).is_err());
+        // The next start finds it, in any language.
+        let engine = Engine::with_store(store).unwrap();
+        assert_eq!(engine.local_analysis_connection("Análise local").unwrap(), local);
+        assert_eq!(engine.connections().len(), 1);
+        // Older versions allowed more than one: the extra ones can go.
+        let mut extra = ConnectionConfig::new(Dialect::DuckDb);
+        extra.label = "Local DuckDB".into();
+        extra.endpoint = "local.duckdb".into();
+        engine.save_connection(extra.clone(), None).unwrap();
+        engine.delete_connection(&extra.id).unwrap();
+        assert!(engine.is_local_analysis(&local.id));
     }
 
     #[test]
