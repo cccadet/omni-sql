@@ -29,6 +29,8 @@ on:
       - scripts/package-macos.sh
       - scripts/test-macos-app.sh
       - apps/omni-sql/src/update.rs
+      - crates/omni-core/src/paths.rs
+      - crates/omni-store/src/installed.rs
   workflow_dispatch:
 
 permissions:

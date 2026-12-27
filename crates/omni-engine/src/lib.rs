@@ -18,7 +18,7 @@ use anyhow::{anyhow, bail, Context as _, Result};
 use futures::channel::oneshot;
 use omni_core::*;
 use omni_sql::Catalog;
-use omni_store::{secrets, HistoryEntry, Store};
+use omni_store::{installed, secrets, HistoryEntry, Store};
 use parking_lot::{Mutex, RwLock};
 
 pub use analysis::{s3_format_name, sniff_delimiter, JOIN_WORKSPACE, LOCAL_WORKSPACE};
@@ -330,14 +330,40 @@ fn keep_learned(new: &mut [SchemaMeta], old: &[SchemaMeta]) {
     }
 }
 
+/// What `Engine::stage_installed` could not bring over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StagedImport {
+    /// Passwords that could not be copied; the app asks for them.
+    pub passwords_missing: usize,
+    /// The local analysis data here was kept instead of the installed copy's.
+    pub analysis_kept: bool,
+}
+
 impl Engine {
     /// Opens the app database at its default location, importing the
     /// previous app's connections the first time.
     pub fn open_default() -> Result<Self> {
-        let store = Store::open(omni_store::default_path())?;
+        let path = omni_store::default_path();
+        match installed::apply(&path, &analysis::default_path()) {
+            Ok(true) => tracing::info!("imported the installed copy's data"),
+            Ok(false) => {}
+            Err(e) => tracing::warn!("importing the installed copy's data failed: {e:#}"),
+        }
+        let store = Store::open(path)?;
+        // An installed copy already has the previous app's data, and newer.
+        if installed::source().is_some() {
+            return Self::with_store(store);
+        }
         if let Some(legacy) = omni_store::legacy_path() {
             match store.import_legacy_once(&legacy) {
-                Ok(n) if n > 0 => tracing::info!("imported {n} connections from {}", legacy.display()),
+                Ok(n) if n > 0 => {
+                    tracing::info!("imported {n} connections from {}", legacy.display());
+                    for c in store.connections()? {
+                        if let Err(e) = secrets::adopt(&c) {
+                            tracing::warn!("password of an imported connection: {e:#}");
+                        }
+                    }
+                }
                 Err(e) => tracing::warn!("legacy import failed: {e:#}"),
                 _ => {}
             }
@@ -352,6 +378,17 @@ impl Engine {
             }
         }
         Self::with_store(store)
+    }
+
+    /// Copies the installed copy's data, to be merged the next time the app
+    /// starts (`omni_store::installed`). May take a while: not on the UI thread.
+    pub fn stage_installed(&self) -> Result<StagedImport> {
+        let from = installed::source().ok_or_else(|| anyhow!("no installed omni-sql was found"))?;
+        // Datasets already here stay: two databases cannot become one.
+        let theirs = installed::analysis_in(&from).exists();
+        let ours = theirs && analysis::default_path().exists() && self.analysis()?.has_datasets().map_err(|e| anyhow!(e))?;
+        let passwords_missing = installed::stage(&from, self.store.path(), theirs && !ours)?;
+        Ok(StagedImport { passwords_missing, analysis_kept: ours })
     }
 
     pub fn with_store(store: Store) -> Result<Self> {

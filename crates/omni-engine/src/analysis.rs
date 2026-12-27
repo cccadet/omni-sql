@@ -58,7 +58,11 @@ pub fn sniff_delimiter(path: &std::path::Path) -> String {
 }
 
 pub(crate) fn open(path: &std::path::Path, conns: Arc<RwLock<HashMap<String, Arc<ConnEntry>>>>) -> Result<Arc<DataEngine>> {
-    let data = DataEngine::open_migrating(path, &legacy_path()).map_err(|e| anyhow!("local analysis: {e}"))?;
+    // An installed copy has already taken the previous app's data over; the
+    // Store version imports it from there, not a stale copy from here.
+    let imports = omni_store::installed::source().is_some_and(|dir| omni_store::installed::analysis_in(&dir).exists());
+    let legacy = if imports { path.to_path_buf() } else { legacy_path() };
+    let data = DataEngine::open_migrating(path, &legacy).map_err(|e| anyhow!("local analysis: {e}"))?;
     data.set_sources(Arc::new(EngineSources { conns, active: Default::default(), next: AtomicU64::new(1) }));
     Ok(Arc::new(data))
 }

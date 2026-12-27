@@ -80,6 +80,21 @@ preview to choose which connections to bring in:
 - DBeaver's `credentials-config.json` can also be read to fill in users and
   passwords. It is decrypted in memory and passwords go straight to the keyring.
 
+### From the installed app to the Microsoft Store version
+
+The Microsoft Store version keeps its own data. When the same Windows user also
+has the installed or portable omni-sql, the first start offers to import
+everything from it: connections, saved passwords, folders, tabs, history,
+settings and local analysis data. It is also in **☰ → Import from the installed
+omni-sql…**.
+
+- Close the other omni-sql first. It is only read, and nothing in it changes.
+- The Store version reopens at the end. From then on the two do not stay in sync.
+- If you import again, a connection, tab or setting that exists in both becomes
+  the imported one, and the rest stays.
+- Local analysis data is imported only while the Store version has no datasets
+  of its own.
+
 ## Metadata
 
 omni-sql caches schemas, tables, columns and other objects per connection to

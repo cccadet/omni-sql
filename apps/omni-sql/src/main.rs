@@ -25,6 +25,7 @@ mod explorer;
 mod history;
 mod i18n;
 mod info_dialogs;
+mod installed_import;
 mod notify;
 mod plan;
 mod loading;
@@ -107,6 +108,16 @@ fn main() {
             std::process::exit(1);
         }
     };
+
+    // `omni-sql import-installed`: the Store version's import without the
+    // window; the next start merges it. The package test uses it.
+    if std::env::args().nth(1).as_deref() == Some("import-installed") {
+        if let Err(err) = engine.stage_installed() {
+            eprintln!("omni-sql import-installed: {err:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
 
     // Closing the window quits on macOS too: there is one window, and closing
     // it already ended the sessions (`Workspace::finish`).

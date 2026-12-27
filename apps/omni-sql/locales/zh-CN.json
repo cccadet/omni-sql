@@ -827,5 +827,16 @@
   "Delete documents": "删除文档",
   "Delete the documents that match a filter.": "删除符合筛选条件的文档。",
   "Collection indexes": "集合索引",
-  "List the indexes of a collection and how often each is used.": "列出集合的索引及其使用次数。"
+  "List the indexes of a collection and how often each is used.": "列出集合的索引及其使用次数。",
+  "Import from the installed omni-sql": "从已安装的 omni-sql 导入",
+  "Import from the installed omni-sql…": "从已安装的 omni-sql 导入…",
+  "The installed omni-sql is open. Close it and try again.": "已安装的 omni-sql 正在运行。请将其关闭后重试。",
+  "The data was copied. omni-sql reopens to finish.": "数据已复制。omni-sql 将重新打开以完成导入。",
+  "Some passwords could not be copied; they are asked on first use.": "部分密码无法复制；首次使用时会要求输入。",
+  "This version already has local analysis data, so it was kept and the installed copy's was not imported.": "此版本已有本地分析数据，因此予以保留，未导入已安装版本的数据。",
+  "Reopen omni-sql": "重新打开 omni-sql",
+  "There is another omni-sql on this computer. Import its connections, saved passwords, folders, tabs, history, settings and local analysis data?": "此计算机上还有另一个 omni-sql。是否导入其连接、已保存的密码、文件夹、标签页、历史记录、设置和本地分析数据？",
+  "Close the other omni-sql first. Its data does not change, and the two do not stay in sync. What both have becomes the imported one. omni-sql reopens at the end.": "请先关闭另一个 omni-sql。它的数据不会改变，两者也不会保持同步。两边都有的内容以导入的为准。完成后 omni-sql 会重新打开。",
+  "Not now": "暂不",
+  "Importing…": "正在导入…"
 }

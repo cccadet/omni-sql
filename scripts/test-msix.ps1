@@ -1,6 +1,6 @@
 # Installs, checks and removes the Store package for the current user, with
-# what it does as an installed app: where it keeps data, and MCP through the
-# alias. Meant for a throwaway machine (CI, as administrator): it makes the
+# what it does as an installed app: where it keeps data, MCP through the
+# alias, and the import of an ordinary copy's data and passwords. Meant for a throwaway machine (CI, as administrator): it makes the
 # machine trust a test certificate for as long as it runs.
 #
 #   ./scripts/test-msix.ps1 -Package target\package\store\omni-sql_0.31.0_x64-store.msix -Version 0.31.0
@@ -22,13 +22,31 @@ function Wait-Until([scriptblock]$condition, [int]$seconds) {
     }
     return [bool](& $condition)
 }
+# The id of the local analysis connection, which every copy makes for itself.
+# From the database's bytes: the runner has no SQLite client.
+function Get-ConnectionIds([string]$folder) {
+    $text = foreach ($file in "omni-sql.db", "omni-sql.db-wal") {
+        $path = Join-Path $folder $file
+        if (-not (Test-Path $path)) { continue }
+        try {
+            $stream = [System.IO.File]::Open($path, "Open", "Read", "ReadWrite,Delete")
+            try { $reader = [System.IO.StreamReader]::new($stream, [System.Text.Encoding]::Latin1); $reader.ReadToEnd() } finally { $stream.Dispose() }
+        } catch [System.IO.IOException] { } # being imported right now
+    }
+    return @([regex]::Matches("$text", "conn-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}") | ForEach-Object Value | Select-Object -Unique)
+}
+function Stop-Copy([string]$folder) {
+    $running = Get-Process omni-sql -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($folder, [StringComparison]::OrdinalIgnoreCase) }
+    $running | Stop-Process -Force
+    $running | Wait-Process -Timeout 20 -ErrorAction SilentlyContinue
+}
 # `omni-sql mcp` through the alias, as an MCP client starts it.
-function Invoke-Bridge([string]$request) {
+function Invoke-Bridge([string]$request, [string]$command = "mcp") {
     $in = Join-Path $work "in.txt"; $out = Join-Path $work "out.txt"; $err = Join-Path $work "err.txt"
     [System.IO.File]::WriteAllText($in, $request)
-    $p = Start-Process -FilePath $alias -ArgumentList "mcp" -RedirectStandardInput $in -RedirectStandardOutput $out -RedirectStandardError $err -PassThru -NoNewWindow
+    $p = Start-Process -FilePath $alias -ArgumentList $command -RedirectStandardInput $in -RedirectStandardOutput $out -RedirectStandardError $err -PassThru -NoNewWindow
     $null = $p.Handle # keeps the exit code readable
-    if (-not $p.WaitForExit(30000)) { $p.Kill(); throw "omni-sql mcp did not end" }
+    if (-not $p.WaitForExit(30000)) { $p.Kill(); throw "omni-sql $command did not end" }
     return @{ Code = $p.ExitCode; Out = "$(Get-Content $out -Raw)"; Err = "$(Get-Content $err -Raw)" }
 }
 
@@ -53,7 +71,7 @@ if (Get-AppxPackage -Name $identity.Name) { throw "$($identity.Name) is already 
 $appData = Join-Path $env:APPDATA "omni-sql"
 $hadData = Test-Path $appData
 $alias = Join-Path $env:LOCALAPPDATA "Microsoft\WindowsApps\omni-sql.exe"
-$cert = $null; $trusted = $null; $installed = $null
+$cert = $null; $trusted = $null; $installed = $null; $credential = $null
 try {
     # A copy is signed: the package for the Store stays unsigned.
     $cert = New-SelfSignedCertificate -Type Custom -Subject $identity.Publisher -KeyUsage DigitalSignature -CertStoreLocation "Cert:\CurrentUser\My" `
@@ -64,6 +82,19 @@ try {
     Copy-Item $Package $signed
     & $signtool.FullName sign /fd SHA256 /sha1 $cert.Thumbprint $signed | Out-Host
     if ($LASTEXITCODE) { throw "signtool failed" }
+
+    # ── an ordinary copy with data, as someone who already uses the app has
+    $ordinary = Join-Path $work "ordinary"
+    [System.IO.Compression.ZipFile]::ExtractToDirectory((Resolve-Path $Package), $ordinary)
+    Start-Process (Join-Path $ordinary "omni-sql.exe")
+    Assert (Wait-Until { (Get-ConnectionIds $appData).Count -gt 0 } 60) "an ordinary copy has a connection in %APPDATA%\omni-sql"
+    Start-Sleep -Seconds 2
+    Stop-Copy $ordinary
+    $theirs = (Get-ConnectionIds $appData)[0]
+    $credential = "connection:$theirs"
+    & cmdkey "/generic:$credential.dev.omnisql" "/user:$credential" "/pass:package-test" | Out-Null
+    Assert ($LASTEXITCODE -eq 0) "it has a saved password"
+    $before = Get-ChildItem $appData -File -Filter "omni-sql.db*" | Get-FileHash | ForEach-Object { "$($_.Path) $($_.Hash)" }
 
     # ── installed
     Add-AppxPackage -Path $signed
@@ -89,10 +120,26 @@ try {
     $request = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"package-test","version":"1"}}}'
     $answer = Invoke-Bridge "$request`n"
     Assert ($answer.Code -eq 0 -and $answer.Out -match '"serverInfo"') "an MCP client reaches the window through the alias (exit $($answer.Code): $($answer.Err.Trim()))"
+
+    # ── import: what the window's Import button does, then the next start
+    Assert ((Get-ConnectionIds $data) -notcontains $theirs) "the ordinary copy's connection is not here before the import"
+    Stop-Copy $installed.InstallLocation
+    $import = Invoke-Bridge "" "import-installed"
+    Assert ($import.Code -eq 0) "the ordinary copy's data is copied (exit $($import.Code): $($import.Err.Trim()))"
+    Start-Process "shell:AppsFolder\$($installed.PackageFamilyName)!App"
+    Assert (Wait-Until { (Get-ConnectionIds $data) -contains $theirs } 60) "its connection is in the package's database after the next start"
+    Assert (Wait-Until { -not (Test-Path (Join-Path $data "import")) } 20) "the copied files are removed"
+    Assert ("$(& cmdkey "/list:$credential.dev.omnisql.store")" -match [regex]::Escape($theirs)) "its password was copied to the package's own entry"
+    $after = Get-ChildItem $appData -File -Filter "omni-sql.db*" | Get-FileHash | ForEach-Object { "$($_.Path) $($_.Hash)" }
+    Assert ("$before" -eq "$after") "the ordinary copy's database did not change"
+
     # New files of a packaged app under %APPDATA% end up in LocalCache\Roaming.
     $hidden = Join-Path $env:LOCALAPPDATA "Packages\$($installed.PackageFamilyName)\LocalCache\Roaming\omni-sql"
-    Assert (-not (Test-Path $hidden) -and ($hadData -or -not (Test-Path $appData))) "nothing is written to %APPDATA%\omni-sql, the other versions' folder"
+    Assert (-not (Test-Path $hidden)) "nothing is written to %APPDATA%\omni-sql, the other versions' folder"
 } finally {
+    if ($credential) { foreach ($service in "dev.omnisql", "dev.omnisql.store") { & cmdkey "/delete:$credential.$service" | Out-Null } }
+    if (Test-Path (Join-Path $work "ordinary")) { Stop-Copy (Join-Path $work "ordinary") }
+    if (-not $hadData) { Remove-Item -Recurse -Force $appData -ErrorAction SilentlyContinue }
     $log = if ($installed) { Join-Path $env:LOCALAPPDATA "Packages\$($installed.PackageFamilyName)\LocalState\omni-sql\logs\omni-sql.log" }
     if ($log -and (Test-Path $log)) { Write-Host "── log"; Get-Content $log | Out-Host }
     if ($installed) {

@@ -15,6 +15,7 @@ use parking_lot::Mutex;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
+pub mod installed;
 pub mod local_storage;
 pub mod transfer;
 pub mod secrets;

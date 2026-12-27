@@ -148,6 +148,33 @@ pub fn quit(cx: &mut App) {
     });
 }
 
+/// Closes the app and opens it again, to finish an import. When closing has
+/// to ask first (unsaved changes, running queries), the import waits for the
+/// next start.
+pub fn reopen(cx: &mut App) {
+    let Some((workspace, window)) = cx.try_global::<MainWindow>().map(|m| (m.0.clone(), m.1)) else { return };
+    let close = window.update(cx, |_, window, cx| workspace.update(cx, |this, cx| this.may_close(window, cx)).unwrap_or(true));
+    if close.unwrap_or(false) {
+        if let Err(e) = start_again() {
+            tracing::warn!("opening omni-sql again: {e}");
+        }
+        cx.quit();
+    }
+}
+
+fn start_again() -> std::io::Result<()> {
+    let mut command = match omni_core::paths::package_family() {
+        // As the Start menu opens it.
+        Some(family) => {
+            let mut c = std::process::Command::new("explorer.exe");
+            c.arg(format!("shell:AppsFolder\\{family}!App"));
+            c
+        }
+        None => std::process::Command::new(std::env::current_exe()?),
+    };
+    command.spawn().map(drop)
+}
+
 impl Workspace {
     /// Whether the app can close now. With changes not applied in a grid, or
     /// something running, asks and answers no; the dialog then quits.
@@ -257,6 +284,7 @@ impl Workspace {
             // Typing and shortcuts work right after opening.
             this.focus_active(window, cx);
             this.mcp_reconfigure_notice(window, cx);
+            crate::installed_import::InstalledImport::offer(&this.engine, window, cx);
         });
         cx.defer_in(window, |this, _, cx| {
             let workspace = cx.entity();
@@ -1006,7 +1034,7 @@ impl Workspace {
         Button::new("app-menu").ghost().small().icon(Icon::new(Lucide::Menu)).tooltip(t("Menu")).dropdown_menu(move |menu, _, _| {
             let (w1, w2, w3, w4) = (workspace.clone(), workspace.clone(), workspace.clone(), workspace.clone());
             let (w5, w6, w7) = (workspace.clone(), workspace.clone(), workspace.clone());
-            let (e1, e2, e3) = (engine.clone(), engine.clone(), engine.clone());
+            let (e1, e2, e3, e4) = (engine.clone(), engine.clone(), engine.clone(), engine.clone());
             let mcp = mcp.clone();
             menu.item(PopupMenuItem::new(t("New tab (Ctrl+T)")).icon(IconName::Plus).on_click(move |_, window, cx| {
                 w1.update(cx, |this, cx| this.new_tab(&NewTab, window, cx)).ok();
@@ -1034,6 +1062,11 @@ impl Workspace {
             .when(crate::update::enabled(), |menu| {
                 menu.item(PopupMenuItem::new(t("Check for updates")).icon(IconName::RefreshCw).on_click(move |_, window, cx| {
                     w6.update(cx, |this, cx| this.check_update_now(window, cx)).ok();
+                }))
+            })
+            .when(crate::installed_import::available(), |menu| {
+                menu.item(PopupMenuItem::new(t("Import from the installed omni-sql…")).icon(Lucide::Import).on_click(move |_, window, cx| {
+                    crate::installed_import::InstalledImport::open(e4.clone(), window, cx);
                 }))
             })
             .when_some(crate::logs::path(), |menu, log| {
