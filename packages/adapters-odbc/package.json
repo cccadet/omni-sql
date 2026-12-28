@@ -17,6 +17,6 @@
     "@omni-sql/adapters-core": "workspace:*",
     "@omni-sql/dialect-descriptors": "workspace:*",
     "@omni-sql/ts-types": "workspace:*",
-    "odbc": "^2.5.0"
+    "odbc": "^2.6.0"
   }
 }
