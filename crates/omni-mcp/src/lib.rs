@@ -76,6 +76,8 @@ pub struct ApprovalRequest {
     pub sql: String,
     /// The connection the agent suggested (or the active one).
     pub connection_id: String,
+    /// The agent named that connection, rather than leaving the active one.
+    pub suggested: bool,
     pub limit: u32,
     /// What the check before running found on that connection (a missing
     /// index, many billed reads). The host checks again if the user picks
@@ -761,7 +763,7 @@ impl OmniSqlMcp {
                 Some(read_only) => (suggested, read_only, true),
                 None => {
                     let reasons: String = warnings.iter().map(warning_text).collect();
-                    let request = ApprovalRequest { sql: args.sql.clone(), connection_id: suggested.id.clone(), limit, warnings, cancel: cancel.clone() };
+                    let request = ApprovalRequest { sql: args.sql.clone(), connection_id: suggested.id.clone(), suggested: args.connection_id.is_some(), limit, warnings, cancel: cancel.clone() };
                     let chosen = match tokio::time::timeout(APPROVAL_TIMEOUT, self.host.approve(request)).await {
                         Ok(r) => r?,
                         Err(_) => {
