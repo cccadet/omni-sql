@@ -36,6 +36,7 @@ mod results;
 mod risk_dialog;
 mod row_editor;
 mod settings;
+mod sql_diff;
 mod table_dialogs;
 mod update;
 mod workspace;

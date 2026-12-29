@@ -531,7 +531,10 @@ impl Workspace {
                     let _ = reply.send(Err(omni_mcp::ToolError::unavailable("There is no query tab")));
                     return;
                 };
-                let before = tab.read(cx).sql(cx);
+                let shown = {
+                    let t = tab.read(cx);
+                    crate::mcp::ProposalTarget { title: t.title.clone(), connection: t.connection().and_then(|id| self.engine.connection(&id)), sql: t.sql(cx) }
+                };
                 let target = tab.downgrade();
                 let apply = move |before: &str, after: &str, window: &mut Window, cx: &mut App| {
                     target
@@ -545,7 +548,7 @@ impl Workspace {
                         })
                         .unwrap_or(false)
                 };
-                crate::mcp::open_proposal(proposal, before, reply, apply, window, cx);
+                crate::mcp::open_proposal(proposal, shown, reply, apply, window, cx);
             }
         }
     }
