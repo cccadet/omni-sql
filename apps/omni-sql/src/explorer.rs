@@ -38,6 +38,8 @@ pub enum ExplorerEvent {
     AnalysesLoaded,
     /// Open a new tab with this SQL on this connection.
     NewQuery { conn: String, title: String, sql: String },
+    /// The same, and run it: the rows of a local dataset.
+    ShowRows { conn: String, title: String, sql: String },
     NewConnection,
     /// Put this text at the cursor of the active tab's editor.
     InsertText(String),
@@ -782,7 +784,7 @@ impl Explorer {
         cx.emit(ExplorerEvent::InsertText(table_name(dialect, &s, &r)));
     }
 
-    /// Opens a local dataset in a new tab of the DuckDB connection.
+    /// Shows the first rows of a local dataset in a new tab of the DuckDB connection.
     pub fn open_dataset(&mut self, relation: String, window: &mut Window, cx: &mut Context<Self>) {
         let duck = match self.engine.local_analysis_connection(t("Local analysis")) {
             Ok(c) => c,
@@ -792,7 +794,7 @@ impl Explorer {
             }
         };
         let sql = Self::select_sql(Dialect::DuckDb, "main", &relation);
-        cx.emit(ExplorerEvent::NewQuery { conn: duck.id, title: relation, sql });
+        cx.emit(ExplorerEvent::ShowRows { conn: duck.id, title: relation, sql });
     }
 
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {

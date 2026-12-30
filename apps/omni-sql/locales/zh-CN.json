@@ -904,5 +904,7 @@
   "No analyses or data yet. Create an analysis, import a file, or send a result with Analyze locally.": "还没有分析或数据。请新建分析、导入文件，或通过“本地分析”发送结果。",
   "Write a query first.": "请先编写查询。",
   "Save to an analysis…": "保存到分析…",
-  "{analysis}, analysis": "{analysis}，分析"
+  "{analysis}, analysis": "{analysis}，分析",
+  "Show all {count} lines": "显示全部 {count} 行",
+  "Show less": "收起"
 }
