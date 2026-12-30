@@ -93,7 +93,7 @@ impl CsvOptions {
         .detach();
     }
 
-    fn preview_table(p: &CsvPreview, cx: &App) -> impl IntoElement {
+    pub fn preview_table(p: &CsvPreview, cx: &App) -> impl IntoElement {
         let clip = |s: &str| if s.chars().count() > SHOWN_CHARS { format!("{}…", s.chars().take(SHOWN_CHARS).collect::<String>()) } else { s.to_string() };
         let cell = |text: String, head: bool| {
             div()

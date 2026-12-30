@@ -48,12 +48,28 @@ const EDIT_SESSION: &str = "__omni_edit__";
 const MCP_SESSION: &str = "__omni_mcp__";
 /// MCP's read-only statements, where the driver itself refuses writes.
 const MCP_READ_SESSION: &str = "__omni_mcp_read__";
+/// Rows [`Engine::import_query`] copies from a connection whose results
+/// cannot stream into DuckDB.
+pub const IMPORT_ROWS: usize = 10_000;
 /// How long the checks before a run may hold it back.
 const PREFLIGHT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 /// Setting with the DuckDB memory limit (MB) the user chose.
 const MEMORY_LIMIT_SETTING: &str = "analysis.memoryLimitMb";
 /// Memory limits offered for local analysis, in MB.
 pub const MEMORY_LIMIT_OPTIONS_MB: [u32; 8] = [256, 512, 1024, 2048, 4096, 8192, 16384, 32768];
+
+/// How to read a file being imported; each field matters to its own format.
+#[derive(Debug, Clone, Default)]
+pub struct FileOptions {
+    /// CSV: `None` detects it.
+    pub delimiter: Option<String>,
+    pub excel: omni_analysis::ExcelOptions,
+}
+
+/// Whether a query's rows go straight from the driver into DuckDB.
+fn streams_to_analysis(dialect: Dialect) -> bool {
+    omni_drivers::driver_for(dialect).is_some() && !matches!(dialect, Dialect::MongoDb | Dialect::Firestore)
+}
 
 /// Why a result's rows cannot be edited in the grid: a type so the app can
 /// word each case in its own language; `Display` is the English.
@@ -562,6 +578,13 @@ impl Engine {
 
     fn params(&self, e: &ConnEntry) -> Result<ConnectParams> {
         connect_params(e)
+    }
+
+    /// Uses the DuckDB file at `path` instead of the default one, importing
+    /// nothing from the previous app (tests).
+    pub fn open_analysis_at(&self, path: &std::path::Path) -> Result<()> {
+        *self.analysis.lock() = Some(analysis::open_at(path, self.conns.clone())?);
+        Ok(())
     }
 
     /// The local analysis engine (`local.duckdb`), opened (and the previous
@@ -1177,7 +1200,7 @@ impl Engine {
         self.spawn(async move {
             let data = this.analysis()?;
             let dialect = this.entry(&conn_id)?.config.read().dialect;
-            let streamable = omni_drivers::driver_for(dialect).is_some() && !matches!(dialect, Dialect::MongoDb | Dialect::Firestore);
+            let streamable = streams_to_analysis(dialect);
             tokio::task::spawn_blocking(move || {
                 let truncated = rs.state() == ResultState::Truncated;
                 if truncated && streamable {
@@ -1188,6 +1211,7 @@ impl Engine {
                         connection_id: conn_id,
                         sql: rs.sql.to_string(),
                         selection: omni_analysis::ImportSelection::Full,
+                        read_only: false,
                     });
                 }
                 let schema = rs.schema().ok_or("the result has no rows to import")?;
@@ -1205,6 +1229,59 @@ impl Engine {
             })
             .await?
             .map_err(|e| anyhow!(e))
+        })
+    }
+
+    /// Runs a read-only query and copies its rows into a dataset (MCP). They
+    /// stream to the end where the driver can; elsewhere at most
+    /// [`IMPORT_ROWS`] are kept and the dataset says it is truncated.
+    pub fn import_query(&self, conn_id: &str, sql: &str, name: &str, cancel: CancellationToken) -> oneshot::Receiver<Result<omni_analysis::DatasetRef>> {
+        let (this, conn_id, sql, name) = (self.clone(), conn_id.to_string(), sql.to_string(), name.to_string());
+        let working = self.track(&cancel);
+        self.spawn(async move {
+            let _working = working;
+            let data = this.analysis()?;
+            let dialect = this.entry(&conn_id)?.config.read().dialect;
+            if streams_to_analysis(dialect) {
+                return analysis::run_import(data, &cancel, move |data, operation_id| {
+                    data.import_source(omni_analysis::SourceImportRequest {
+                        operation_id,
+                        workspace_id: LOCAL_WORKSPACE.into(),
+                        name,
+                        connection_id: conn_id,
+                        sql,
+                        selection: omni_analysis::ImportSelection::Full,
+                        read_only: true,
+                    })
+                })
+                .await;
+            }
+            let rs = this.run_bounded(&conn_id, &sql, IMPORT_ROWS, true, cancel.clone()).await??;
+            analysis::run_import(data, &cancel, move |data, operation_id| {
+                data.import_result(omni_analysis::ImportResultRequest {
+                    operation_id,
+                    workspace_id: LOCAL_WORKSPACE.into(),
+                    name,
+                    schema: rs.schema().ok_or("the query returns no rows to import")?,
+                    batches: rs.batches(),
+                    rows_more_available: rs.state() == ResultState::Truncated,
+                    source_connection_id: Some(conn_id),
+                    source_sql: Some(sql),
+                    selection: omni_analysis::ImportSelection::Full,
+                })
+            })
+            .await
+        })
+    }
+
+    /// The first rows of a dataset, outside the query history.
+    pub fn dataset_sample(&self, relation: &str, limit: usize) -> oneshot::Receiver<Result<omni_analysis::AnalysisQueryResult>> {
+        let (this, relation) = (self.clone(), relation.to_string());
+        self.spawn(async move {
+            let data = this.analysis()?;
+            let sql = format!("SELECT * FROM {}", Dialect::DuckDb.quote_ident(&relation));
+            let request = omni_analysis::QueryRequest { operation_id: analysis::operation_id(), workspace_id: LOCAL_WORKSPACE.into(), sql, limit };
+            tokio::task::spawn_blocking(move || data.query(request)).await?.map_err(|e| anyhow!(e))
         })
     }
 
@@ -1305,34 +1382,54 @@ impl Engine {
         })
     }
 
-    /// Imports a CSV, Parquet or JSON file into the DuckDB connection's
+    /// The first rows of a sheet of an Excel workbook.
+    pub fn preview_excel(&self, path: std::path::PathBuf, options: omni_analysis::ExcelOptions) -> oneshot::Receiver<Result<omni_analysis::CsvPreview>> {
+        self.spawn(async move { tokio::task::spawn_blocking(move || omni_analysis::preview_excel(&path, &options)).await?.map_err(|e| anyhow!(e)) })
+    }
+
+    /// Imports a CSV, Excel, Parquet or JSON file into the DuckDB connection's
     /// datasets. A CSV uses `delimiter`, else the one sniffed (`;`, tab or `,`).
-    pub fn import_file(&self, path: std::path::PathBuf, name: &str, delimiter: Option<String>) -> oneshot::Receiver<Result<omni_analysis::DatasetRef>> {
+    pub fn import_file(&self, path: std::path::PathBuf, name: &str, options: FileOptions, cancel: CancellationToken) -> oneshot::Receiver<Result<omni_analysis::DatasetRef>> {
         let (this, name) = (self.clone(), name.to_string());
+        let working = self.track(&cancel);
         self.spawn(async move {
+            let _working = working;
             let data = this.analysis()?;
-            let extension = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
-            let (format, delimiter) = match extension.as_str() {
-                "csv" => (omni_analysis::FileFormat::Csv, Some(delimiter.unwrap_or_else(|| analysis::sniff_delimiter(&path)))),
-                "tsv" => (omni_analysis::FileFormat::Csv, Some(delimiter.unwrap_or_else(|| "\t".to_string()))),
-                "parquet" => (omni_analysis::FileFormat::Parquet, None),
-                "json" | "jsonl" | "ndjson" => (omni_analysis::FileFormat::Json, None),
-                _ => anyhow::bail!("import CSV, TSV, Parquet or JSON files"),
-            };
-            tokio::task::spawn_blocking(move || {
-                data.import_file(omni_analysis::FileImportRequest {
-                    operation_id: analysis::operation_id(),
-                    workspace_id: LOCAL_WORKSPACE.into(),
-                    name,
-                    path,
-                    format,
-                    delimiter,
-                    selection: omni_analysis::ImportSelection::Full,
-                })
-            })
-            .await?
-            .map_err(|e| anyhow!(e))
+            let dataset = this.read_file(path, name, options.clone(), &cancel).await?;
+            let options = omni_analysis::FileSourceOptions { delimiter: options.delimiter, excel: options.excel };
+            tokio::task::spawn_blocking(move || data.set_source_options(&dataset.id, options)).await?.map_err(|e| anyhow!(e))
         })
+    }
+
+    async fn read_file(&self, path: std::path::PathBuf, name: String, options: FileOptions, cancel: &CancellationToken) -> Result<omni_analysis::DatasetRef> {
+        let FileOptions { delimiter, excel } = options;
+        let data = self.analysis()?;
+        let extension = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
+        if extension == "xlsx" {
+            return analysis::run_import(data, cancel, move |data, operation_id| {
+                data.import_excel(omni_analysis::ExcelImportRequest { operation_id, workspace_id: LOCAL_WORKSPACE.into(), name, path, options: excel })
+            })
+            .await;
+        }
+        let (format, delimiter) = match extension.as_str() {
+            "csv" => (omni_analysis::FileFormat::Csv, Some(delimiter.unwrap_or_else(|| analysis::sniff_delimiter(&path)))),
+            "tsv" => (omni_analysis::FileFormat::Csv, Some(delimiter.unwrap_or_else(|| "\t".to_string()))),
+            "parquet" => (omni_analysis::FileFormat::Parquet, None),
+            "json" | "jsonl" | "ndjson" => (omni_analysis::FileFormat::Json, None),
+            _ => anyhow::bail!("import CSV, TSV, Excel (.xlsx), Parquet or JSON files"),
+        };
+        analysis::run_import(data, cancel, move |data, operation_id| {
+            data.import_file(omni_analysis::FileImportRequest {
+                operation_id,
+                workspace_id: LOCAL_WORKSPACE.into(),
+                name,
+                path,
+                format,
+                delimiter,
+                selection: omni_analysis::ImportSelection::Full,
+            })
+        })
+        .await
     }
 
     /// Makes a query of another connection a table S3 queries can join
@@ -1361,6 +1458,7 @@ impl Engine {
                         connection_id: conn_id,
                         sql,
                         selection: omni_analysis::ImportSelection::Full,
+                        read_only: false,
                     })
                 }
             })
@@ -1374,6 +1472,39 @@ impl Engine {
         self.analysis()?.list_datasets(workspace).map_err(|e| anyhow!(e))
     }
 
+    /// Reads a dataset's file, or runs its source query, again: the same table
+    /// gets the new rows. If that fails the old rows stay.
+    pub fn refresh_dataset(&self, relation: &str) -> oneshot::Receiver<Result<omni_analysis::DatasetRef>> {
+        let (this, relation) = (self.clone(), relation.to_string());
+        self.spawn(async move {
+            let data = this.analysis()?;
+            let old = this.datasets(LOCAL_WORKSPACE)?.into_iter().find(|d| d.relation_name == relation).ok_or_else(|| anyhow!("the dataset no longer exists"))?;
+            if !old.refreshable() {
+                bail!("this dataset does not know where its rows came from");
+            }
+            let fresh = match (old.source_file(), &old.source_connection_id, &old.source_sql) {
+                (Some(path), ..) => {
+                    let o = old.source_options.clone().unwrap_or_default();
+                    this.import_file(path.into(), &old.name, FileOptions { delimiter: o.delimiter, excel: o.excel }, Default::default()).await??
+                }
+                (None, Some(conn), Some(sql)) => {
+                    let dialect = this.entry(conn)?.config.read().dialect;
+                    // It may have come from a statement that writes and returns rows.
+                    omni_sql::check_read_only(sql, dialect).map_err(|reason| anyhow!("its query is not read-only, so it is not run again. {reason}"))?;
+                    this.import_query(conn, sql, &old.name, Default::default()).await??
+                }
+                _ => bail!("this dataset does not know where its rows came from"),
+            };
+            tokio::task::spawn_blocking(move || {
+                data.replace_dataset(LOCAL_WORKSPACE, &old.id, &fresh.id).map_err(|e| {
+                    let _ = data.drop_dataset(LOCAL_WORKSPACE, &fresh.id);
+                    anyhow!(e)
+                })
+            })
+            .await?
+        })
+    }
+
     /// Deletes the dataset shown as `relation` (a table of the DuckDB
     /// connection, or `local.<relation>` of an S3 one).
     pub fn drop_dataset(&self, relation: &str) -> oneshot::Receiver<Result<bool>> {
@@ -1384,10 +1515,14 @@ impl Engine {
                 for workspace in [LOCAL_WORKSPACE, JOIN_WORKSPACE] {
                     let datasets = data.list_datasets(workspace)?;
                     if let Some(d) = datasets.iter().find(|d| d.relation_name == relation) {
-                        return data.drop_dataset(workspace, &d.id);
+                        let dropped = data.drop_dataset(workspace, &d.id)?;
+                        if let Err(e) = this.store.forget_dataset(&d.id) {
+                            tracing::warn!("removing a dataset from its analyses: {e:#}");
+                        }
+                        return Ok(dropped);
                     }
                 }
-                Ok(false)
+                Ok::<_, String>(false)
             })
             .await?
             .map_err(|e| anyhow!(e))

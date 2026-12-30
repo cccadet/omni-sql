@@ -3,16 +3,39 @@
 omni-sql embeds DuckDB for local analysis. Import query results, local files and
 S3 objects as datasets, then query and join them with DuckDB SQL in the
 tab of the **Local analysis** connection, which is ready from the first start.
-MCP clients may only read it, with your approval; edit the connection to change that.
+MCP clients may read it and add files or query results to it, each with your approval
+([details](MCP.md#importing-data)); edit the connection to change that.
 
 ![Six steps: run a query, choose Analyze locally, copy the result into DuckDB, import a CSV, write a join, and read the combined result](images/app/local-analysis.gif)
+
+## Analyses
+
+An analysis groups what answers one question, such as "Sales 2026": its datasets and
+the queries over them. They are listed under **Analyses** in the sidebar, whatever
+the active connection; a click opens one in a tab of its own.
+
+- **Create one** with **+ → New analysis…** beside **Analyses**.
+- **Add data** with **Add file** in its tab, or right-click a dataset in the sidebar
+  and choose **Add to an analysis…**. A dataset can be in several analyses.
+- **Save a query** from a query tab with **⋮ → Save to an analysis…**. **Open** in the
+  analysis brings it back in a new tab, on the connection it was saved with; changes
+  in that tab do not change the saved query.
+- **Refresh** beside a dataset reads its file, or runs its source query, again. The
+  table keeps its name, so the saved queries go on working; if reading fails, the old
+  rows stay. Source queries that are not read-only are not run again. Files imported
+  by an earlier version with their own delimiter, sheet or cells are read again with
+  the detected ones.
+- **Deleting an analysis** deletes its saved queries. Its datasets stay, under
+  **Data without an analysis**.
+
+[Agents connected by MCP](MCP.md#analyses) can create analyses and save queries in them too.
 
 ## Importing data
 
 | Source | How |
 | --- | --- |
 | Query result | Run a query and choose **Analyze locally → Copy into DuckDB…**, then name the dataset; **Open** in the notice shows it in a new tab. Your tab keeps its SQL and connection. |
-| Local file | **+** beside **Local analysis** in the sidebar accepts CSV, JSON and Parquet. CSV imports show a preview of up to 20 rows and let you pick comma, semicolon, Tab or a custom single-character delimiter. |
+| Local file | **+** beside **Analyses** in the sidebar, or **Add file** in an analysis, accepts CSV, Excel, JSON and Parquet. CSV imports show a preview of up to 20 rows and let you pick comma, semicolon, Tab or a custom single-character delimiter. Excel imports read one sheet (`.xlsx` only) and let you choose the sheet, the cells and whether the first row has the column names; the first one downloads DuckDB's `excel` extension. |
 | S3 | Create an S3 connection; buckets appear as schemas in **Objects**. CSV and Parquet work out of the box; Delta, Iceberg and DuckLake depend on DuckDB extensions that may need network access on first use. |
 
 A query result is copied whole. When the grid stopped at the row or memory limit,
@@ -27,7 +50,7 @@ file; the longest matching prefix wins when a bucket contains mixed data.
 ## Storage
 
 Datasets are saved in the application's `local.duckdb` and survive restarts.
-They are listed under **Local analysis** in the explorer: a click opens one in a
+They are listed under **Analyses** in the explorer: a click opens one in a
 new tab, and its menu deletes it with its table and metadata. Datasets used only
 for a session's joins and staging files are cleared when the app exits.
 

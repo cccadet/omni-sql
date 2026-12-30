@@ -28,7 +28,7 @@ use omni_core::{ConnectionConfig, Dialect, McpAccess, RunWarning};
 use omni_engine::Engine;
 use omni_mcp::transport::{self, HttpServer, LocalServer};
 use omni_sql::{RiskAnalysis, RiskLevel};
-use omni_mcp::{ActiveTab, ApprovalRequest, CallRecord, Host, OmniSqlMcp, Proposal, ToolError};
+use omni_mcp::{ActiveTab, ApprovalRequest, CallRecord, Host, ImportRequest, ImportSource, OmniSqlMcp, Proposal, ToolError};
 use parking_lot::Mutex;
 
 const HISTORY: usize = 200;
@@ -37,6 +37,9 @@ pub enum UiRequest {
     Active(oneshot::Sender<ActiveTab>),
     Approve(ApprovalRequest, oneshot::Sender<Option<String>>),
     Propose(Proposal, oneshot::Sender<Result<bool, ToolError>>),
+    ApproveImport(ImportRequest, oneshot::Sender<bool>),
+    DatasetsChanged,
+    AnalysesChanged,
 }
 
 struct AppHost {
@@ -67,6 +70,20 @@ impl Host for AppHost {
         let (tx, rx) = oneshot::channel();
         self.tx.unbounded_send(UiRequest::Propose(proposal, tx)).map_err(|_| ToolError::unavailable("The omni-sql window is closed"))?;
         rx.await.unwrap_or(Ok(false))
+    }
+
+    async fn approve_import(&self, request: ImportRequest) -> Result<bool, ToolError> {
+        let (tx, rx) = oneshot::channel();
+        self.tx.unbounded_send(UiRequest::ApproveImport(request, tx)).map_err(|_| ToolError::unavailable("The omni-sql window is closed"))?;
+        Ok(rx.await.unwrap_or(false))
+    }
+
+    fn datasets_changed(&self) {
+        let _ = self.tx.unbounded_send(UiRequest::DatasetsChanged);
+    }
+
+    fn analyses_changed(&self) {
+        let _ = self.tx.unbounded_send(UiRequest::AnalysesChanged);
     }
 
     fn record(&self, call: CallRecord) {
@@ -454,6 +471,123 @@ pub fn open_approval(engine: Engine, request: ApprovalRequest, active: Option<St
                     .child(Button::new("mcp-run").map(|b| if dangerous { b.danger() } else { b.primary() }).label(t("Run")).disabled(blocked).on_click(move |_, window, cx| {
                         let chosen = v.read(cx).selected.clone();
                         send(&run, Some(chosen));
+                        window.close_dialog(cx);
+                    })),
+            )
+    });
+    watch_cancel(request.cancel, reply, id, window, cx);
+}
+
+// ───────── import
+
+/// A file or a query result an MCP client wants to copy into DuckDB.
+struct ImportView {
+    engine: Engine,
+    source: ImportSource,
+    name: String,
+    analysis: Option<String>,
+    block: Option<SqlBlock>,
+}
+
+fn file_size(bytes: u64) -> String {
+    match bytes {
+        0..1024 => format!("{bytes} B"),
+        1024..1_048_576 => format!("{:.1} KB", bytes as f64 / 1024.),
+        1_048_576..1_073_741_824 => format!("{:.1} MB", bytes as f64 / 1_048_576.),
+        _ => format!("{:.1} GB", bytes as f64 / 1_073_741_824.),
+    }
+}
+
+impl Render for ImportView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let field = |label: &str, value: String| {
+            h_flex()
+                .gap_3()
+                .items_start()
+                .text_sm()
+                .child(div().w(px(130.)).flex_shrink_0().text_color(theme.muted_foreground).child(label.to_string()))
+                .child(div().flex_1().min_w_0().whitespace_normal().child(value))
+        };
+        let body = match &self.source {
+            ImportSource::File { path, bytes, options } => {
+                let excel = &options.excel;
+                v_flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .p_3()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(theme.primary)
+                            .bg(theme.secondary)
+                            .font_family(theme.mono_font_family.clone())
+                            .text_sm()
+                            .whitespace_normal()
+                            .child(path.display().to_string()),
+                    )
+                    .child(field(t("Size"), file_size(*bytes)))
+                    .children(options.delimiter.as_ref().map(|d| field(t("Delimiter"), if d == "\t" { t("Tab").into() } else { d.clone() })))
+                    .children(excel.sheet.as_ref().map(|s| field(t("Sheet"), s.clone())))
+                    .children(excel.range.as_ref().map(|r| field(t("Cells"), r.clone())))
+            }
+            ImportSource::Query { connection_id, warnings, .. } => {
+                let c = self.engine.connection(connection_id);
+                let mut alerts: Vec<Alert> = vec![];
+                if c.as_ref().is_some_and(omni_mcp::is_production) {
+                    alerts.push(Alert::error("mcp-import-production", t("Production environment: every row of this query will be read.")));
+                }
+                for (i, w) in warnings.iter().enumerate() {
+                    let (title, text, ..) = crate::query_tab::run_warning_text(w);
+                    alerts.push(Alert::warning(("mcp-import-warning", i), format!("{title}. {text}")));
+                }
+                v_flex()
+                    .gap_2()
+                    .child(field(t("Read from"), c.as_ref().map(|c| connection_label(c, cx)).unwrap_or_default()))
+                    .children(alerts.into_iter().map(|a| a.small()))
+                    .children(self.block.as_ref().map(|b| b.render(true, cx)))
+            }
+        };
+        v_flex()
+            .gap_3()
+            .child(div().text_sm().child(match &self.source {
+                ImportSource::File { .. } => t("This file will be copied into Local analysis (DuckDB) on this computer."),
+                ImportSource::Query { .. } => t("The rows of this read-only query will be copied into Local analysis (DuckDB) on this computer."),
+            }))
+            .child(body)
+            .child(field(t("Dataset"), self.name.clone()))
+            .children(self.analysis.clone().map(|a| field(t("Analysis"), a)))
+            .child(div().text_xs().text_color(theme.muted_foreground).child(t("The MCP client receives the columns, the row count and the first rows. It can query the rest under the approval settings of Local analysis.")))
+    }
+}
+
+pub fn open_import(engine: Engine, request: ImportRequest, reply: oneshot::Sender<bool>, window: &mut Window, cx: &mut App) {
+    crate::notify::desktop(t("MCP approval"), t("An MCP client asks to import data into Local analysis. Approve or reject it in omni-sql."), window, cx);
+    let block = match &request.source {
+        ImportSource::Query { sql, .. } => Some(SqlBlock::new("mcp-import-sql", sql)),
+        ImportSource::File { .. } => None,
+    };
+    let view = cx.new(|_| ImportView { engine, source: request.source, name: request.name, analysis: request.analysis, block });
+    let reply: Reply<bool> = Rc::new(RefCell::new(Some(reply)));
+    let (r1, r2, r3) = (reply.clone(), reply.clone(), reply.clone());
+    let id = window.open_dialog(cx, move |dialog, _, cx| {
+        let (accept, reject, closed) = (r1.clone(), r2.clone(), r3.clone());
+        dialog
+            .centered()
+            .title(client_title(t("Approve import"), cx))
+            .w(px(720.))
+            .child(view.clone())
+            .on_close(move |_, _, _| send(&closed, false))
+            .footer(
+                h_flex()
+                    .gap_2()
+                    .justify_end()
+                    .child(Button::new("mcp-import-reject").outline().label(t("Reject")).on_click(move |_, window, cx| {
+                        send(&reject, false);
+                        window.close_dialog(cx);
+                    }))
+                    .child(Button::new("mcp-import-accept").primary().label(t("Import")).on_click(move |_, window, cx| {
+                        send(&accept, true);
                         window.close_dialog(cx);
                     })),
             )

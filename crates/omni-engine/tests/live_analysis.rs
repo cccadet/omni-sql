@@ -96,10 +96,22 @@ fn analysis_through_the_engine() {
     assert!(matches!(failed.results.lock().last().unwrap().state(), ResultState::Failed(_)));
     assert!(block(engine.drop_dataset(&dataset.relation_name)));
 
+    // An MCP import streams every row, and the server refuses a write hidden in a SELECT.
+    let run = |sql: &str| block(engine.run_bounded(&pg, sql, 10, false, Default::default()));
+    run("drop sequence if exists omni_import_seq");
+    run("create sequence omni_import_seq");
+    let imported = block(engine.import_query(&pg, "select n from generate_series(1, 12000) n", "pg import", Default::default()));
+    assert_eq!(imported.row_count, 12_000);
+    assert_eq!(block(engine.dataset_sample(&imported.relation_name, 5)).rows.len(), 5);
+    let refused = futures::executor::block_on(engine.import_query(&pg, "select nextval('omni_import_seq')", "write", Default::default())).unwrap();
+    assert!(refused.unwrap_err().to_string().contains("read-only"));
+    run("drop sequence omni_import_seq");
+    assert!(block(engine.drop_dataset(&imported.relation_name)));
+
     // JSON with lists and nested documents.
     let json = scratch.join("nested.json");
     std::fs::write(&json, "{\"a\":1,\"l\":[1,2],\"d\":[{\"x\":[\"é\"]}]}\n{\"a\":2,\"l\":[],\"d\":null}\n").unwrap();
-    let dataset = block(engine.import_file(json, "nested", None));
+    let dataset = block(engine.import_file(json, "nested", Default::default(), Default::default()));
     let rs = query(&engine, &local, &format!("SELECT a, len(l), l[2]::VARCHAR, d[1].x[1] FROM \"{}\" ORDER BY a", dataset.relation_name));
     assert_eq!(texts(&rs), [["1", "2", "2", "é"], ["2", "0", "", ""]]);
     assert!(block(engine.drop_dataset(&dataset.relation_name)));
