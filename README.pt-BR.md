@@ -65,7 +65,7 @@ dois com SQL. Tudo acontece no seu computador, e nada é gravado no banco de ori
 | <img src="docs/images/database-icons/scylladb.svg" width="18" height="18" alt="" /> ScyllaDB <sup>beta</sup> | <img src="docs/images/database-icons/hana.svg" width="18" height="18" alt="" /> SAP HANA <sup>beta</sup> | <img src="docs/images/database-icons/db2.svg" width="18" height="18" alt="" /> IBM Db2 <sup>beta</sup> | <img src="docs/images/database-icons/flightsql.svg" width="18" height="18" alt="" /> Arrow Flight SQL <sup>beta</sup> |
 | <img src="docs/images/database-icons/firestore.svg" width="18" height="18" alt="" /> Firestore <sup>beta</sup> | | | |
 
-CSV, JSON, Parquet e S3 também funcionam, e outros bancos se conectam por JDBC ou
+CSV, Excel, JSON, Parquet e S3 também funcionam, e outros bancos se conectam por JDBC ou
 ODBC (experimental). [O que funciona em cada um](docs/DATABASE-SUPPORT.md)
 
 ## Instalação
@@ -81,7 +81,7 @@ banco importante.
 
 ## Sua primeira consulta
 
-**Com um arquivo:** clique em **+** ao lado de **Análise local**, escolha um CSV e
+**Com um arquivo:** clique em **+** ao lado de **Análises**, importe um CSV e
 consulte-o na conexão **Análise local**.
 
 **Com um banco:** pressione **Ctrl+Alt+O**, crie uma conexão, escreva o SQL e

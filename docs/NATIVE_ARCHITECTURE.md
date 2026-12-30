@@ -163,7 +163,16 @@ services/jvm-sidecar        só JDBC, por stdio
   leitura, a última não sai): os datasets locais (workspace `local-duckdb`) como
   tabelas de `main`, consulta só leitura em Arrow direto para a grade.
   Explorer: "Import file…" (CSV com `;`, tab ou `,` detectado no cabeçalho,
-  TSV, Parquet, JSON) e "Delete dataset…".
+  TSV, Excel, Parquet, JSON) e "Delete dataset…". O Excel (`.xlsx`) é lido pela
+  extensão `excel` do DuckDB, baixada no primeiro uso, numa conexão própria em
+  memória que grava um Parquet temporário (como o JSON): a conexão do
+  `local.duckdb` segue sem acesso a arquivos.
+- **Análises** (`omni-store/src/analyses.rs`, telas em `apps/omni-sql/src/analyses.rs`):
+  título, observações, consultas salvas e os ids dos datasets, no `omni-sql.db`; um
+  dataset pode estar em várias. "Atualizar" importa de novo com outro nome e troca a
+  tabela numa transação (`replace_dataset`), que mantém id e nome; as opções de
+  leitura do arquivo ficam no registro do dataset, e a consulta de origem só roda de
+  novo se for somente leitura. As abas de análise ficam depois das de consulta.
 - Conexão **S3**: buckets, região, endpoint opcional (MinIO/compatível),
   chave de acesso no usuário e segredo no keyring; o formato das opções é o
   do app antigo (`buckets`, `region`, `endpoint`, `ducklakeMappings`), então
@@ -232,7 +241,7 @@ services/jvm-sidecar        só JDBC, por stdio
   output schema (`Json<T>`), limites (SQL 32 KiB, justificativa 8 KiB,
   resultado 256 KiB, 100 linhas por padrão e no máximo 1.000, aprovação em
   até 120 s) e erros (`isError` com `{"code","message"}`). As instruções e
-  as 4 skills (agora `crates/omni-mcp/skills/*/SKILL.md`, embutidas no
+  as skills (5 com `local-analysis`, agora `crates/omni-mcp/skills/*/SKILL.md`, embutidas no
   binário e gravadas em `<dados>/omni-sql/mcp-skills` ao abrir o app).
 - Acesso por conexão, como antes: `mcpAccess` (off/read/write) e
   `mcpApproval` (ask/autoRead/auto), agora no diálogo de conexão. Off some
@@ -257,6 +266,13 @@ services/jvm-sidecar        só JDBC, por stdio
     Bearer com 16+ caracteres sem espaço (não fica salvo), sem sessão,
     resposta JSON, corpo até 64 KiB, até 16 pedidos simultâneos, Host
     restrito a loopback (proteção contra DNS rebinding).
+- `importFile` e `importQueryResult` copiam arquivos e consultas para a Análise
+  local. Sempre pedem aprovação; o caminho é resolvido antes de mostrar e
+  caminhos de rede são recusados sem abrir (abrir um UNC envia a credencial do
+  Windows). A consulta roda com `readOnly` no driver, quando ele impõe leitura.
+- `listAnalyses`, `getAnalysis`, `saveAnalysis` e `saveAnalysisQuery`: histórico de
+  análises para o agente. Salvar não pede aprovação porque não executa nem
+  substitui nada; consultas de conexões com acesso Off não são devolvidas.
 - Painel MCP (botão "MCP" na barra de abas): estado do endpoint local,
   configuração do cliente para copiar, iniciar/parar HTTP e as últimas
   chamadas (ferramenta, conexão, resultado, se foi automática; nunca as
