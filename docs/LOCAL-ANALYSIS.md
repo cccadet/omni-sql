@@ -19,7 +19,10 @@ the active connection; a click opens one in a tab of its own.
   and choose **Add to an analysis…**. A dataset can be in several analyses.
 - **Save a query** from a query tab with **⋮ → Save to an analysis…**. **Open** in the
   analysis brings it back in a new tab, on the connection it was saved with; changes
-  in that tab do not change the saved query.
+  in that tab do not change the saved query. A long one shows its first lines, and
+  **Show all** the rest.
+- **Open** beside a dataset, or a click on it in the sidebar, shows its first 100 rows
+  in a new tab.
 - **Refresh** beside a dataset reads its file, or runs its source query, again. The
   table keeps its name, so the saved queries go on working; if reading fails, the old
   rows stay. Source queries that are not read-only are not run again. Files imported

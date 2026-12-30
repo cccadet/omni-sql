@@ -22,6 +22,9 @@ pub type OnSaved = Rc<dyn Fn(i64, &mut Window, &mut App)>;
 
 type Action = Rc<dyn Fn(&mut Window, &mut App)>;
 
+/// Lines of a saved query shown before "Show all".
+const PREVIEW_LINES: usize = 6;
+
 // ───────── dialogs
 
 /// Creates an analysis, or edits the title and notes of one.
@@ -281,6 +284,8 @@ pub struct AnalysisView {
     datasets: Vec<DatasetRef>,
     /// Relations being read again from their source.
     refreshing: HashSet<String>,
+    /// Saved queries whose SQL is shown whole.
+    expanded: HashSet<i64>,
 }
 
 impl EventEmitter<AnalysisEvent> for AnalysisView {}
@@ -296,7 +301,7 @@ pub fn datasets_of(a: &Analysis, all: &[DatasetRef]) -> Vec<DatasetRef> {
 
 impl AnalysisView {
     pub fn new(engine: Engine, id: i64) -> Self {
-        let mut this = Self { engine, id, analysis: None, datasets: vec![], refreshing: HashSet::new() };
+        let mut this = Self { engine, id, analysis: None, datasets: vec![], refreshing: HashSet::new(), expanded: HashSet::new() };
         this.load();
         this
     }
@@ -359,7 +364,10 @@ impl AnalysisView {
             let conn = q.connection_id.as_ref().and_then(|id| self.engine.connection(id)).map(|c| c.label);
             let by = if q.by_agent { t("Saved by the agent") } else { t("Saved by you") };
             let about = [Some(by.to_string()), Some(date(q.created_at)), conn].into_iter().flatten().collect::<Vec<_>>().join(" · ");
-            let preview: String = q.sql.trim().lines().take(3).collect::<Vec<_>>().join("\n");
+            let sql = q.sql.trim();
+            let (id, lines) = (q.id, sql.lines().count());
+            let expanded = self.expanded.contains(&id);
+            let preview = if expanded { sql.to_string() } else { sql.lines().take(PREVIEW_LINES).collect::<Vec<_>>().join("\n") };
             let (open, delete) = (q.clone(), q.clone());
             h_flex()
                 .py_2()
@@ -375,7 +383,18 @@ impl AnalysisView {
                         .child(div().font_weight(FontWeight::SEMIBOLD).child(q.title.clone()))
                         .child(div().text_xs().text_color(theme.muted_foreground).child(about))
                         .when(!q.notes.is_empty(), |el| el.child(div().text_sm().whitespace_normal().child(q.notes.clone())))
-                        .child(div().p_2().rounded_md().bg(theme.secondary).overflow_hidden().font_family(theme.mono_font_family.clone()).text_xs().child(preview)),
+                        .child(div().p_2().rounded_md().bg(theme.secondary).overflow_hidden().font_family(theme.mono_font_family.clone()).text_xs().child(preview))
+                        .when(lines > PREVIEW_LINES, |el| {
+                            let label = if expanded { t("Show less").to_string() } else { tr!("Show all {count} lines", count = lines) };
+                            el.child(h_flex().child(Button::new(("expand-saved-query", i)).ghost().xsmall().icon(if expanded { IconName::ChevronUp } else { IconName::ChevronDown }).label(label).on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    if !this.expanded.remove(&id) {
+                                        this.expanded.insert(id);
+                                    }
+                                    cx.notify();
+                                },
+                            ))))
+                        }),
                 )
                 .child(Button::new(("open-saved-query", i)).outline().small().label(t("Open")).accessibility_label(tr!("Open {name}", name = q.title)).on_click(cx.listener(move |_, _, _, cx| {
                     cx.emit(AnalysisEvent::OpenQuery { title: open.title.clone(), sql: open.sql.clone(), conn: open.connection_id.clone() });

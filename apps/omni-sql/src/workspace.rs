@@ -1086,6 +1086,13 @@ impl Workspace {
                 self.sync_explorer(cx);
                 self.focus_active(window, cx);
             }
+            ExplorerEvent::ShowRows { conn, title, sql } => {
+                self.add_tab(title.clone(), Some(conn.clone()), sql.clone(), window, cx);
+                self.focus_active(window, cx);
+                if let Some(tab) = self.tabs.get(self.active) {
+                    tab.update(cx, |t, cx| t.run_all(&RunAll, window, cx));
+                }
+            }
             ExplorerEvent::NewConnection => self.open_connection_dialog(None, Mode::New, window, cx),
             ExplorerEvent::OpenAnalysis(id) => self.open_analysis(*id, window, cx),
             ExplorerEvent::OpenSavedQuery { title, sql, conn } => {

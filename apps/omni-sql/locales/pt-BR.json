@@ -904,5 +904,7 @@
   "No analyses or data yet. Create an analysis, import a file, or send a result with Analyze locally.": "Nenhuma análise ou dado ainda. Crie uma análise, importe um arquivo ou envie um resultado com Analisar localmente.",
   "Write a query first.": "Escreva uma consulta primeiro.",
   "Save to an analysis…": "Salvar em uma análise…",
-  "{analysis}, analysis": "{analysis}, análise"
+  "{analysis}, analysis": "{analysis}, análise",
+  "Show all {count} lines": "Mostrar todas as {count} linhas",
+  "Show less": "Mostrar menos"
 }
