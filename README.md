@@ -72,9 +72,9 @@ CSV, Excel, JSON, Parquet and S3 work too, and other databases connect through J
 
 omni-sql runs on Windows 10 and 11 (x64). Use the WinGet command above, or get the
 installer or the portable zip from the
-[latest release](https://github.com/cccadet/omni-sql/releases/latest). There is also
-a [beta for macOS](docs/INSTALL.md#macos). Upgrades,
-security warnings and other systems are in the [installation guide](docs/INSTALL.md).
+[latest release](https://github.com/cccadet/omni-sql/releases/latest). There are also
+betas for [macOS](docs/INSTALL.md#macos) and [Linux](docs/INSTALL.md#linux). Upgrades and
+security warnings are in the [installation guide](docs/INSTALL.md).
 
 omni-sql is young: try it with development data before a database that matters.
 

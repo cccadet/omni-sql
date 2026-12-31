@@ -1,6 +1,6 @@
 name: Release
 
-# Windows and macOS releases of the native app, apart from ci.yml:
+# Windows, macOS and Linux releases of the native app, apart from ci.yml:
 #   vX.Y.Z         stable: needs ci.yml green on main for the commit; publishes
 #                  the release (latest.json for the updater) and submits WinGet
 #   vX.Y.Z-beta.N  beta, from develop: needs ci.yml green for the commit and the
@@ -19,6 +19,7 @@ on:
       - .github/workflows/release.yml
       - distribution/windows/**
       - distribution/macos/**
+      - distribution/linux/**
       - distribution/msix/**
       - distribution/licenses/**
       - scripts/package-windows.ps1
@@ -28,6 +29,8 @@ on:
       - scripts/test-msix.ps1
       - scripts/package-macos.sh
       - scripts/test-macos-app.sh
+      - scripts/package-linux.sh
+      - scripts/test-linux-package.sh
       - apps/omni-sql/src/update.rs
       - crates/omni-core/src/paths.rs
       - crates/omni-store/src/installed.rs
@@ -302,10 +305,102 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  # On the oldest Ubuntu to support: the package needs its glibc or a later one.
+  linux:
+    name: Build the Linux package
+    needs: [version, ci-gate]
+    if: ${{ !cancelled() && needs.version.result == 'success' && (needs.ci-gate.result == 'success' || needs.ci-gate.result == 'skipped') }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      CARGO_BUILD_JOBS: "4"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install --no-install-recommends -y -q build-essential clang cmake pkg-config dpkg-dev jq \
+            unixodbc-dev libssl-dev libdbus-1-dev libfontconfig-dev libfreetype-dev libxkbcommon-dev \
+            libxkbcommon-x11-dev libx11-xcb-dev libxcb1-dev libwayland-dev
+      - name: Setup Rust
+        run: rustup show active-toolchain
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Restore cargo cache
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/release
+          key: cargo-release-linux-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: cargo-release-linux-
+      - name: Build and package
+        run: bash scripts/package-linux.sh "$VERSION"
+      - name: Save cargo cache
+        if: github.ref_type != 'tag' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/release
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-release
+          path: target/package/out/*
+          if-no-files-found: error
+          retention-days: 7
+
+  linux-test:
+    name: Test the Linux package (${{ matrix.image }})
+    needs: [version, linux]
+    if: ${{ !cancelled() && needs.linux.result == 'success' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["ubuntu:22.04", "ubuntu:24.04", "debian:12"]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-release
+          path: package
+      - name: Download the previous app's package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download "v$PREVIOUS_VERSION" --pattern "omni-sql_${PREVIOUS_VERSION}_amd64.deb" --dir package
+      - name: Test install over the previous app, window, MCP and removal
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src "${{ matrix.image }}" bash scripts/test-linux-package.sh \
+            "package/omni-sql_${VERSION}_amd64.deb" "$VERSION" shots "package/omni-sql_${PREVIOUS_VERSION}_amd64.deb"
+      - id: name
+        if: always()
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          echo "image=${IMAGE/:/-}" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-window-${{ steps.name.outputs.image }}
+          path: shots
+          if-no-files-found: ignore
+          retention-days: 7
+
   publish:
     name: Publish the release
-    needs: [version, build, macos]
-    if: ${{ !cancelled() && needs.build.result == 'success' && needs.macos.result == 'success' && github.ref_type == 'tag' }}
+    needs: [version, build, macos, linux-test]
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.macos.result == 'success' && needs.linux-test.result == 'success' && github.ref_type == 'tag' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -317,7 +412,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          # windows-release, macos-release-aarch64 and macos-release-x64
+          # windows-release, macos-release-aarch64, macos-release-x64 and linux-release
           pattern: "*-release*"
           merge-multiple: true
           path: release-assets
@@ -328,8 +423,9 @@ jobs:
           setup="omni-sql_${VERSION}_x64-setup.exe"
           test -s "$setup" && test -s "$setup.sig" && test -s "omni-sql_${VERSION}_x64-portable.zip"
           test -s "omni-sql_${VERSION}_aarch64.dmg" && test -s "omni-sql_${VERSION}_x64.dmg"
-          # Same format the previous (Tauri) updater reads. No macOS entry: that
-          # updater would try to install it, and this app does not need one (update.rs).
+          test -s "omni-sql_${VERSION}_amd64.deb"
+          # Same format the previous (Tauri) updater reads. No macOS or Linux entry:
+          # that updater would try to install it, and this app does not need one (update.rs).
           jq -n --arg version "$VERSION" --rawfile sig "$setup.sig" \
             --arg url "https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/$setup" \
             '{version: $version, pub_date: (now | todate), platforms: {"windows-x86_64": {signature: ($sig | rtrimstr("\n")), url: $url}}}' \
