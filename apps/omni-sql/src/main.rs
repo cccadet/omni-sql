@@ -153,6 +153,8 @@ fn main() {
             window_bounds: Some(bounds),
             titlebar: Some(TitlebarOptions { title: Some("omni-sql".into()), ..gpui_kit::component::TitleBar::title_bar_options() }),
             window_min_size: Some(min),
+            // Linux finds the window's name and icon in `omni-sql.desktop` by it.
+            app_id: Some("omni-sql".into()),
             ..gpui_kit::component::TitleBar::window_options()
         };
         gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| workspace::Workspace::new(engine, window, cx)))

@@ -1,5 +1,5 @@
-//! Updates. On macOS the app only says that there is a new version and opens
-//! its release page: the disk image is installed by hand. On Windows, same manifest, key and installer arguments as the
+//! Updates. On macOS and Linux the app only says that there is a new version and
+//! opens its release page: the package is installed by hand. On Windows, same manifest, key and installer arguments as the
 //! previous (Tauri) app, so an installed v0.28 updates itself to this one and
 //! this one keeps updating from the same releases:
 //!
@@ -115,20 +115,19 @@ pub struct Update {
 }
 
 /// The update a manifest offers over `current`, if any. A manifest without
-/// this platform offers none (the previous app also served macOS). macOS has
-/// no entry: every release has its disk images, and with an entry the previous
-/// app would try to install them.
+/// this platform offers none. macOS and Linux have no entry: every release has
+/// their packages, and with an entry the previous app would try to install them.
 pub fn offered(manifest_json: &str, current: Version) -> Result<Option<Update>> {
-    offered_to(manifest_json, current, cfg!(target_os = "macos"))
+    offered_to(manifest_json, current, !cfg!(windows))
 }
 
-fn offered_to(manifest_json: &str, current: Version, macos: bool) -> Result<Option<Update>> {
+fn offered_to(manifest_json: &str, current: Version, from_page: bool) -> Result<Option<Update>> {
     let m: Manifest = serde_json::from_str(manifest_json).context("invalid update manifest")?;
     let version = Version::parse(&m.version).ok_or_else(|| anyhow!("invalid version {:?} in the update manifest", m.version))?;
     if version <= current {
         return Ok(None);
     }
-    if macos {
+    if from_page {
         return Ok(Some(Update { version, url: release_page(&version), signature: String::new() }));
     }
     let Some(p) = m.platforms.get(PLATFORM) else { return Ok(None) };
@@ -241,27 +240,25 @@ pub fn from_store() -> bool {
     omni_core::paths::package_family().is_some()
 }
 
-/// Checks run in release builds on Windows and macOS, the platforms releases
-/// ship for, except in the Microsoft Store version.
+/// Checks run in release builds, except in the Microsoft Store version.
 /// `OMNI_SQL_UPDATE_CHECK=1` turns them on in a development build (to test
 /// the flow), `0` turns them off.
 pub fn enabled() -> bool {
     if from_store() {
         return false;
     }
-    let shipped = cfg!(any(windows, target_os = "macos"));
     match std::env::var("OMNI_SQL_UPDATE_CHECK").as_deref() {
-        Ok("1") => shipped,
+        Ok("1") => true,
         Ok("0") => false,
-        _ => shipped && !cfg!(debug_assertions),
+        _ => !cfg!(debug_assertions),
     }
 }
 
-/// The update is installed by hand, from the release page: on macOS, and in
+/// The update is installed by hand, from the release page: on macOS and Linux, and in
 /// the portable zip, which has a `.portable` file beside the executable (the
 /// installer would not update that copy).
 pub fn by_hand() -> bool {
-    cfg!(target_os = "macos") || std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join(".portable"))).is_some_and(|marker| marker.exists())
+    !cfg!(windows) || std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join(".portable"))).is_some_and(|marker| marker.exists())
 }
 
 pub fn release_page(version: &Version) -> String {
