@@ -274,7 +274,9 @@ jobs:
           java-version: "21"
           cache: gradle
       - name: Run database integration
+        # No Secret Service on the runner: secrets go to a throwaway file.
         env:
+          OMNI_SQL_DEV_KEYRING_FILE: ${{ runner.temp }}/keyring.json
           OMNI_SQL_ODBC_CONNECTION: "DRIVER={ODBC Driver 18 for SQL Server};SERVER=127.0.0.1,1433;DATABASE=master;TrustServerCertificate=yes"
         run: bash scripts/integration-native.sh
       - name: Preserve integration evidence
