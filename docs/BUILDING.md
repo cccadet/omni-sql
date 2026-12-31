@@ -153,9 +153,7 @@ Steps of a stable release: after a short manual check of the last beta, open the
 PR from `develop` to `main` with only the version and notes changed since that
 beta, merge it with a merge commit, and tag the merge commit.
 
-Before the first of those PRs, update the required checks in the branch
-protection of `main`: they still name the jobs of the previous app, which no
-longer exist, so the PR would wait for them forever. The new ones are the job
-names in `ci.yml`, "Real database integration" included.
+The required checks in the branch protection of `main` are job names of `ci.yml`:
+update them there when a job is renamed.
 
 The winget manifests of past releases stay in `distribution/winget`.
