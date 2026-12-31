@@ -57,7 +57,7 @@ jobs:
       version: ${{ steps.version.outputs.version }}
       kind: ${{ steps.version.outputs.kind }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - id: version
         name: Derive version
         env:
@@ -142,16 +142,16 @@ jobs:
     env:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Setup Rust
         run: rustup show active-toolchain
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "21"
       - name: Restore cargo cache
         id: cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: |
             ~/.cargo/registry
@@ -176,7 +176,7 @@ jobs:
       - name: Package for the Microsoft Store
         shell: pwsh
         run: ./scripts/package-msix.ps1 -Version $env:VERSION
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: store-package
           path: target/package/store/*
@@ -227,7 +227,7 @@ jobs:
       # Only its own tag could read a cache saved by a tag.
       - name: Save cargo cache
         if: github.ref_type != 'tag' && steps.cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: |
             ~/.cargo/registry
@@ -235,7 +235,7 @@ jobs:
             target
           key: ${{ steps.cache.outputs.cache-primary-key }}
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows-release
           path: target/package/out/*
@@ -260,16 +260,16 @@ jobs:
       VERSION: ${{ needs.version.outputs.version }}
       CARGO_BUILD_JOBS: "4"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Setup Rust
         run: rustup show active-toolchain
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "21"
       - name: Restore cargo cache
         id: cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: |
             ~/.cargo/registry
@@ -282,14 +282,14 @@ jobs:
       # Before the test, so that a failure there does not cost the build again.
       - name: Save cargo cache
         if: github.ref_type != 'tag' && steps.cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             target/release
           key: ${{ steps.cache.outputs.cache-primary-key }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: macos-release-${{ matrix.arch }}
           path: target/package/out/*
@@ -297,7 +297,7 @@ jobs:
           retention-days: 7
       - name: Test the packaged app
         run: bash scripts/test-macos-app.sh "target/package/out/omni-sql_${VERSION}_${{ matrix.arch }}.dmg" "$VERSION" "$RUNNER_TEMP/window.png"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: macos-window-${{ matrix.arch }}
@@ -316,7 +316,7 @@ jobs:
       VERSION: ${{ needs.version.outputs.version }}
       CARGO_BUILD_JOBS: "4"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install build dependencies
         run: |
           sudo apt-get update -q
@@ -325,13 +325,13 @@ jobs:
             libxkbcommon-x11-dev libx11-xcb-dev libxcb1-dev libwayland-dev
       - name: Setup Rust
         run: rustup show active-toolchain
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "21"
       - name: Restore cargo cache
         id: cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: |
             ~/.cargo/registry
@@ -343,14 +343,14 @@ jobs:
         run: bash scripts/package-linux.sh "$VERSION"
       - name: Save cargo cache
         if: github.ref_type != 'tag' && steps.cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             target/release
           key: ${{ steps.cache.outputs.cache-primary-key }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: linux-release
           path: target/package/out/*
@@ -370,8 +370,8 @@ jobs:
     env:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           name: linux-release
           path: package
@@ -389,7 +389,7 @@ jobs:
           IMAGE: ${{ matrix.image }}
         run: |
           echo "image=${IMAGE/:/-}" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: linux-window-${{ steps.name.outputs.image }}
@@ -409,8 +409,8 @@ jobs:
       KIND: ${{ needs.version.outputs.kind }}
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           # windows-release, macos-release-aarch64, macos-release-x64 and linux-release
           pattern: "*-release*"
@@ -512,7 +512,7 @@ jobs:
             --submit
       - name: Upload submitted manifests
         if: steps.token.outputs.present == 'true' && always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: winget-manifests
           path: ${{ runner.temp }}/winget-manifests
