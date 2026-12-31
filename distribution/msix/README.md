@@ -17,7 +17,12 @@ Windows does not install it before Microsoft signs it.
   `%LOCALAPPDATA%\Packages\<package family>\LocalState\omni-sql`, not
   `%APPDATA%\omni-sql` (`crates/omni-core/src/paths.rs` says why). So it does not
   share connections with an installed or portable copy, and Windows deletes them
-  when the app is uninstalled. Passwords stay in Windows Credential Manager.
+  when the app is uninstalled. Passwords stay in Windows Credential Manager,
+  under `dev.omnisql.store` instead of `dev.omnisql`.
+- **Import:** when there is an installed or portable copy, the first start offers
+  to import its data (`crates/omni-store/src/installed.rs`); the ☰ menu has it
+  later. `omni-sql import-installed` does the same without the window, for the
+  package test: the next start finishes it.
 - **MCP clients:** the command is
   `%LOCALAPPDATA%\Microsoft\WindowsApps\omni-sql.exe`, an alias that stays the same
   after an update.
