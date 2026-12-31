@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=omni-sql
+GenericName=SQL IDE
+Comment=Query databases and analyze data locally
+Comment[pt_BR]=Consulte bancos de dados e analise dados localmente
+Exec=omni-sql
+Icon=omni-sql
+Terminal=false
+Categories=Development;Database;
+Keywords=sql;database;duckdb;postgres;mysql;
