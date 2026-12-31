@@ -6645,7 +6645,7 @@ dependencies = [
 
 [[package]]
 name = "omni-analysis"
-version = "0.30.0-beta.20"
+version = "0.30.0"
 dependencies = [
  "arrow",
  "chrono",
@@ -6660,7 +6660,7 @@ dependencies = [
 
 [[package]]
 name = "omni-core"
-version = "0.30.0-beta.20"
+version = "0.30.0"
 dependencies = [
  "anyhow",
  "arrow",
@@ -6676,7 +6676,7 @@ dependencies = [
 
 [[package]]
 name = "omni-drivers"
-version = "0.30.0-beta.20"
+version = "0.30.0"
 dependencies = [
  "anyhow",
  "arrow",
@@ -6716,7 +6716,7 @@ dependencies = [
 
 [[package]]
 name = "omni-engine"
-version = "0.30.0-beta.20"
+version = "0.30.0"
 dependencies = [
  "anyhow",
  "arrow",
@@ -6736,7 +6736,7 @@ dependencies = [
 
 [[package]]
 name = "omni-mcp"
-version = "0.30.0-beta.20"
+version = "0.30.0"
 dependencies = [
  "anyhow",
  "arrow",
@@ -6761,7 +6761,7 @@ dependencies = [
 
 [[package]]
 name = "omni-sql"
-version = "0.30.0-beta.20"
+version = "0.30.0"
 dependencies = [
  "anyhow",
  "omni-core",
@@ -6772,7 +6772,7 @@ dependencies = [
 
 [[package]]
 name = "omni-sql-app"
-version = "0.30.0-beta.20"
+version = "0.30.0"
 dependencies = [
  "anyhow",
  "arrow",
@@ -6805,7 +6805,7 @@ dependencies = [
 
 [[package]]
 name = "omni-store"
-version = "0.30.0-beta.20"
+version = "0.30.0"
 dependencies = [
  "aes",
  "anyhow",
