@@ -14,6 +14,7 @@ export const sections = [
     pages: [
       { source: "docs/INSTALL.md", slug: "start/install" },
       { source: "docs/GETTING-STARTED.md", slug: "start/getting-started" },
+      { source: "docs/FAQ.md", slug: "start/faq" },
     ],
   },
   {
@@ -42,6 +43,7 @@ export const sections = [
       { source: "docs/DATABASE-SUPPORT.md", slug: "reference/database-support" },
       { source: "docs/SHORTCUTS.md", slug: "reference/shortcuts" },
       { source: "docs/TROUBLESHOOTING.md", slug: "reference/troubleshooting" },
+      { source: "docs/CODE-SIGNING-POLICY.md", slug: "reference/code-signing-policy" },
     ],
   },
   {

@@ -2,22 +2,49 @@
 
 omni-sql embeds DuckDB for local analysis. Import query results, local files and
 S3 objects as datasets, then query and join them with DuckDB SQL in the
-**Local DuckDB** tab or in **Analyze locally**.
+tab of the **Local analysis** connection, which is ready from the first start.
+MCP clients may read it and add files or query results to it, each with your approval
+([details](MCP.md#importing-data)); edit the connection to change that.
 
-![PostgreSQL sales result imported into DuckDB and joined with a local targets CSV](images/release-visuals/local-analysis-demo.gif)
+![Six steps: run a query, choose Analyze locally, copy the result into DuckDB, import a CSV, write a join, and read the combined result](images/app/local-analysis.gif)
+
+## Analyses
+
+An analysis groups what answers one question, such as "Sales 2026": its datasets and
+the queries over them. They are listed under **Analyses** in the sidebar, whatever
+the active connection; a click opens one in a tab of its own.
+
+- **Create one** with **+ → New analysis…** beside **Analyses**.
+- **Add data** with **Add file** in its tab, or right-click a dataset in the sidebar
+  and choose **Add to an analysis…**. A dataset can be in several analyses.
+- **Save a query** from a query tab with **⋮ → Save to an analysis…**. **Open** in the
+  analysis brings it back in a new tab, on the connection it was saved with; changes
+  in that tab do not change the saved query. A long one shows its first lines, and
+  **Show all** the rest.
+- **Open** beside a dataset, or a click on it in the sidebar, shows its first 100 rows
+  in a new tab.
+- **Refresh** beside a dataset reads its file, or runs its source query, again. The
+  table keeps its name, so the saved queries go on working; if reading fails, the old
+  rows stay. Source queries that are not read-only are not run again. Files imported
+  by an earlier version with their own delimiter, sheet or cells are read again with
+  the detected ones.
+- **Deleting an analysis** deletes its saved queries. Its datasets stay, under
+  **Data without an analysis**.
+
+[Agents connected by MCP](MCP.md#analyses) can create analyses and save queries in them too.
 
 ## Importing data
 
 | Source | How |
 | --- | --- |
-| Query result | Run a query and choose **Analyze locally**. A new DuckDB tab opens with the imported data; your original tab keeps its SQL and connection. |
-| Local file | **Import file** accepts CSV, JSON and Parquet. CSV imports show a preview of up to 20 rows and let you pick comma, semicolon, Tab or a custom single-character delimiter. |
+| Query result | Run a query and choose **Analyze locally → Copy into DuckDB…**, then name the dataset; **Open** in the notice shows it in a new tab. Your tab keeps its SQL and connection. |
+| Local file | **+** beside **Analyses** in the sidebar, or **Add file** in an analysis, accepts CSV, Excel, JSON and Parquet. CSV imports show a preview of up to 20 rows and let you pick comma, semicolon, Tab or a custom single-character delimiter. Excel imports read one sheet (`.xlsx` only) and let you choose the sheet, the cells and whether the first row has the column names; the first one downloads DuckDB's `excel` extension. |
 | S3 | Create an S3 connection; buckets appear as schemas in **Objects**. CSV and Parquet work out of the box; Delta, Iceberg and DuckLake depend on DuckDB extensions that may need network access on first use. |
 
-For a query result, choose either the **Full query result**, which streams the
-source query to completion within local resource budgets, or a sample (first N
-rows or a seeded reservoir). The result grid's row limit is a display preview
-and does not limit a full import.
+A query result is copied whole. When the grid stopped at the row or memory limit,
+the source query runs again and streams to the end, within the local limits, so the
+grid's row limit does not limit the copy. A MongoDB result is copied as it is in the
+grid.
 
 **DuckLake:** configure a catalog on the S3 connection for a bucket or table
 prefix. The catalog can be a saved PostgreSQL connection or a SQLite/DuckDB
@@ -26,62 +53,39 @@ file; the longest matching prefix wins when a bucket contains mixed data.
 ## Storage
 
 Datasets are saved in the application's `local.duckdb` and survive restarts.
-Renaming a dataset changes its SQL name; dropping it removes its table and
-metadata. Datasets used only for a session's joins, temporary result pages and
-staging files are cleared when the app exits.
-
-In Analyze locally, **Browse all rows** materializes a stable temporary result
-and pages through it 1,000 rows at a time. Editing the SQL or leaving the
-workspace releases it.
+They are listed under **Analyses** in the explorer: a click opens one in a
+new tab, and its menu deletes it with its table and metadata. Datasets used only
+for a session's joins and staging files are cleared when the app exits.
 
 ## Exporting
 
-- **Export** in the result grid writes only the displayed rows.
-- **Export full CSV** (DuckDB editor) and the analytical export (CSV or Parquet)
-  rerun the local query and write every row. CSV exports accept a delimiter, and
-  text starting with a spreadsheet formula prefix is neutralized.
-- Full exports write a companion `<result>.omni.json` with the coverage and
-  origin of the workspace datasets. Raw SQL is omitted so query literals are not
-  copied to disk.
+- **Export** in the result grid writes the displayed rows to a CSV file with the
+  delimiter you choose. Raise the tab's row limit (up to 10,000) to export more.
 - Direct S3 query results are bounded previews. To export every row, import the
   object as a dataset first.
 
 ## Coverage and provenance
 
-A full export contains every row of the local query, but it cannot restore rows
-left out by a sample or a truncated import. Analyze locally warns when a
-workspace dataset is sampled or truncated.
+Each dataset records where it came from (connection and SQL, file path or S3
+address) and whether it is `complete`, or `truncated` because the source had more
+rows. Datasets sampled in the previous app stay marked `sampled`.
 
-| Entry point | Recorded coverage | Origin recorded |
-| --- | --- | --- |
-| Displayed grid | `truncated` if more rows existed, otherwise `complete` | Connection and SQL; the original execution time is unknown |
-| Streamed query | `complete` only after the source signals completion; samples are `sampled` | Connection, SQL, and the stream's start/finish times |
-| Local file | `complete` for the file as read; samples are `sampled` | File path |
-| S3 object | `complete` for the registered scan; samples are `sampled` | S3 URI |
-
-Different datasets may reflect different source snapshots. An aggregate over a
-sample describes the sample, not the source.
-
-To compare repeatable samples inside a local query, use DuckDB's
-`USING SAMPLE reservoir(1000 ROWS) REPEATABLE (42)` on each input subquery.
-Sampling both sides of a join can drop matching rows.
+Different datasets may reflect different moments of the source. To work on a
+repeatable sample, use DuckDB's `USING SAMPLE reservoir(1000 ROWS) REPEATABLE (42)`
+on each input subquery. Sampling both sides of a join can drop matching rows.
 
 ## Type fidelity
 
-The backend streams rows to DuckDB as newline-delimited JSON batches followed by
-a completion frame. A missing completion frame, an oversized or malformed frame,
-or a source disconnect fails the import without publishing a partial dataset.
-Exact decimals and integers beyond JavaScript's safe range travel as strings;
-dates and times travel as text when the driver preserves their precision.
+Results travel in Arrow from the driver to DuckDB, with no text file in between:
 
-When a driver has already lost precision, the import fails and asks for an
-explicit cast in the source SQL:
+- Integers, decimals and binary values keep every digit. A decimal column whose
+  type gives precision and scale, such as `NUMERIC(12,2)`, becomes a DuckDB
+  `DECIMAL`. One without them, such as Oracle's plain `NUMBER`, arrives as text.
+- Dates and times from most SQL databases arrive as text. Cast them in the local
+  query, for example `CAST(created_at AS TIMESTAMP)`. Arrow Flight SQL keeps the
+  server's types, and MongoDB dates become `TIMESTAMP`.
+- A value that does not fit its column's type fails the import, and no partial
+  dataset is left. Cast that column to text in the source SQL.
 
-| Source | Problem | Workaround |
-| --- | --- | --- |
-| SQL Server | Very large `DECIMAL`/`NUMERIC` values | Cast to `VARCHAR` |
-| SQL Server, Oracle | Sub-millisecond timestamps | Cast to text (`VARCHAR`, or `TO_CHAR(col, 'YYYY-MM-DD HH24:MI:SS.FF6')` on Oracle) |
-| ODBC | Decimal and date/time values of uncertain precision | Cast to text |
-
-MySQL and Oracle return large numeric values as text automatically. Nested
-DuckDB values appear as JSON in previews, with decimal members kept as strings.
+Nested DuckDB values appear as JSON in previews, with decimal members kept as
+strings.

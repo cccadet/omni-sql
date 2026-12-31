@@ -1,0 +1,55 @@
+[package]
+name = "omni-sql-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "omni-sql: native multi-database SQL IDE"
+default-run = "omni-sql"
+
+[[bin]]
+name = "omni-sql"
+path = "src/main.rs"
+
+[features]
+# Release builds: DuckDB inside the executable instead of duckdb.dll beside it.
+bundled-duckdb = ["omni-engine/bundled-duckdb"]
+
+[dependencies]
+omni-core.workspace = true
+omni-engine.workspace = true
+omni-sql.workspace = true
+omni-mcp.workspace = true
+anyhow.workspace = true
+dirs.workspace = true
+async-trait.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+futures.workspace = true
+parking_lot.workspace = true
+tracing.workspace = true
+# System notifications while the window is in the background; approved 2026-12-16.
+notify-rust = "4.19"
+# Updates (update.rs), approved 2026-12-19: the manifest and installer over
+# HTTPS with Windows' TLS (native-tls, already used by the drivers) and the
+# system proxy; minisign checks the installer with the previous app's key.
+reqwest = { version = "0.12", default-features = false, features = ["default-tls", "system-proxy"] }
+minisign-verify = "0.3"
+base64 = "0.22"
+# The system language picks the first language of a new install (i18n.rs);
+# approved 2026-12-19. Already compiled for gpui-kit.
+sys-locale = "0.3"
+uuid.workspace = true
+arrow.workspace = true
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+gpui-kit = { version = "1", features = ["tree-sitter-sql"] }
+lsp-types = { version = "0.97.0", features = ["proposed"] }
+ropey = { version = "=2.0.0-beta.1", features = ["metric_chars"] }
+
+# Executable icon (resource 1, which GPUI also loads for the window);
+# already in the tree through gpui. Approved 2026-12-16.
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3.0"

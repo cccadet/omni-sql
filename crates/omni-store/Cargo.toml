@@ -1,0 +1,24 @@
+[package]
+name = "omni-store"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "omni-sql app database (rusqlite) and OS keyring"
+
+[dependencies]
+omni-core.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+dirs.workspace = true
+parking_lot.workspace = true
+tracing.workspace = true
+rusqlite = { version = "0.44", features = ["bundled"] }
+keyring = "4.2"
+chrono.workspace = true
+# Reads the previous app's localStorage (WebView2 LevelDB) once; approved 2026-12-16.
+rusty-leveldb = { version = "4.0.2", default-features = false, features = ["fs"] }
+# Decrypt DBeaver's credentials-config.json on import (AES-128-CBC); approved 2026-12-16.
+aes = "0.9"
+cbc = "0.2"

@@ -1,0 +1,62 @@
+[package]
+name = "omni-drivers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Database drivers for omni-sql, all producing Arrow batches"
+
+[dependencies]
+omni-core.workspace = true
+omni-sql.workspace = true
+anyhow.workspace = true
+async-trait.workspace = true
+futures.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+arrow.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+tracing.workspace = true
+rusqlite = { version = "0.44", features = ["bundled", "column_decltype"] }
+tokio-postgres = { version = "0.7.19", features = ["with-chrono-0_4", "with-serde_json-1", "with-uuid-1"] }
+postgres-native-tls = "0.5"
+native-tls = "0.2"
+uuid = { version = "1" }
+rust_decimal = { version = "1.43", features = ["db-tokio-postgres"] }
+mysql_async = { version = "0.37", default-features = false, features = ["minimal-rust", "default-rustls"] }
+mssql-rs = "0.5"
+mssql-tds = "0.5"
+oracledb = "=26.0.0-beta.6"
+# Official driver (RUST_MIGRATION.md plans 3.8.x; 3.11 is that line's current release).
+mongodb = "3.11"
+# Plan: odbc-api 28.x. No "prompt" (it pulls in winit).
+# "wide": UTF-16 (the W functions) everywhere, as on Windows by default. The
+# narrow functions pass SQL and connection strings in the process locale,
+# which is "C" in a Rust program, so accents reached the server mangled.
+odbc-api = { version = "28.2", default-features = false, features = ["odbc_version_3_80", "wide"] }
+# Arrow Flight SQL (RUST_MIGRATION.md, approved 2026-12-23). tonic is the version
+# arrow-flight pins; only its channel types are used here.
+arrow-flight = { version = "60", features = ["flight-sql", "tls-ring", "tls-native-roots"] }
+tonic = { version = "0.14", default-features = false, features = ["channel", "tls-ring", "tls-native-roots"] }
+# BigQuery, Snowflake, ClickHouse and Trino speak HTTP (plan of 2026-12-23);
+# the version and TLS the app already uses.
+reqwest = { version = "0.12", default-features = false, features = ["default-tls", "system-proxy", "json", "stream"] }
+# Signs the JWTs BigQuery and Snowflake sign in with; both were already in the lock.
+ring = "0.17"
+base64 = "0.22"
+# Opens private keys protected by a passphrase (AES, and the 3DES and SHA-1
+# that OpenSSL writes with the options in Snowflake's instructions).
+pkcs8 = { version = "0.11", features = ["encryption", "3des", "sha1-insecure"] }
+# Snowflake compresses result partitions.
+flate2 = "1"
+# Cassandra and ScyllaDB (plan of 2026-12-23).
+rustls-native-certs = "0.8"
+scylla = { version = "1.10", features = ["rustls-023"] }
+# SAP HANA (plan of 2026-12-23). It takes the process's rustls provider, which
+# hana.rs installs because two are compiled in.
+hdbconnect_async = "0.33"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+
+[dev-dependencies]
+tokio = { workspace = true }
