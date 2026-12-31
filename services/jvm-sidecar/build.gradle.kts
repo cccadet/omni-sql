@@ -1,7 +1,7 @@
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 
 plugins {
-    kotlin("jvm") version "2.1.0"
+    kotlin("jvm") version "2.5.0"
     application
     jacoco
 }
@@ -19,7 +19,7 @@ dependencies {
     testImplementation(kotlin("test"))
     // Test only: a real embedded JDBC driver, loaded from its own jar as a
     // user's driver would be.
-    testImplementation("com.h2database:h2:2.2.224")
+    testImplementation("com.h2database:h2:2.6.260")
 }
 application {
     mainClass.set("dev.omnisql.sidecar.MainKt")
