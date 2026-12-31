@@ -1,8 +1,8 @@
 # Packages the files that package-windows.ps1 staged as an MSIX for the
 # Microsoft Store.
 #
-#   ./scripts/package-windows.ps1 -Version 0.31.0
-#   ./scripts/package-msix.ps1 -Version 0.31.0
+#   ./scripts/package-windows.ps1 -Version 1.0.0
+#   ./scripts/package-msix.ps1 -Version 1.0.0
 #
 # Output (target\package\store): omni-sql_<version>_x64-store.msix, unsigned:
 # Microsoft signs it when the Store publishes it, and Windows does not install
@@ -22,8 +22,9 @@ if (-not $OutDir) { $OutDir = Join-Path $work "store" }
 
 if ($Version -notmatch '^(\d+)\.(\d+)\.(\d+)(?:-beta\.\d+)?$') { throw "Version must be X.Y.Z or X.Y.Z-beta.N (got $Version)" }
 # The Store refuses a version that starts with 0 and keeps the fourth number
-# for itself, so 0.31.0 is 1.31.0.0 there and 1.0.0 will be 2.0.0.0.
-$packageVersion = "$([int]$Matches[1] + 1).$($Matches[2]).$($Matches[3]).0"
+# for itself.
+if ([int]$Matches[1] -eq 0) { throw "The Store refuses a version that starts with 0 (got $Version)" }
+$packageVersion = "$($Matches[1]).$($Matches[2]).$($Matches[3]).0"
 
 $files = "omni-sql.exe", "omni-sql-sidecar.jar", "LICENSE.txt", "THIRD-PARTY-LICENSES.txt", "runtime"
 foreach ($file in $files) {

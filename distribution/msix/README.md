@@ -21,8 +21,7 @@ Windows does not install it before Microsoft signs it.
 - **MCP clients:** the command is
   `%LOCALAPPDATA%\Microsoft\WindowsApps\omni-sql.exe`, an alias that stays the same
   after an update.
-- **Version:** the Store refuses a version that starts with 0, so 0.31.0 is
-  1.31.0.0 there, and 1.0.0 will be 2.0.0.0. The app shows its own version.
+- **Version:** 1.0.0 is 1.0.0.0 there: the Store keeps the fourth number for itself.
 
 ## First submission
 

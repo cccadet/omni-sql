@@ -69,7 +69,7 @@ installed previous version as its updater would.
 ### Microsoft Store package
 
 ```powershell
-./scripts/package-msix.ps1 -Version 0.31.0
+./scripts/package-msix.ps1 -Version 1.0.0
 ```
 
 It makes `target/package/store/omni-sql_<version>_x64-store.msix` from the files

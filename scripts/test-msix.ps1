@@ -3,7 +3,7 @@
 # alias. Meant for a throwaway machine (CI, as administrator): it makes the
 # machine trust a test certificate for as long as it runs.
 #
-#   ./scripts/test-msix.ps1 -Package target\package\store\omni-sql_0.31.0_x64-store.msix -Version 0.31.0
+#   ./scripts/test-msix.ps1 -Package target\package\store\omni-sql_1.0.0_x64-store.msix -Version 1.0.0
 param(
     [Parameter(Mandatory)][string]$Package,
     [Parameter(Mandatory)][string]$Version
