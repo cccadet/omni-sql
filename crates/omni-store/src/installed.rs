@@ -146,11 +146,12 @@ pub fn apply(store: &Path, analysis: &Path) -> Result<bool> {
         }
     }
     let result = (|| {
-        if dir.join("local.duckdb").exists() {
+        let datasets = dir.join("local.duckdb").exists();
+        if datasets {
             replace_analysis(&dir, analysis)?;
         }
         let store = Store::open(store)?;
-        store.merge(&dir.join("omni-sql.db"))?;
+        store.merge(&dir.join("omni-sql.db"), datasets)?;
         store.set_setting(ANSWERED, &true)
     })();
     // After a failure too: the app then offers the import again.
@@ -180,8 +181,9 @@ fn replace_analysis(dir: &Path, analysis: &Path) -> Result<()> {
 
 impl Store {
     /// Adds everything in the app database `other`. What both have (the same
-    /// connection, folder, tab or setting) becomes the other's; the rest stays.
-    fn merge(&self, other: &Path) -> Result<()> {
+    /// connection, folder, tab, analysis or setting) becomes the other's; the
+    /// rest stays. `datasets`: the other's local datasets came along too.
+    fn merge(&self, other: &Path, datasets: bool) -> Result<()> {
         let mut db = self.db.lock();
         db.execute("ATTACH DATABASE ?1 AS other", [other.to_string_lossy()])?;
         let merged = (|| -> Result<()> {
@@ -191,7 +193,7 @@ impl Store {
             let theirs: Option<String> = tx.query_row("SELECT min(id) FROM other.connections WHERE dialect = ?1", [duckdb], |r| r.get(0))?;
             if let Some(theirs) = theirs {
                 let ours = "SELECT id FROM main.connections WHERE dialect = ?2 AND id NOT IN (SELECT id FROM other.connections)";
-                for table in ["tabs", "history"] {
+                for table in ["tabs", "history", "analysis_queries"] {
                     tx.execute(&format!("UPDATE main.{table} SET connection_id = ?1 WHERE connection_id IN ({ours})"), params![theirs, duckdb])?;
                 }
                 tx.execute("DELETE FROM main.connections WHERE dialect = ?1 AND id NOT IN (SELECT id FROM other.connections)", [duckdb])?;
@@ -213,6 +215,7 @@ impl Store {
                    WHERE NOT EXISTS (SELECT 1 FROM main.history h WHERE h.executed_at = o.executed_at AND h.sql = o.sql AND h.connection_id IS o.connection_id)
                    ORDER BY o.id;",
             )?;
+            merge_analyses(&tx, datasets)?;
             // Theirs first, then the ones here that have something written.
             if tx.query_row("SELECT count(*) FROM other.tabs", [], |r| r.get::<_, i64>(0))? > 0 {
                 tx.execute_batch(
@@ -230,9 +233,48 @@ impl Store {
     }
 }
 
+/// Analyses are the same when their titles are: the ids are numbers that each
+/// copy gave on its own.
+fn merge_analyses(tx: &rusqlite::Transaction, datasets: bool) -> Result<()> {
+    let titles = |db: &str| -> Result<Vec<(i64, String)>> {
+        let mut st = tx.prepare(&format!("SELECT id, title FROM {db}.analyses ORDER BY id"))?;
+        // Not in SQL: SQLite's lower() leaves "É" as it is.
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get::<_, String>(1)?.to_lowercase())))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    };
+    let ours: std::collections::HashMap<String, i64> = titles("main")?.into_iter().map(|(id, title)| (title, id)).collect();
+    for (theirs, title) in titles("other")? {
+        let id = match ours.get(&title) {
+            Some(&id) => {
+                tx.execute(
+                    "UPDATE main.analyses SET (title, notes, created_at, updated_at) = (SELECT title, notes, created_at, updated_at FROM other.analyses WHERE id = ?2) WHERE id = ?1",
+                    [id, theirs],
+                )?;
+                id
+            }
+            None => {
+                tx.execute("INSERT INTO main.analyses (title, notes, created_at, updated_at) SELECT title, notes, created_at, updated_at FROM other.analyses WHERE id = ?1", [theirs])?;
+                tx.last_insert_rowid()
+            }
+        };
+        tx.execute(
+            "INSERT INTO main.analysis_queries (analysis_id, title, notes, sql, connection_id, by_agent, created_at)
+               SELECT ?1, title, notes, sql, connection_id, by_agent, created_at FROM other.analysis_queries o
+               WHERE analysis_id = ?2 AND NOT EXISTS (SELECT 1 FROM main.analysis_queries q WHERE q.analysis_id = ?1 AND q.title = o.title AND q.sql = o.sql AND q.connection_id IS o.connection_id)
+               ORDER BY o.id",
+            [id, theirs],
+        )?;
+        if datasets {
+            tx.execute("INSERT OR IGNORE INTO main.analysis_datasets (analysis_id, dataset_id) SELECT ?1, dataset_id FROM other.analysis_datasets WHERE analysis_id = ?2 ORDER BY rowid", [id, theirs])?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::analyses::NewQuery;
     use crate::{HistoryEntry, TabRecord};
 
     struct Folder(PathBuf);
@@ -275,6 +317,10 @@ mod tests {
             s.save_tabs(&[TabRecord::new("t1", "Pedidos", Some("pg".into()), "SELECT 1", true)]).unwrap();
             s.add_history(&run("SELECT 1", 10)).unwrap();
             s.set_setting("theme", &"dark").unwrap();
+            let sales = s.create_analysis("Vendas É", "do instalado").unwrap();
+            s.save_analysis_query(sales, &NewQuery { title: "Total".into(), sql: "SELECT 1".into(), connection_id: Some("pg".into()), ..Default::default() }).unwrap();
+            s.link_dataset(sales, "ds-1").unwrap();
+            s.create_analysis("Metas", "").unwrap();
             std::fs::create_dir_all(from.join("analysis")).unwrap();
             std::fs::write(analysis_in(&from), "installed").unwrap();
             std::fs::write(wal(&analysis_in(&from), ".wal"), "installed log").unwrap();
@@ -290,6 +336,10 @@ mod tests {
             ])
             .unwrap();
             s.set_setting("theme", &"light").unwrap();
+            // Another id than the installed copy's "Vendas É".
+            s.create_analysis("Só daqui", "").unwrap();
+            let sales = s.create_analysis("vendas é", "da Store").unwrap();
+            s.save_analysis_query(sales, &NewQuery { title: "Minha".into(), sql: "SELECT 2".into(), connection_id: Some("duck-store".into()), ..Default::default() }).unwrap();
             s.set_setting("only-here", &1).unwrap();
             std::fs::create_dir_all(here.join("analysis")).unwrap();
             std::fs::write(&analysis, "store").unwrap();
@@ -318,6 +368,13 @@ mod tests {
         assert_eq!(s.setting::<String>("theme").as_deref(), Some("dark"));
         assert_eq!(s.setting::<i32>("only-here"), Some(1));
         assert_eq!(s.setting::<bool>(ANSWERED), Some(true));
+        let mut analyses: Vec<_> = s.analyses().unwrap().into_iter().map(|a| a.title).collect();
+        analyses.sort();
+        assert_eq!(analyses, ["Metas", "Só daqui", "Vendas É"]);
+        let sales = s.analysis_titled("vendas é").unwrap().unwrap();
+        assert_eq!((sales.notes.as_str(), sales.datasets), ("do instalado", vec!["ds-1".to_string()]));
+        let queries: Vec<_> = sales.queries.into_iter().map(|q| (q.title, q.connection_id.unwrap_or_default())).collect();
+        assert_eq!(queries, [("Minha".into(), "duck-installed".into()), ("Total".into(), "pg".into())] as [(String, String); 2]);
 
         assert_eq!(std::fs::read_to_string(&analysis).unwrap(), "installed");
         assert_eq!(std::fs::read_to_string(wal(&analysis, ".wal")).unwrap(), "installed log");

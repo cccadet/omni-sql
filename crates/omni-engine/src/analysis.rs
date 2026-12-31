@@ -62,9 +62,16 @@ pub(crate) fn open(path: &std::path::Path, conns: Arc<RwLock<HashMap<String, Arc
     // Store version imports it from there, not a stale copy from here.
     let imports = omni_store::installed::source().is_some_and(|dir| omni_store::installed::analysis_in(&dir).exists());
     let legacy = if imports { path.to_path_buf() } else { legacy_path() };
-    let data = DataEngine::open_migrating(path, &legacy).map_err(|e| anyhow!("local analysis: {e}"))?;
+    Ok(with_sources(DataEngine::open_migrating(path, &legacy).map_err(|e| anyhow!("local analysis: {e}"))?, conns))
+}
+
+pub(crate) fn open_at(path: &std::path::Path, conns: Arc<RwLock<HashMap<String, Arc<ConnEntry>>>>) -> Result<Arc<DataEngine>> {
+    Ok(with_sources(DataEngine::open_persistent(path).map_err(|e| anyhow!("local analysis: {e}"))?, conns))
+}
+
+fn with_sources(data: DataEngine, conns: Arc<RwLock<HashMap<String, Arc<ConnEntry>>>>) -> Arc<DataEngine> {
     data.set_sources(Arc::new(EngineSources { conns, active: Default::default(), next: AtomicU64::new(1) }));
-    Ok(Arc::new(data))
+    Arc::new(data)
 }
 
 pub(crate) fn operation_id() -> String {
@@ -100,10 +107,13 @@ impl EngineSources {
 }
 
 impl Sources for EngineSources {
-    fn stream(&self, operation_id: &str, connection_id: &str, sql: &str) -> Result<SourceStream, String> {
+    fn stream(&self, operation_id: &str, connection_id: &str, sql: &str, read_only: bool) -> Result<SourceStream, String> {
         let entry = self.entry(connection_id)?;
-        let params = crate::connect_params(&entry).map_err(|e| format!("{e:#}"))?;
+        let mut params = crate::connect_params(&entry).map_err(|e| format!("{e:#}"))?;
         let dialect = params.config.dialect;
+        if read_only && (dialect == Dialect::Sqlite || dialect.enforces_read_only()) {
+            params.config.options.insert("readOnly".into(), omni_core::OptionValue::Bool(true));
+        }
         let driver = omni_drivers::driver_for(dialect).ok_or_else(|| format!("{} connections cannot be read as a source", dialect.label()))?;
         let cancel = CancellationToken::new();
         let (tx, rx) = mpsc::sync_channel::<Message>(2);
@@ -237,6 +247,29 @@ impl Driver for AnalysisDriver {
             d => bail!("{} is not an analysis connection", d.label()),
         }
     }
+}
+
+/// Runs a blocking import; `cancel` stops it and its source query.
+pub(crate) async fn run_import(
+    data: Arc<DataEngine>,
+    cancel: &CancellationToken,
+    import: impl FnOnce(&DataEngine, String) -> Result<omni_analysis::DatasetRef, String> + Send + 'static,
+) -> Result<omni_analysis::DatasetRef> {
+    let op = operation_id();
+    let canceller = {
+        let (data, op, cancel) = (data.clone(), op.clone(), cancel.clone());
+        tokio::spawn(async move {
+            cancel.cancelled().await;
+            // Again and again: the import may not have registered yet.
+            loop {
+                let _ = data.cancel(&op);
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        })
+    };
+    let result = tokio::task::spawn_blocking(move || import(&data, op)).await;
+    canceller.abort();
+    result.map_err(|e| anyhow!("local analysis stopped: {e}"))?.map_err(|e| anyhow!(e))
 }
 
 /// Runs a blocking data engine query, streaming into `out`; `cancel`

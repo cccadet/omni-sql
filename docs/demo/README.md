@@ -13,10 +13,10 @@ step 1.
    constants, so it creates no tables and changes no data.
 2. Choose **Analyze locally → Copy into DuckDB…** and name the dataset
    `revenue_by_region`.
-3. Click **+** beside **Local analysis** in the sidebar, pick
+3. Click **+** beside **Analyses** in the sidebar, choose to import a file, pick
    [targets.csv](targets.csv) and choose **Import**. It becomes the dataset
    `targets`.
-4. Click a dataset under **Local analysis** to open a tab on it.
+4. Click a dataset under **Analyses** to open a tab on it.
 5. Replace the tab's SQL with [join.sql](join.sql) and press **Ctrl+Enter**.
 6. Use the download button of the results to save the joined rows as CSV.
 

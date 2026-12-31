@@ -15,6 +15,7 @@ use parking_lot::Mutex;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
+pub mod analyses;
 pub mod installed;
 pub mod local_storage;
 pub mod transfer;
@@ -176,6 +177,7 @@ impl Store {
         let db = Connection::open(&path).with_context(|| format!("opening {}", path.display()))?;
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.execute_batch(SCHEMA)?;
+        db.execute_batch(analyses::SCHEMA)?;
         migrate(&db)?;
         Ok(Self { db: Arc::new(Mutex::new(db)), path })
     }
@@ -183,6 +185,7 @@ impl Store {
     pub fn open_in_memory() -> Result<Self> {
         let db = Connection::open_in_memory()?;
         db.execute_batch(SCHEMA)?;
+        db.execute_batch(analyses::SCHEMA)?;
         migrate(&db)?;
         Ok(Self { db: Arc::new(Mutex::new(db)), path: PathBuf::from(":memory:") })
     }

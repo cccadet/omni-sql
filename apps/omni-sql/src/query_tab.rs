@@ -52,6 +52,8 @@ pub enum QueryTabEvent {
     OpenDataset(String),
     /// Show the query history.
     OpenHistory,
+    /// Keep the tab's SQL in an analysis.
+    SaveToAnalysis,
     /// The column comment under the cursor changed (status bar).
     ColumnComment,
     /// Open a saved `.sql` file in a new tab.
@@ -1559,6 +1561,14 @@ impl QueryTab {
         });
     }
 
+    fn save_to_analysis(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sql(cx).trim().is_empty() {
+            window.push_notification(t("Write a query first."), cx);
+            return;
+        }
+        cx.emit(QueryTabEvent::SaveToAnalysis);
+    }
+
     fn open_history(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         cx.emit(QueryTabEvent::OpenHistory);
     }
@@ -1739,6 +1749,7 @@ impl QueryTab {
                         };
                         menu.item(item(t("New SQL tab (Ctrl+T)").into(), Self::new_tab_menu))
                             .item(item(t("Open saved tab…").into(), Self::open_file))
+                            .item(item(t("Save to an analysis…").into(), Self::save_to_analysis))
                             .separator()
                             .item(item(t("Run script (F5)").into(), Self::run_script))
                             .item(item(format_label.into(), Self::format_menu))

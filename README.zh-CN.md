@@ -65,7 +65,7 @@ winget install cccadet.omni-sql
 | <img src="docs/images/database-icons/scylladb.svg" width="18" height="18" alt="" /> ScyllaDB <sup>beta</sup> | <img src="docs/images/database-icons/hana.svg" width="18" height="18" alt="" /> SAP HANA <sup>beta</sup> | <img src="docs/images/database-icons/db2.svg" width="18" height="18" alt="" /> IBM Db2 <sup>beta</sup> | <img src="docs/images/database-icons/flightsql.svg" width="18" height="18" alt="" /> Arrow Flight SQL <sup>beta</sup> |
 | <img src="docs/images/database-icons/firestore.svg" width="18" height="18" alt="" /> Firestore <sup>beta</sup> | | | |
 
-同样支持 CSV、JSON、Parquet 和 S3；其他数据库可通过 JDBC 或 ODBC 连接（实验性）。
+同样支持 CSV、Excel、JSON、Parquet 和 S3；其他数据库可通过 JDBC 或 ODBC 连接（实验性）。
 [各数据库支持的功能](docs/DATABASE-SUPPORT.md)
 
 ## 安装
@@ -77,7 +77,7 @@ omni-sql 仍处于早期阶段：请先使用开发数据试用，再连接重�
 
 ## 第一次查询
 
-**从文件开始：**点击**本地分析**旁边的 **+**，选择一个 CSV，然后在**本地分析**连接中查询。
+**从文件开始：**点击**分析**旁边的 **+**，导入一个 CSV，然后在**本地分析**连接中查询。
 
 **从数据库开始：**按 **Ctrl+Alt+O** 新建连接，编写 SQL，然后按 **Ctrl+Enter** 运行。
 

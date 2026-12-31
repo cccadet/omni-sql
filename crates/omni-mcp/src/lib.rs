@@ -11,8 +11,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use omni_core::{CellValue, ConnectionConfig, McpAccess, PlanFormat, RelationKind, ResultState, RunWarning};
-use omni_engine::Engine;
+use omni_core::{CellValue, ConnectionConfig, Dialect, McpAccess, PlanFormat, RelationKind, ResultState, RunWarning};
+use omni_engine::omni_analysis::{DatasetCoverage, DatasetRef, ExcelOptions};
+use omni_engine::omni_store::analyses::{Analysis, AnalysisQuery, NewQuery};
+use omni_engine::{Engine, FileOptions};
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::skill_catalog::SkillCatalog;
 use rmcp::handler::server::tool::IntoCallToolResult;
@@ -30,6 +32,13 @@ pub const MAX_QUERY_LIMIT: u32 = 1_000;
 pub const MAX_SQL_BYTES: usize = 32 * 1024;
 pub const MAX_RATIONALE_BYTES: usize = 8 * 1024;
 pub const MAX_NAME_BYTES: usize = 256;
+pub const MAX_PATH_BYTES: usize = 4 * 1024;
+/// Limit of a dataset's name in the local analysis.
+pub const MAX_DATASET_NAME_BYTES: usize = 128;
+/// First rows an import returns.
+pub const IMPORT_SAMPLE_ROWS: usize = 5;
+/// Analyses listAnalyses returns.
+pub const MAX_ANALYSES_LISTED: usize = 50;
 pub const MAX_RESULT_BYTES: usize = 256 * 1024;
 pub const MAX_ERROR_MESSAGE_BYTES: usize = 1024;
 /// How long an approval or a proposed edit waits for the user.
@@ -39,8 +48,10 @@ pub const INSTRUCTIONS: &str = "omni-sql exposes the user's local omni-sql deskt
 Start with listConnections or getActiveConnectionContext and check each connection's environment and mcpAccess before acting; be conservative on production. \
 Use getSchemaSummary (filtered and paged), getTableIndexes and explainSql to understand the database before writing SQL; they never change data. \
 executeSql always waits for the user's approval in the desktop, may modify data and is row- and byte-limited: pass a small limit and read rowsMoreAvailable/truncated. \
+To analyze files (CSV, Excel, Parquet, JSON) or to join data of different connections, copy them into the app's local DuckDB with importFile and importQueryResult, then query the returned relation with executeSql on the returned connectionId. \
+An analysis groups the queries and datasets behind a question, and the user sees it in the app: look for one with listAnalyses before starting, create it with saveAnalysis, pass its analysisId to the imports and keep each useful query with saveAnalysisQuery. \
 To change the SQL in the user's editor, use proposeSqlEdit; the user accepts or rejects it and it never executes anything. \
-Clients that support MCP skills can load the omni-sql skills for complete workflows (safe execution, fixing a failed query, optimizing a query, exploring a schema).";
+Clients that support MCP skills can load the omni-sql skills for complete workflows (safe execution, fixing a failed query, optimizing a query, exploring a schema, analyzing files and query results locally).";
 
 // ───────── what the window provides
 
@@ -76,6 +87,8 @@ pub struct ApprovalRequest {
     pub sql: String,
     /// The connection the agent suggested (or the active one).
     pub connection_id: String,
+    /// The agent named that connection, rather than leaving the active one.
+    pub suggested: bool,
     pub limit: u32,
     /// What the check before running found on that connection (a missing
     /// index, many billed reads). The host checks again if the user picks
@@ -90,6 +103,25 @@ pub struct ApprovalRequest {
 pub struct Proposal {
     pub sql: String,
     pub rationale: String,
+    pub cancel: CancellationToken,
+}
+
+/// What a client wants to copy into the local analysis.
+#[derive(Debug, Clone)]
+pub enum ImportSource {
+    /// `path` is the file itself, with links resolved.
+    File { path: PathBuf, bytes: u64, options: FileOptions },
+    /// A read-only query; `warnings` as in [`ApprovalRequest`].
+    Query { connection_id: String, sql: String, warnings: Vec<RunWarning> },
+}
+
+/// An import waiting for the user.
+#[derive(Debug, Clone)]
+pub struct ImportRequest {
+    pub source: ImportSource,
+    pub name: String,
+    /// Title of the analysis the dataset goes into.
+    pub analysis: Option<String>,
     pub cancel: CancellationToken,
 }
 
@@ -114,6 +146,12 @@ pub trait Host: Send + Sync + 'static {
     async fn approve(&self, request: ApprovalRequest) -> Result<Option<String>, ToolError>;
     /// Shows a before/after of the active tab. `Ok(true)` once applied.
     async fn propose(&self, proposal: Proposal) -> Result<bool, ToolError>;
+    /// Shows what would be copied into the local analysis. `Ok(true)`: approved.
+    async fn approve_import(&self, request: ImportRequest) -> Result<bool, ToolError>;
+    /// The local datasets changed.
+    fn datasets_changed(&self);
+    /// An analysis was created or got a query.
+    fn analyses_changed(&self);
     fn record(&self, call: CallRecord);
 }
 
@@ -226,6 +264,73 @@ pub struct ExecuteArgs {
     /// Rows to return (default 100, at most 1000).
     #[schemars(range(min = 1, max = 1000))]
     pub limit: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ImportFileArgs {
+    /// Absolute path of a .csv, .tsv, .xlsx, .parquet, .json, .jsonl or .ndjson file on the user's computer. Network paths are refused.
+    pub path: String,
+    /// Name of the dataset (default: the file's name).
+    pub name: Option<String>,
+    /// CSV only: a single character, or a tab. Detected when omitted.
+    pub delimiter: Option<String>,
+    /// Excel only: sheet name (default: the first). An unknown name fails with the names that exist.
+    pub sheet: Option<String>,
+    /// Excel only: cells to read, such as A3:F200, when the table does not start at the top.
+    pub range: Option<String>,
+    /// Excel only: whether the first row holds the column names. Detected when omitted.
+    pub header: Option<bool>,
+    /// Analysis the dataset goes into (from saveAnalysis or listAnalyses).
+    pub analysis_id: Option<i64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ImportQueryArgs {
+    /// Connection id from listConnections. Omit to use the active connection.
+    pub connection_id: Option<String>,
+    /// One read-only statement, in the connection's dialect.
+    pub sql: String,
+    /// Name of the dataset.
+    pub name: String,
+    /// Analysis the dataset goes into (from saveAnalysis or listAnalyses).
+    pub analysis_id: Option<i64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ListAnalysesArgs {
+    /// Text to look for in titles, notes and saved queries. Omit to list all.
+    pub search: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GetAnalysisArgs {
+    pub analysis_id: i64,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SaveAnalysisArgs {
+    /// Short name the user will recognize, such as "Sales 2026".
+    pub title: String,
+    /// The question it answers, and assumptions worth keeping.
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SaveAnalysisQueryArgs {
+    pub analysis_id: i64,
+    /// What the query answers, such as "Target vs. actual by region".
+    pub title: String,
+    pub sql: String,
+    /// Findings, assumptions and checks made.
+    pub notes: Option<String>,
+    /// Connection the SQL runs on (default: the local analysis connection).
+    pub connection_id: Option<String>,
 }
 
 // ───────── tool outputs
@@ -356,6 +461,146 @@ pub struct ExecuteResult {
     pub rows_more_available: bool,
     pub elapsed_ms: u64,
     pub truncated: bool,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportResult {
+    /// The local analysis connection: pass it to executeSql.
+    pub connection_id: String,
+    /// The table to query, in DuckDB SQL. Existing datasets are never replaced, so it may differ from the name asked for.
+    pub relation: String,
+    pub row_count: u64,
+    /// `complete`, or `truncated` when the source had more rows than were copied.
+    pub coverage: String,
+    pub columns: Vec<ResultColumnSummary>,
+    /// The first rows, in the order of columns.
+    pub sample: Vec<Vec<Value>>,
+    /// The analysis the dataset is in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub analysis_id: Option<i64>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AnalysisSummary {
+    pub analysis_id: i64,
+    pub title: String,
+    pub notes: String,
+    pub queries: u32,
+    pub datasets: u32,
+    /// RFC 3339, UTC.
+    pub updated_at: String,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct AnalysisList {
+    /// The last one changed first.
+    pub analyses: Vec<AnalysisSummary>,
+    /// There are more than were returned: use search.
+    pub truncated: bool,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedQuerySummary {
+    pub title: String,
+    pub notes: String,
+    pub sql: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connection_id: Option<String>,
+    /// `agent` or `user`.
+    pub saved_by: String,
+    /// RFC 3339, UTC.
+    pub saved_at: String,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DatasetSummary {
+    /// The table to query on the local analysis connection.
+    pub relation: String,
+    pub row_count: u64,
+    /// `complete`, `sampled` or `truncated`.
+    pub coverage: String,
+    /// Name of the file it was copied from.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_file: Option<String>,
+    /// Connection its rows were copied from.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_connection_id: Option<String>,
+    /// When its rows were copied (RFC 3339, UTC): the source may have changed since.
+    pub copied_at: String,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AnalysisDetails {
+    pub analysis_id: i64,
+    pub title: String,
+    pub notes: String,
+    /// The local analysis connection, where the datasets are.
+    pub connection_id: String,
+    pub datasets: Vec<DatasetSummary>,
+    /// The last one saved first.
+    pub queries: Vec<SavedQuerySummary>,
+    /// Older queries were left out because of their size.
+    pub truncated: bool,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedAnalysis {
+    pub analysis_id: i64,
+    /// False when an analysis with this title already existed; it was left as it was.
+    pub created: bool,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedAnalysisQuery {
+    pub analysis_id: i64,
+    pub title: String,
+}
+
+// ───────── files
+
+/// The file a client may import: local, of a known type, with links resolved
+/// so that the user approves the file that is read.
+fn import_path(path: &str) -> Result<PathBuf, ToolError> {
+    check_text(path, "path", MAX_PATH_BYTES)?;
+    // Before touching it: opening a network path sends the user's Windows
+    // credentials to that server.
+    let network = |p: &str| p.starts_with(['/', '\\']) && p[1..].starts_with(['/', '\\']);
+    if network(path) {
+        return Err(ToolError::invalid("Network and device paths are not allowed; use a file on this computer"));
+    }
+    let known = |p: &Path| {
+        let extension = p.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
+        match extension.as_str() {
+            "csv" | "tsv" | "xlsx" | "parquet" | "json" | "jsonl" | "ndjson" => Ok(()),
+            "xls" | "xlsm" | "xlsb" => Err(ToolError::invalid("Only .xlsx workbooks can be read; save it as .xlsx first")),
+            _ => Err(ToolError::invalid("Only .csv, .tsv, .xlsx, .parquet, .json, .jsonl and .ndjson files can be imported")),
+        }
+    };
+    if !Path::new(path).is_absolute() {
+        return Err(ToolError::invalid("path must be absolute"));
+    }
+    known(Path::new(path))?;
+    let missing = || ToolError::invalid("The file does not exist or cannot be read");
+    let full = std::fs::canonicalize(path).map_err(|_| missing())?;
+    let shown = full.to_str().ok_or_else(missing)?;
+    // Windows answers \\?\C:\… for local files and \\?\UNC\… for a share.
+    let shown = shown.strip_prefix(r"\\?\").filter(|p| p.as_bytes().get(1) == Some(&b':')).unwrap_or(shown);
+    if network(shown) {
+        return Err(ToolError::invalid("Network and device paths are not allowed; use a file on this computer"));
+    }
+    let full = PathBuf::from(shown);
+    known(&full)?;
+    if !full.is_file() {
+        return Err(missing());
+    }
+    Ok(full)
 }
 
 // ───────── access rules
@@ -495,11 +740,12 @@ pub fn bound_result(connection_id: &str, rs: &omni_core::ResultSet, limit: usize
 
 /// Writes the bundled skills to `dir` (replacing what is there) and loads them.
 pub fn install_skills(dir: &Path) -> anyhow::Result<SkillCatalog> {
-    const SKILLS: [(&str, &str); 4] = [
+    const SKILLS: [(&str, &str); 5] = [
         ("safe-execution", include_str!("../skills/safe-execution/SKILL.md")),
         ("fix-failed-query", include_str!("../skills/fix-failed-query/SKILL.md")),
         ("optimize-query", include_str!("../skills/optimize-query/SKILL.md")),
         ("explore-schema", include_str!("../skills/explore-schema/SKILL.md")),
+        ("local-analysis", include_str!("../skills/local-analysis/SKILL.md")),
     ];
     for (name, body) in SKILLS {
         let folder = dir.join(name);
@@ -572,6 +818,83 @@ impl OmniSqlMcp {
         };
         self.host.record(CallRecord { tool, connection_id, at_ms, elapsed: started.elapsed(), outcome, auto_approved });
         result.map(|(v, _, _)| Json(v))
+    }
+
+    /// The connection to the local datasets, refused when MCP access is off.
+    fn local_analysis(&self) -> Result<ConnectionConfig, ToolError> {
+        let mut local: Vec<ConnectionConfig> = self.engine.connections().into_iter().filter(|c| c.dialect == Dialect::DuckDb).collect();
+        if local.is_empty() {
+            return Err(ToolError::unavailable("There is no local analysis connection"));
+        }
+        local.retain(|c| c.mcp_access() != McpAccess::Off);
+        local.into_iter().next().ok_or_else(|| ToolError::rejected("MCP access is off for the local analysis connection"))
+    }
+
+    /// Imports always ask, whatever the approval mode: they read a whole file
+    /// or table and leave a copy.
+    async fn ask_import(&self, source: ImportSource, name: &str, analysis: Option<&Analysis>, cancel: &CancellationToken) -> Result<(), ToolError> {
+        let reasons: String = match &source {
+            ImportSource::Query { warnings, .. } => warnings.iter().map(warning_text).collect(),
+            ImportSource::File { .. } => String::new(),
+        };
+        let request = ImportRequest { source, name: name.to_string(), analysis: analysis.map(|a| a.title.clone()), cancel: cancel.clone() };
+        match tokio::time::timeout(APPROVAL_TIMEOUT, self.host.approve_import(request)).await {
+            Ok(Ok(true)) if cancel.is_cancelled() => Err(ToolError::new("cancelled", "The request was cancelled")),
+            Ok(Ok(true)) => Ok(()),
+            Ok(Ok(false)) => Err(ToolError::rejected(format!("The user rejected the import{reasons}"))),
+            Ok(Err(e)) => Err(e),
+            Err(_) => {
+                cancel.cancel();
+                Err(ToolError::new("timeout", "The import was not approved in time"))
+            }
+        }
+    }
+
+    fn analysis(&self, id: i64) -> Result<Analysis, ToolError> {
+        self.engine.store().analysis(id).map_err(ToolError::backend)?.ok_or_else(|| ToolError::invalid(format!("Unknown analysis {id}")))
+    }
+
+    /// The saved queries a client may read: those of a connection it cannot
+    /// use, or that is gone, stay in the app.
+    fn visible_queries(&self, a: Analysis) -> Vec<AnalysisQuery> {
+        a.queries.into_iter().filter(|q| q.connection_id.as_deref().is_none_or(|id| self.connection(id).is_ok())).collect()
+    }
+
+    /// Shows the new dataset in the app and describes it to the client.
+    async fn imported(&self, local: ConnectionConfig, d: DatasetRef, analysis: Option<Analysis>) -> Result<ImportResult, ToolError> {
+        // The analysis may have been deleted meanwhile; the dataset stays.
+        let analysis_id = analysis.map(|a| a.id).filter(|id| {
+            self.engine.store().link_dataset(*id, &d.id).inspect_err(|e| tracing::warn!("adding an MCP import to its analysis: {e:#}")).is_ok()
+        });
+        // The next getSchemaSummary must list it; the dataset exists either way.
+        if let Ok(Err(e)) = self.engine.refresh_metadata(&local.id).await {
+            tracing::warn!("local analysis metadata after an MCP import: {e:#}");
+        }
+        self.host.datasets_changed();
+        let sample = self
+            .engine
+            .dataset_sample(&d.relation_name, IMPORT_SAMPLE_ROWS)
+            .await
+            .map_err(|_| ToolError::unavailable("cancelled"))?
+            .map_err(ToolError::backend)?;
+        let mut out = ImportResult {
+            connection_id: local.id,
+            relation: d.relation_name,
+            row_count: d.row_count as u64,
+            coverage: if matches!(d.coverage, DatasetCoverage::Complete) { "complete" } else { "truncated" }.into(),
+            columns: sample.columns.into_iter().map(|c| ResultColumnSummary { name: c.name, data_type: c.data_type, nullable: c.nullable }).collect(),
+            sample: vec![],
+            analysis_id,
+        };
+        let mut bytes = 0;
+        for row in sample.rows {
+            bytes += serde_json::to_vec(&row).map_or(0, |v| v.len());
+            if bytes > MAX_RESULT_BYTES / 2 {
+                break;
+            }
+            out.sample.push(row);
+        }
+        Ok(out)
     }
 
     async fn ensure_metadata(&self, c: &ConnectionConfig) -> Result<(), ToolError> {
@@ -761,7 +1084,7 @@ impl OmniSqlMcp {
                 Some(read_only) => (suggested, read_only, true),
                 None => {
                     let reasons: String = warnings.iter().map(warning_text).collect();
-                    let request = ApprovalRequest { sql: args.sql.clone(), connection_id: suggested.id.clone(), limit, warnings, cancel: cancel.clone() };
+                    let request = ApprovalRequest { sql: args.sql.clone(), connection_id: suggested.id.clone(), suggested: args.connection_id.is_some(), limit, warnings, cancel: cancel.clone() };
                     let chosen = match tokio::time::timeout(APPROVAL_TIMEOUT, self.host.approve(request)).await {
                         Ok(r) => r?,
                         Err(_) => {
@@ -795,6 +1118,200 @@ impl OmniSqlMcp {
         })
         .await
     }
+
+    /// Copy a local file (CSV, TSV, Excel .xlsx, Parquet, JSON) into the app's local DuckDB, after the user approves the path in the desktop. Returns the table to query with executeSql, its columns, row count and first rows: aggregate there instead of reading the file into the conversation. Never changes the file or an existing dataset.
+    #[tool(name = "importFile", title = "Import a file into local analysis (requires approval)", annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = false, open_world_hint = false))]
+    async fn import_file(&self, Parameters(args): Parameters<ImportFileArgs>, ctx: RequestContext<RoleServer>) -> Result<Json<ImportResult>, ToolError> {
+        self.timed("importFile", async {
+            let local = self.local_analysis()?;
+            let analysis = args.analysis_id.map(|id| self.analysis(id)).transpose()?;
+            let path = import_path(&args.path)?;
+            let extension = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
+            if args.delimiter.is_some() && !matches!(extension.as_str(), "csv" | "tsv") {
+                return Err(ToolError::invalid("delimiter is only for CSV files"));
+            }
+            if extension != "xlsx" && (args.sheet.is_some() || args.range.is_some() || args.header.is_some()) {
+                return Err(ToolError::invalid("sheet, range and header are only for Excel files"));
+            }
+            for (value, name) in [(&args.sheet, "sheet"), (&args.range, "range"), (&args.delimiter, "delimiter")] {
+                if let Some(v) = value {
+                    check_text(v, name, MAX_NAME_BYTES)?;
+                }
+            }
+            let name = match args.name {
+                Some(name) => name,
+                None => path.file_stem().and_then(|s| s.to_str()).unwrap_or("dataset").chars().take(MAX_DATASET_NAME_BYTES / 4).collect(),
+            };
+            check_text(&name, "name", MAX_DATASET_NAME_BYTES)?;
+            let options = FileOptions { delimiter: args.delimiter, excel: ExcelOptions { sheet: args.sheet, range: args.range, header: args.header } };
+            let bytes = std::fs::metadata(&path).map_or(0, |m| m.len());
+            let cancel = ctx.ct.child_token();
+            self.ask_import(ImportSource::File { path: path.clone(), bytes, options: options.clone() }, &name, analysis.as_ref(), &cancel).await?;
+            // It may have changed while the dialog was open.
+            let local = self.connection(&local.id)?;
+            let dataset = self.engine.import_file(path, &name, options, cancel).await.map_err(|_| ToolError::unavailable("cancelled"))?.map_err(ToolError::backend)?;
+            let id = local.id.clone();
+            Ok((self.imported(local, dataset, analysis).await?, Some(id), false))
+        })
+        .await
+    }
+
+    /// Run one read-only query on a connection and copy all its rows into the app's local DuckDB, after the user approves it in the desktop. Use it to join data of different databases or files, or to analyze a result larger than executeSql returns. Filter and aggregate in the source SQL first: every row it returns is copied. Returns the table to query with executeSql, its columns, row count and first rows.
+    #[tool(name = "importQueryResult", title = "Import a query result into local analysis (requires approval)", annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = false, open_world_hint = false))]
+    async fn import_query_result(&self, Parameters(args): Parameters<ImportQueryArgs>, ctx: RequestContext<RoleServer>) -> Result<Json<ImportResult>, ToolError> {
+        self.timed("importQueryResult", async {
+            check_text(&args.sql, "sql", MAX_SQL_BYTES)?;
+            check_text(&args.name, "name", MAX_DATASET_NAME_BYTES)?;
+            let local = self.local_analysis()?;
+            let analysis = args.analysis_id.map(|id| self.analysis(id)).transpose()?;
+            let source = self.target(args.connection_id.as_deref()).await?;
+            // A single read-only statement, even where the connection allows writes.
+            omni_sql::check_read_only(&args.sql, source.dialect).map_err(|reason| ToolError::read_only(format!("Only read-only queries can be imported. {reason}")))?;
+            let cancel = ctx.ct.child_token();
+            let warnings = tokio::select! {
+                w = self.engine.preflight(&source.id, &args.sql, omni_engine::IMPORT_ROWS) => w.ok().and_then(Result::ok).unwrap_or_default(),
+                () = cancel.cancelled() => return Err(ToolError::new("cancelled", "The request was cancelled")),
+            };
+            self.ask_import(ImportSource::Query { connection_id: source.id.clone(), sql: args.sql.clone(), warnings }, &args.name, analysis.as_ref(), &cancel).await?;
+            // Access may have changed while the dialog was open.
+            let (source, local) = (self.connection(&source.id)?, self.connection(&local.id)?);
+            let dataset = self
+                .engine
+                .import_query(&source.id, &args.sql, &args.name, cancel)
+                .await
+                .map_err(|_| ToolError::unavailable("cancelled"))?
+                .map_err(ToolError::backend)?;
+            Ok((self.imported(local, dataset, analysis).await?, Some(source.id), false))
+        })
+        .await
+    }
+
+    /// List the analyses kept in the app: each groups the queries and local datasets behind a question, such as "Sales 2026". Search before starting an analysis, to continue an earlier one.
+    #[tool(name = "listAnalyses", title = "List analyses", annotations(read_only_hint = true, destructive_hint = false, open_world_hint = false))]
+    async fn list_analyses(&self, Parameters(args): Parameters<ListAnalysesArgs>) -> Result<Json<AnalysisList>, ToolError> {
+        self.timed("listAnalyses", async {
+            let local = self.local_analysis()?;
+            let search = args.search.unwrap_or_default();
+            if search.len() > MAX_NAME_BYTES {
+                return Err(ToolError::invalid("search is too large"));
+            }
+            let search = search.trim().to_lowercase();
+            let has = |text: &str| text.to_lowercase().contains(&search);
+            let mut analyses = vec![];
+            let mut truncated = false;
+            for a in self.engine.store().analyses().map_err(ToolError::backend)? {
+                let mut out = AnalysisSummary {
+                    analysis_id: a.id,
+                    title: a.title.clone(),
+                    notes: a.notes.clone(),
+                    queries: 0,
+                    datasets: a.datasets.len() as u32,
+                    updated_at: utc(a.updated_at),
+                };
+                let queries = self.visible_queries(a);
+                out.queries = queries.len() as u32;
+                if !has(&out.title) && !has(&out.notes) && !queries.iter().any(|q| has(&q.title) || has(&q.notes) || has(&q.sql)) {
+                    continue;
+                }
+                if analyses.len() == MAX_ANALYSES_LISTED {
+                    truncated = true;
+                    break;
+                }
+                analyses.push(out);
+            }
+            Ok((AnalysisList { analyses, truncated }, Some(local.id), false))
+        })
+        .await
+    }
+
+    /// Read an analysis: its notes, its datasets (tables of the local analysis connection) and its saved SQL. Queries of connections without MCP access are left out.
+    #[tool(name = "getAnalysis", title = "Read an analysis", annotations(read_only_hint = true, destructive_hint = false, open_world_hint = false))]
+    async fn get_analysis(&self, Parameters(args): Parameters<GetAnalysisArgs>) -> Result<Json<AnalysisDetails>, ToolError> {
+        self.timed("getAnalysis", async {
+            let local = self.local_analysis()?;
+            let a = self.analysis(args.analysis_id)?;
+            let known = self.engine.datasets(omni_engine::LOCAL_WORKSPACE).map_err(ToolError::backend)?;
+            let datasets = known
+                .into_iter()
+                .filter(|d| a.datasets.contains(&d.id))
+                .map(|d| DatasetSummary {
+                    source_file: d.source_file().and_then(|p| Path::new(p).file_name()).map(|n| n.to_string_lossy().into_owned()),
+                    source_connection_id: d.source_connection_id.filter(|id| self.connection(id).is_ok()),
+                    relation: d.relation_name,
+                    row_count: d.row_count as u64,
+                    coverage: match d.coverage {
+                        DatasetCoverage::Complete => "complete",
+                        DatasetCoverage::Sampled => "sampled",
+                        DatasetCoverage::Truncated => "truncated",
+                    }
+                    .into(),
+                    copied_at: utc(d.created_at_ms as i64),
+                })
+                .collect();
+            let mut out = AnalysisDetails { analysis_id: a.id, title: a.title.clone(), notes: a.notes.clone(), connection_id: local.id.clone(), datasets, queries: vec![], truncated: false };
+            let mut bytes = serde_json::to_vec(&out).map_or(0, |v| v.len());
+            for q in self.visible_queries(a).into_iter().rev() {
+                let q = SavedQuerySummary { title: q.title, notes: q.notes, sql: q.sql, connection_id: q.connection_id, saved_by: if q.by_agent { "agent" } else { "user" }.into(), saved_at: utc(q.created_at) };
+                bytes += serde_json::to_vec(&q).map_or(0, |v| v.len()) + 1;
+                if bytes > MAX_RESULT_BYTES {
+                    out.truncated = true;
+                    break;
+                }
+                out.queries.push(q);
+            }
+            Ok((out, Some(local.id), false))
+        })
+        .await
+    }
+
+    /// Create an analysis in the app to group the datasets and queries of a question; the user sees it in the sidebar. With the title of an existing one, returns that one unchanged. Needs no approval: it only adds a group to the app and runs nothing.
+    #[tool(name = "saveAnalysis", title = "Create an analysis", annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = true, open_world_hint = false))]
+    async fn save_analysis(&self, Parameters(args): Parameters<SaveAnalysisArgs>) -> Result<Json<SavedAnalysis>, ToolError> {
+        self.timed("saveAnalysis", async {
+            let local = self.local_analysis()?;
+            let notes = args.notes.unwrap_or_default();
+            check_text(args.title.trim(), "title", MAX_NAME_BYTES)?;
+            if notes.len() > MAX_RATIONALE_BYTES {
+                return Err(ToolError::invalid("notes is too large"));
+            }
+            let store = self.engine.store();
+            if let Some(a) = store.analysis_titled(&args.title).map_err(ToolError::backend)? {
+                return Ok((SavedAnalysis { analysis_id: a.id, created: false }, Some(local.id), false));
+            }
+            let analysis_id = store.create_analysis(&args.title, &notes).map_err(ToolError::backend)?;
+            self.host.analyses_changed();
+            Ok((SavedAnalysis { analysis_id, created: true }, Some(local.id), false))
+        })
+        .await
+    }
+
+    /// Keep the SQL of an answer in an analysis, for the user and for later sessions. Save the final query, not each attempt. Never runs it and never replaces a saved one, so it needs no approval.
+    #[tool(name = "saveAnalysisQuery", title = "Save a query in an analysis", annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = true, open_world_hint = false))]
+    async fn save_analysis_query(&self, Parameters(args): Parameters<SaveAnalysisQueryArgs>) -> Result<Json<SavedAnalysisQuery>, ToolError> {
+        self.timed("saveAnalysisQuery", async {
+            let local = self.local_analysis()?;
+            check_text(args.title.trim(), "title", MAX_NAME_BYTES)?;
+            check_text(args.sql.trim(), "sql", MAX_SQL_BYTES)?;
+            let notes = args.notes.unwrap_or_default();
+            if notes.len() > MAX_RATIONALE_BYTES {
+                return Err(ToolError::invalid("notes is too large"));
+            }
+            let conn = match args.connection_id.as_deref() {
+                Some(id) => self.connection(id)?.id,
+                None => local.id,
+            };
+            let analysis = self.analysis(args.analysis_id)?;
+            let query = NewQuery { title: args.title.trim().into(), notes, sql: args.sql, connection_id: Some(conn.clone()), by_agent: true };
+            self.engine.store().save_analysis_query(analysis.id, &query).map_err(ToolError::backend)?;
+            self.host.analyses_changed();
+            Ok((SavedAnalysisQuery { analysis_id: analysis.id, title: query.title }, Some(conn), false))
+        })
+        .await
+    }
+}
+
+fn utc(ms: i64) -> String {
+    chrono::DateTime::from_timestamp_millis(ms).map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)).unwrap_or_default()
 }
 
 fn server_config(version: &'static str, skills: bool) -> ServerConfig {

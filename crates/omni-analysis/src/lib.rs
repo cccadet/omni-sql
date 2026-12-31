@@ -35,7 +35,8 @@ pub struct SourceStream {
 /// the engine already runs on a thread of its own.
 pub trait Sources: Send + Sync {
     /// Runs `sql` on a saved connection and yields its rows as they arrive.
-    fn stream(&self, operation_id: &str, connection_id: &str, sql: &str) -> Result<SourceStream, String>;
+    /// With `read_only`, the driver refuses writes too, where it can.
+    fn stream(&self, operation_id: &str, connection_id: &str, sql: &str, read_only: bool) -> Result<SourceStream, String>;
     /// Stops the streams an operation is reading (Cancel).
     fn cancel(&self, operation_id: &str);
     /// MongoDB SQL mode: the filtered documents a query reads, when its shape
@@ -153,6 +154,29 @@ pub struct DatasetRef {
     pub linked: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_dialect: Option<String>,
+    /// How its file was read, to read it again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_options: Option<FileSourceOptions>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileSourceOptions {
+    pub delimiter: Option<String>,
+    #[serde(default)]
+    pub excel: ExcelOptions,
+}
+
+impl DatasetRef {
+    /// The local file it was copied from.
+    pub fn source_file(&self) -> Option<&str> {
+        self.source_uri.as_deref().filter(|uri| !uri.contains("://"))
+    }
+
+    /// Whether its rows can be read again from where they came.
+    pub fn refreshable(&self) -> bool {
+        !self.linked && matches!(self.selection, ImportSelection::Full) && (self.source_file().is_some() || (self.source_connection_id.is_some() && self.source_sql.is_some()))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -219,6 +243,9 @@ pub struct SourceImportRequest {
     pub connection_id: String,
     pub sql: String,
     pub selection: ImportSelection,
+    /// Run the source query where the driver refuses writes, if it can.
+    #[serde(default)]
+    pub read_only: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -277,6 +304,26 @@ pub struct FileImportRequest {
     pub delimiter: Option<String>,
     #[serde(default)]
     pub selection: ImportSelection,
+}
+
+/// What to read of an Excel workbook. What is left out is chosen by DuckDB's
+/// `excel` extension: the first sheet, the cells in use, and column names
+/// from the first row when all of it is text.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ExcelOptions {
+    pub sheet: Option<String>,
+    /// Cells such as `A3:F200`.
+    pub range: Option<String>,
+    pub header: Option<bool>,
+}
+
+#[derive(Debug)]
+pub struct ExcelImportRequest {
+    pub operation_id: String,
+    pub workspace_id: String,
+    pub name: String,
+    pub path: PathBuf,
+    pub options: ExcelOptions,
 }
 
 #[derive(Debug, Deserialize)]
@@ -882,9 +929,10 @@ impl DataEngine {
         operation_id: &str,
         connection_id: &str,
         sql: &str,
+        read_only: bool,
         read: impl FnOnce(SourceStream) -> Result<T, String>,
     ) -> Result<T, String> {
-        read(self.sources()?.stream(operation_id, connection_id, sql)?)
+        read(self.sources()?.stream(operation_id, connection_id, sql, read_only)?)
     }
 
     /// Imports a result the app already holds, straight from its Arrow batches.
@@ -925,7 +973,7 @@ impl DataEngine {
                 return Err("invalid source dialect".to_string());
             }
             let probe = format!("SELECT * FROM ({source_sql}) omni_src WHERE 1 = 0");
-            let schema = self.with_source_stream(&request.operation_id, &request.connection_id, &probe, |stream| Ok(stream.schema))
+            let schema = self.with_source_stream(&request.operation_id, &request.connection_id, &probe, false, |stream| Ok(stream.schema))
                 .map_err(|error| format!("failed to read linked table columns: {error}"))?;
             if schema.fields().is_empty() {
                 return Err("linked table returned no columns".to_string());
@@ -961,6 +1009,7 @@ impl DataEngine {
                 source_finished_at_ms: Some(now),
                 linked: true,
                 source_dialect: Some(request.dialect),
+                source_options: None,
             };
             inner.datasets.insert(dataset.id.clone(), dataset.clone());
             Ok(dataset)
@@ -979,7 +1028,7 @@ impl DataEngine {
             }
             validate_selection(&request.selection)?;
             let started_at_ms = now_ms()?;
-            self.with_source_stream(&operation_id, &request.connection_id, &request.sql, |stream| {
+            self.with_source_stream(&operation_id, &request.connection_id, &request.sql, request.read_only, |stream| {
                 self.import_batches(op, ImportBatches {
                     workspace_id: request.workspace_id,
                     name: request.name,
@@ -1117,6 +1166,7 @@ impl DataEngine {
             source_finished_at_ms: match import.source_started_at_ms { Some(_) => Some(now_ms()?), None => None },
             linked: false,
             source_dialect: None,
+            source_options: None,
         };
         if dataset.workspace_id != "federated" { persist_dataset(&transaction, &dataset)?; }
         transaction.commit().map_err(|error| format!("{what} dataset commit failed: {error}"))?;
@@ -1166,6 +1216,38 @@ impl DataEngine {
         if workspace_id != "federated" { persist_dataset(&transaction, &updated)?; }
         transaction.commit().map_err(|error| format!("failed to commit dataset rename: {error}"))?;
         inner.datasets.insert(dataset_id.to_string(), updated.clone());
+        Ok(updated)
+    }
+
+    /// Records how a dataset's file was read.
+    pub fn set_source_options(&self, dataset_id: &str, options: FileSourceOptions) -> Result<DatasetRef, String> {
+        let mut inner = self.lock()?;
+        let mut dataset = inner.datasets.get(dataset_id).cloned().ok_or_else(|| "analytical dataset was not found".to_string())?;
+        dataset.source_options = Some(options);
+        persist_dataset(&inner.connection, &dataset)?;
+        inner.datasets.insert(dataset_id.to_string(), dataset.clone());
+        Ok(dataset)
+    }
+
+    /// Puts the rows of `fresh_id` in the place of `dataset_id`, which keeps its
+    /// id, name and table, so the queries over it go on working.
+    pub fn replace_dataset(&self, workspace_id: &str, dataset_id: &str, fresh_id: &str) -> Result<DatasetRef, String> {
+        validate_workspace_id(workspace_id)?;
+        let mut inner = self.lock()?;
+        let find = |id: &str| inner.datasets.get(id).filter(|d| d.workspace_id == workspace_id).cloned().ok_or_else(|| "analytical dataset was not found".to_string());
+        let (old, fresh) = (find(dataset_id)?, find(fresh_id)?);
+        let updated = DatasetRef { id: old.id.clone(), name: old.name.clone(), relation_name: old.relation_name.clone(), ..fresh.clone() };
+        let transaction = inner.connection.transaction()
+            .map_err(|error| format!("failed to start dataset refresh: {error}"))?;
+        transaction.execute_batch(&format!(
+            "DROP TABLE {old}; ALTER TABLE {fresh} RENAME TO {old};", old = quote_identifier(&old.relation_name), fresh = quote_identifier(&fresh.relation_name)
+        )).map_err(|error| format!("failed to refresh analytical dataset: {error}"))?;
+        transaction.execute("DELETE FROM omni_local_dataset_registry WHERE id = ?", [fresh_id])
+            .map_err(|error| format!("failed to update DuckDB dataset registry: {error}"))?;
+        persist_dataset(&transaction, &updated)?;
+        transaction.commit().map_err(|error| format!("failed to commit dataset refresh: {error}"))?;
+        inner.datasets.remove(fresh_id);
+        inner.datasets.insert(updated.id.clone(), updated.clone());
         Ok(updated)
     }
 
@@ -1302,6 +1384,16 @@ impl DataEngine {
     pub fn import_file(&self, request: FileImportRequest) -> Result<DatasetRef, String> {
         let operation_id = request.operation_id.clone();
         self.run_operation(operation_id, |op| self.import_file_inner(op, request))
+    }
+
+    /// Imports a sheet of an `.xlsx` workbook.
+    pub fn import_excel(&self, request: ExcelImportRequest) -> Result<DatasetRef, String> {
+        self.run_operation(request.operation_id.clone(), |op| {
+            validate_workspace_id(&request.workspace_id)?;
+            validate_dataset_name(&request.name)?;
+            let scan = excel_scan(&request.path, &request.options)?;
+            self.import_scan(op, request.operation_id, request.workspace_id, request.name, &request.path, ImportSelection::Full, "Excel", "excel", &scan)
+        })
     }
 
     pub fn import_s3(&self, request: S3ImportRequest) -> Result<DatasetRef, String> {
@@ -1720,22 +1812,29 @@ impl DataEngine {
     }
 
     fn import_json_file_inner(&self, op: &Operation, request: FileImportRequest) -> Result<DatasetRef, String> {
+        let scan = format!("read_json_auto('{}')", request.path.to_string_lossy().replace('\'', "''"));
+        self.import_scan(op, request.operation_id, request.workspace_id, request.name, &request.path, request.selection, "JSON", "json", &scan)
+    }
+
+    /// Imports a file that a DuckDB extension reads: `scan` runs on a
+    /// connection of its own (the engine's reaches no files) into a Parquet
+    /// file, which is then imported.
+    #[allow(clippy::too_many_arguments)]
+    fn import_scan(&self, op: &Operation, operation_id: String, workspace_id: String, name: String, source: &Path, selection: ImportSelection, what: &str, extension: &str, scan: &str) -> Result<DatasetRef, String> {
         let temporary_path = self._temp_directory.0.join(format!("{}.parquet", random_id()?));
-        let source_uri = request.path.to_string_lossy().into_owned();
-        let escaped_source = request.path.to_string_lossy().replace('\'', "''");
         let escaped_target = temporary_path.to_string_lossy().replace('\'', "''");
         let convert = (|| {
-            let reader = Connection::open_in_memory()
-                .map_err(|error| format!("failed to open JSON reader: {error}"))?;
-            reader.execute_batch(&format!("SET memory_limit = '{}'; SET threads = {DEFAULT_THREADS}; INSTALL json; LOAD json; INSTALL parquet; LOAD parquet;", self.memory_limit()))
-                .map_err(|error| format!("failed to load JSON support: {error}"))?;
-            reader.execute_batch(&format!("COPY (SELECT * FROM read_json_auto('{escaped_source}')) TO '{escaped_target}' (FORMAT PARQUET)"))
-                .map_err(|error| format!("failed to read JSON file: {error}"))?;
+            {
+                let reader = open_file_reader(what, extension, &self.memory_limit())?;
+                let _interrupt = op.interruptible(&reader);
+                reader.execute_batch("INSTALL parquet; LOAD parquet;").map_err(|error| format!("failed to load Parquet support: {error}"))?;
+                if op.cancelled() { return Err("analytical file import cancelled".to_string()); }
+                reader.execute_batch(&format!("COPY (SELECT * FROM {scan}) TO '{escaped_target}' (FORMAT PARQUET)"))
+                    .map_err(|error| format!("failed to read {what} file: {error}"))?;
+            }
             self.import_file_with_origin(op, FileImportRequest { delimiter: None,
-                operation_id: request.operation_id, workspace_id: request.workspace_id,
-                name: request.name, path: temporary_path.clone(), format: FileFormat::Parquet,
-                selection: request.selection,
-            }, Some(source_uri))
+                operation_id, workspace_id, name, path: temporary_path.clone(), format: FileFormat::Parquet, selection,
+            }, Some(source.to_string_lossy().into_owned()))
         })();
         let _ = std::fs::remove_file(&temporary_path);
         convert
@@ -2073,14 +2172,68 @@ fn validate_export_path(path: &Path, format: ExportFormat) -> Result<(), String>
 }
 
 fn validate_import_path(path: &Path, format: FileFormat) -> Result<(), String> {
+    validate_import_extension(path, match format {
+        FileFormat::Csv => &["csv", "tsv"],
+        FileFormat::Parquet => &["parquet"],
+        FileFormat::Json => &["json", "jsonl", "ndjson"],
+    })
+}
+
+fn validate_import_extension(path: &Path, expected: &[&str]) -> Result<(), String> {
     if !path.is_absolute() || !path.is_file() {
         return Err("analytical import path must be an existing absolute file".to_string());
     }
-    let expected = match format { FileFormat::Csv => "csv", FileFormat::Parquet => "parquet", FileFormat::Json => "json" };
-    if path.extension().and_then(|value| value.to_str()).is_none_or(|value| !value.eq_ignore_ascii_case(expected)) {
-        return Err(format!("analytical import path must use the .{expected} extension"));
+    if path.extension().and_then(|value| value.to_str()).is_none_or(|value| !expected.iter().any(|e| value.eq_ignore_ascii_case(e))) {
+        return Err(format!("analytical import path must use the .{} extension", expected.join(" or .")));
     }
     Ok(())
+}
+
+/// An in-memory connection that reads local files through `extension`,
+/// downloaded on its first use.
+fn open_file_reader(what: &str, extension: &str, memory_limit: &str) -> Result<Connection, String> {
+    let reader = Connection::open_in_memory().map_err(|error| format!("failed to open {what} reader: {error}"))?;
+    reader.execute_batch(&format!("SET memory_limit = '{memory_limit}'; SET threads = {DEFAULT_THREADS}; SET allow_unsigned_extensions = false; INSTALL {extension}; LOAD {extension};"))
+        .map_err(|error| format!("failed to load {what} support (its first use needs network access): {error}"))?;
+    Ok(reader)
+}
+
+/// The table function that reads the workbook.
+fn excel_scan(path: &Path, options: &ExcelOptions) -> Result<String, String> {
+    validate_import_extension(path, &["xlsx"])?;
+    let quote = |value: &str| format!("'{}'", value.replace('\'', "''"));
+    let mut scan = format!("read_xlsx({}", quote(&path.to_string_lossy()));
+    if let Some(sheet) = &options.sheet {
+        scan.push_str(&format!(", sheet = {}", quote(sheet)));
+    }
+    if let Some(range) = &options.range {
+        scan.push_str(&format!(", range = {}", quote(range)));
+    }
+    if let Some(header) = options.header {
+        scan.push_str(&format!(", header = {header}"));
+    }
+    scan.push(')');
+    Ok(scan)
+}
+
+/// The first rows of a sheet, as text.
+pub fn preview_excel(path: &Path, options: &ExcelOptions) -> Result<CsvPreview, String> {
+    const ROWS: usize = 20;
+    let scan = excel_scan(path, options)?;
+    let reader = open_file_reader("Excel", "excel", DEFAULT_MEMORY_LIMIT)?;
+    let failed = |error: duckdb::Error| format!("failed to read Excel file: {error}");
+    let columns = reader.prepare(&format!("DESCRIBE SELECT * FROM {scan}")).map_err(failed)?
+        .query_map([], |row| row.get::<_, String>(0)).map_err(failed)?
+        .collect::<Result<Vec<_>, _>>().map_err(failed)?;
+    let mut statement = reader.prepare(&format!("SELECT COLUMNS(*)::VARCHAR FROM {scan} LIMIT {}", ROWS + 1)).map_err(failed)?;
+    let mut rows = statement
+        .query_map([], |row| (0..columns.len()).map(|i| row.get::<_, Option<String>>(i)).collect::<Result<Vec<_>, _>>())
+        .map_err(failed)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(failed)?;
+    let rows_more_available = rows.len() > ROWS;
+    rows.truncate(ROWS);
+    Ok(CsvPreview { columns, rows, rows_more_available })
 }
 
 type FileBatchIterator = Box<dyn Iterator<Item = Result<arrow::record_batch::RecordBatch, String>>>;
@@ -3809,6 +3962,59 @@ mod tests {
         engine.lock().unwrap().connection.execute_batch(&format!("CREATE TABLE nested (dados {sql_type})")).unwrap();
     }
 
+    /// Downloads DuckDB's `excel` extension on its first run.
+    #[test]
+    fn imports_and_previews_excel_sheets() {
+        let directory = create_temp_directory().unwrap();
+        // Browsers name a second download like this; `[1]` is also a glob.
+        let path = directory.join("sales[1].xlsx");
+        let writer = open_file_reader("Excel", "excel", DEFAULT_MEMORY_LIMIT).unwrap();
+        writer.execute_batch(&format!(
+            "COPY (SELECT * FROM (VALUES ('007', 1.5, DATE '2026-01-31'), ('O''Hara', NULL, NULL)) t(code, amount, day)) TO '{}' (FORMAT xlsx, HEADER true, SHEET 'Q1 ''26')",
+            path.to_string_lossy().replace('\'', "''")
+        )).unwrap();
+        let preview = preview_excel(&path, &ExcelOptions::default()).unwrap();
+        assert_eq!(preview.columns, ["code", "amount", "day"]);
+        assert_eq!(preview.rows[0], [Some("007".into()), Some("1.5".into()), Some("2026-01-31".into())]);
+        assert_eq!(preview.rows[1], [Some("O'Hara".into()), None, None]);
+        assert!(!preview.rows_more_available);
+
+        let engine = DataEngine::open_in_memory().unwrap();
+        let import = |options: ExcelOptions| engine.import_excel(ExcelImportRequest {
+            operation_id: "excel".into(), workspace_id: "local-duckdb".into(), name: "sales".into(), path: path.clone(), options,
+        });
+        let dataset = import(ExcelOptions { sheet: Some("Q1 '26".into()), ..Default::default() }).unwrap();
+        assert_eq!(dataset.columns.iter().map(|c| c.data_type.as_str()).collect::<Vec<_>>(), ["VARCHAR", "DOUBLE", "DATE"]);
+        assert_eq!((dataset.row_count, dataset.source_uri.as_deref()), (2, Some(path.to_string_lossy().as_ref())));
+        let part = import(ExcelOptions { range: Some("A2:B3".into()), header: Some(false), ..Default::default() }).unwrap();
+        assert_eq!((part.columns.len(), part.row_count, part.relation_name.as_str()), (2, 2, "sales_2"));
+        // The error names the sheets there are.
+        let missing = import(ExcelOptions { sheet: Some("Q2".into()), ..Default::default() }).unwrap_err();
+        assert!(missing.contains("Q1 '26"), "{missing}");
+        drop(engine);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn imports_tab_separated_and_json_lines_files() {
+        let directory = create_temp_directory().unwrap();
+        let engine = DataEngine::open_in_memory().unwrap();
+        for (file, text, format, delimiter) in [
+            ("a.tsv", "id\tname\n1\tAda\n", FileFormat::Csv, Some("\t")),
+            ("a.jsonl", "{\"id\":1,\"name\":\"Ada\"}\n", FileFormat::Json, None),
+            ("a.ndjson", "{\"id\":1,\"name\":\"Ada\"}\n", FileFormat::Json, None),
+        ] {
+            let path = directory.join(file);
+            std::fs::write(&path, text).unwrap();
+            let dataset = engine.import_file(FileImportRequest { delimiter: delimiter.map(str::to_string),
+                operation_id: "lines".into(), workspace_id: "local-duckdb".into(), name: file.into(), path, format, selection: ImportSelection::Full,
+            }).unwrap();
+            assert_eq!((dataset.columns.len(), dataset.row_count), (2, 1), "{file}");
+        }
+        drop(engine);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
     #[test]
     fn imports_json_into_local_duckdb() {
         let directory = create_temp_directory().unwrap();
@@ -3873,6 +4079,7 @@ mod tests {
             connection_id: "connection-1".into(),
             sql: "SELECT id FROM generated_rows".into(),
             selection,
+            read_only: false,
         }
     }
 
@@ -3896,7 +4103,7 @@ mod tests {
     }
 
     impl Sources for DuckSources {
-        fn stream(&self, _operation_id: &str, _connection_id: &str, sql: &str) -> Result<SourceStream, String> {
+        fn stream(&self, _operation_id: &str, _connection_id: &str, sql: &str, _read_only: bool) -> Result<SourceStream, String> {
             self.received.lock().unwrap().push(sql.to_string());
             let source = self.source.lock().unwrap();
             let mut statement = source.prepare(sql).map_err(|error| error.to_string())?;

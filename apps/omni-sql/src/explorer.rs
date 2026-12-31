@@ -18,6 +18,8 @@ use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, IconName, Sele
 use gpui_kit::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use omni_core::{DefinitionKind, Dialect, RelationKind};
+use omni_engine::omni_analysis::DatasetRef;
+use omni_engine::omni_store::analyses::Analysis;
 use omni_engine::Engine;
 
 const SEP: char = '\u{1}';
@@ -28,8 +30,16 @@ const PAGE: usize = 100;
 const S3_FORMATS: [(&str, &str); 5] = [("Delta", "d"), ("Parquet", "p"), ("CSV", "c"), ("DuckLake", "l"), ("Iceberg", "i")];
 
 pub enum ExplorerEvent {
+    /// Show an analysis in its tab.
+    OpenAnalysis(i64),
+    /// Open a query saved in an analysis.
+    OpenSavedQuery { title: String, sql: String, conn: Option<String> },
+    /// The analyses and datasets were read again.
+    AnalysesLoaded,
     /// Open a new tab with this SQL on this connection.
     NewQuery { conn: String, title: String, sql: String },
+    /// The same, and run it: the rows of a local dataset.
+    ShowRows { conn: String, title: String, sql: String },
     NewConnection,
     /// Put this text at the cursor of the active tab's editor.
     InsertText(String),
@@ -176,6 +186,10 @@ pub struct Explorer {
     /// Collections whose fields are being read (Firestore), by their id.
     sampling: HashSet<SharedString>,
     datasets: Vec<omni_engine::omni_analysis::DatasetRef>,
+    analyses: Vec<Analysis>,
+    /// Analyses whose queries and datasets are listed; `None` is the group
+    /// of datasets that belong to none.
+    open_analyses: HashSet<Option<i64>>,
     analysis_open: bool,
     /// Objects shown per category list (its id), past the first page.
     limits: HashMap<SharedString, usize>,
@@ -225,12 +239,16 @@ impl Explorer {
             loading: HashSet::new(),
             sampling: HashSet::new(),
             datasets: vec![],
+            analyses: vec![],
+            open_analyses: HashSet::new(),
             analysis_open: false,
             limits: HashMap::new(),
             format_filter: None,
             _subs: subs,
         };
         this.load_datasets(cx);
+        this.analysis_open = !this.analyses.is_empty();
+        this.open_analyses = this.analyses.first().map(|a| Some(a.id)).into_iter().collect();
         this.rebuild(cx);
         this
     }
@@ -248,8 +266,17 @@ impl Explorer {
         self.filter.update(cx, |f, cx| f.focus(window, cx));
     }
 
-    fn load_datasets(&mut self, cx: &mut Context<Self>) {
+    /// Reads the analyses and the local datasets again.
+    pub fn load_datasets(&mut self, cx: &mut Context<Self>) {
         self.datasets = self.engine.datasets(omni_engine::LOCAL_WORKSPACE).unwrap_or_default();
+        let known: HashSet<i64> = self.analyses.iter().map(|a| a.id).collect();
+        self.analyses = self.engine.store().analyses().unwrap_or_default();
+        // A new one shows itself.
+        for a in self.analyses.iter().filter(|a| !known.contains(&a.id)) {
+            self.open_analyses.insert(Some(a.id));
+            self.analysis_open = true;
+        }
+        cx.emit(ExplorerEvent::AnalysesLoaded);
         cx.notify();
     }
 
@@ -579,51 +606,62 @@ impl Explorer {
         }
     }
 
-    /// Copies a CSV, Parquet or JSON file into the local datasets.
-    pub fn import_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Copies a CSV, Excel, Parquet or JSON file into the local datasets, and
+    /// into `analysis`.
+    pub fn import_file(&mut self, analysis: Option<i64>, window: &mut Window, cx: &mut Context<Self>) {
         let paths = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some(t("Import").into()) });
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = paths.await else { return };
-            this.update_in(cx, |this, window, cx| this.import_paths(paths, window, cx)).ok();
+            this.update_in(cx, |this, window, cx| this.import_paths(paths, analysis, window, cx)).ok();
         })
         .detach();
     }
 
-    /// Imports the files one by one; a CSV first asks for its delimiter.
-    fn import_paths(&mut self, mut paths: Vec<std::path::PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+    /// Imports the files one by one; a CSV first asks for its delimiter and
+    /// a workbook for its sheet.
+    fn import_paths(&mut self, mut paths: Vec<std::path::PathBuf>, analysis: Option<i64>, window: &mut Window, cx: &mut Context<Self>) {
         if paths.is_empty() {
             self.refresh_analysis(window, cx);
             return;
         }
         let path = paths.remove(0);
-        let csv = path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("csv") || e.eq_ignore_ascii_case("tsv"));
+        let is = |kind: &str| path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case(kind));
+        let (csv, excel) = (is("csv") || is("tsv"), is("xlsx"));
         let this = cx.entity().downgrade();
         let engine = self.engine.clone();
         let preview_path = path.clone();
-        let import = Rc::new(move |delimiter: Option<String>, window: &mut Window, cx: &mut App| {
+        let import = Rc::new(move |options: omni_engine::FileOptions, window: &mut Window, cx: &mut App| {
             let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("dataset").to_string();
-            let rx = engine.import_file(path.clone(), &name, delimiter);
+            let rx = engine.import_file(path.clone(), &name, options, Default::default());
             let (this, path, rest) = (this.clone(), path.clone(), paths.clone());
             window
                 .spawn(cx, async move |cx| {
                     let result = rx.await;
                     this.update_in(cx, |this, window, cx| {
                         match result {
-                            Ok(Ok(d)) => window.push_notification(tr!("{file} imported: {count} rows as {name}", file = path.display(), count = d.row_count, name = d.relation_name), cx),
+                            Ok(Ok(d)) => {
+                                window.push_notification(tr!("{file} imported: {count} rows as {name}", file = path.display(), count = d.row_count, name = d.relation_name), cx);
+                                if let Some(Err(e)) = analysis.map(|a| this.engine.store().link_dataset(a, &d.id)) {
+                                    window.push_notification(format!("{e:#}"), cx);
+                                }
+                            }
                             Ok(Err(e)) => window.push_notification(format!("{}: {e:#}", path.display()), cx),
                             Err(_) => {}
                         }
-                        this.import_paths(rest, window, cx);
+                        this.import_paths(rest, analysis, window, cx);
                     })
                     .ok();
                 })
                 .detach();
         });
         if csv {
-            let on_done: crate::csv_dialog::OnDelimiter = Rc::new(move |d, window, cx| import(Some(d), window, cx));
+            let on_done: crate::csv_dialog::OnDelimiter = Rc::new(move |d, window, cx| import(omni_engine::FileOptions { delimiter: Some(d), ..Default::default() }, window, cx));
             crate::csv_dialog::CsvOptions::open(self.engine.clone(), Some(preview_path), on_done, window, cx);
+        } else if excel {
+            let on_done: crate::excel_dialog::OnExcel = Rc::new(move |excel, window, cx| import(omni_engine::FileOptions { excel, ..Default::default() }, window, cx));
+            crate::excel_dialog::ExcelImport::open(self.engine.clone(), preview_path, on_done, window, cx);
         } else {
-            import(None, window, cx);
+            import(Default::default(), window, cx);
         }
     }
 
@@ -746,7 +784,7 @@ impl Explorer {
         cx.emit(ExplorerEvent::InsertText(table_name(dialect, &s, &r)));
     }
 
-    /// Opens a local dataset in a new tab of the DuckDB connection.
+    /// Shows the first rows of a local dataset in a new tab of the DuckDB connection.
     pub fn open_dataset(&mut self, relation: String, window: &mut Window, cx: &mut Context<Self>) {
         let duck = match self.engine.local_analysis_connection(t("Local analysis")) {
             Ok(c) => c,
@@ -756,7 +794,7 @@ impl Explorer {
             }
         };
         let sql = Self::select_sql(Dialect::DuckDb, "main", &relation);
-        cx.emit(ExplorerEvent::NewQuery { conn: duck.id, title: relation, sql });
+        cx.emit(ExplorerEvent::ShowRows { conn: duck.id, title: relation, sql });
     }
 
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -807,18 +845,228 @@ impl Explorer {
             })
     }
 
-    fn render_analysis(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// What a dialog calls after changing an analysis.
+    fn analysis_changed(cx: &mut Context<Self>) -> crate::analyses::OnSaved {
+        let this = cx.entity().downgrade();
+        Rc::new(move |_, _, cx| {
+            this.update(cx, |this, cx| this.load_datasets(cx)).ok();
+        })
+    }
+
+    fn new_analysis(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.entity().downgrade();
+        let created: crate::analyses::OnSaved = Rc::new(move |id, _, cx| {
+            this.update(cx, |this, cx| {
+                this.load_datasets(cx);
+                cx.emit(ExplorerEvent::OpenAnalysis(id));
+            })
+            .ok();
+        });
+        crate::analyses::edit(self.engine.clone(), None, created, window, cx);
+    }
+
+    /// A line of the analyses' list.
+    fn analysis_row(id: (&'static str, usize), indent: bool, icon: Lucide, label: String, cx: &App) -> Stateful<Div> {
         let theme = cx.theme();
+        h_flex()
+            .id(id)
+            .role(Role::Button)
+            .aria_label(label.clone())
+            .px_3()
+            .when(indent, |el| el.pl(px(34.)))
+            .py_1()
+            .gap_2()
+            .text_sm()
+            .cursor_pointer()
+            .hover(|s| s.bg(theme.list_hover))
+            .child(Icon::new(icon).small().text_color(theme.muted_foreground))
+            .child(div().flex_1().min_w_0().truncate().child(label))
+    }
+
+    /// A dataset, under `analysis` or on its own. `key` is its place in the list.
+    fn dataset_row(&self, key: usize, d: &DatasetRef, analysis: Option<i64>, indent: bool, cx: &mut Context<Self>) -> AnyElement {
+        let view = cx.entity().downgrade();
+        let relation = d.relation_name.clone();
+        let (menu_relation, menu_id) = (d.relation_name.clone(), d.id.clone());
+        Self::analysis_row(("dataset", key), indent, Lucide::Table, d.relation_name.clone(), cx)
+            .child(div().flex_shrink_0().text_xs().text_color(cx.theme().muted_foreground).child(tr!("{count} rows", count = d.row_count)))
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                // The second click of a double click opens nothing more.
+                if event.click_count() <= 1 {
+                    this.open_dataset(relation.clone(), window, cx);
+                }
+            }))
+            .context_menu(move |menu, _, _| {
+                let (add, unlink, drop) = (view.clone(), view.clone(), view.clone());
+                let (relation, dropped) = (menu_relation.clone(), menu_relation.clone());
+                let (id, unlinked) = (menu_id.clone(), menu_id.clone());
+                menu.item(PopupMenuItem::new(t("Add to an analysis…")).on_click(move |_, window, cx| {
+                    add.update(cx, |this, cx| {
+                        let item = crate::analyses::Item::Dataset { id: id.clone(), relation: relation.clone() };
+                        let changed = Self::analysis_changed(cx);
+                        crate::analyses::add_to(this.engine.clone(), item, None, changed, window, cx);
+                    })
+                    .ok();
+                }))
+                .when_some(analysis, |menu, analysis| {
+                    menu.item(PopupMenuItem::new(t("Remove from this analysis")).on_click(move |_, window, cx| {
+                        unlink.update(cx, |this, cx| match this.engine.store().unlink_dataset(analysis, &unlinked) {
+                            Ok(()) => this.load_datasets(cx),
+                            Err(e) => window.push_notification(format!("{e:#}"), cx),
+                        })
+                        .ok();
+                    }))
+                })
+                .separator()
+                .item(PopupMenuItem::new(t("Delete dataset…")).danger().on_click(move |_, window, cx| {
+                    drop.update(cx, |this, cx| this.drop_dataset(dropped.clone(), window, cx)).ok();
+                }))
+            })
+            .into_any_element()
+    }
+
+    /// The name of an analysis, or of the group of datasets without one.
+    fn group_row(&self, key: usize, analysis: Option<&Analysis>, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let id = analysis.map(|a| a.id);
+        let open = self.open_analyses.contains(&id);
+        let label = analysis.map_or_else(|| t("Data without an analysis").to_string(), |a| a.title.clone());
+        let toggle = Button::new(("analysis-expand", key))
+            .ghost()
+            .xsmall()
+            .icon(Icon::new(if open { Lucide::ChevronDown } else { Lucide::ChevronRight }))
+            .accessibility_label(tr!("Show or hide {name}", name = label))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.toggle_group(id, cx);
+            }));
+        let row = h_flex()
+            .id(("analysis", key))
+            .role(Role::Button)
+            .aria_label(label.clone())
+            .mx_1()
+            .px_1()
+            .py_1()
+            .gap_1()
+            .text_sm()
+            .rounded_md()
+            .cursor_pointer()
+            .hover(|s| s.bg(theme.list_hover))
+            .child(toggle);
+        let Some(a) = analysis.cloned() else {
+            return row
+                .text_color(theme.muted_foreground)
+                .child(div().flex_1().min_w_0().truncate().child(label))
+                .on_click(cx.listener(move |this, _, _, cx| this.toggle_group(None, cx)))
+                .into_any_element();
+        };
+        let view = cx.entity().downgrade();
+        let opened = a.id;
+        row.font_weight(FontWeight::SEMIBOLD)
+            .when(open, |el| el.bg(crate::chrome::amber().opacity(0.16)))
+            .child(Icon::new(Lucide::ChartPie).small().text_color(crate::chrome::amber()))
+            .child(div().flex_1().min_w_0().truncate().child(label))
+            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                if event.click_count() <= 1 {
+                    this.open_analyses.insert(Some(opened));
+                    cx.emit(ExplorerEvent::OpenAnalysis(opened));
+                    cx.notify();
+                }
+            }))
+            .context_menu(move |menu, _, _| {
+                let (v1, v2, v3) = (view.clone(), view.clone(), view.clone());
+                let (edited, deleted, id) = (a.clone(), a.clone(), a.id);
+                menu.item(PopupMenuItem::new(t("Edit…")).on_click(move |_, window, cx| {
+                    v1.update(cx, |this, cx| {
+                        let changed = Self::analysis_changed(cx);
+                        crate::analyses::edit(this.engine.clone(), Some(edited.clone()), changed, window, cx);
+                    })
+                    .ok();
+                }))
+                .item(PopupMenuItem::new(t("Import a file into it…")).on_click(move |_, window, cx| {
+                    v2.update(cx, |this, cx| this.import_file(Some(id), window, cx)).ok();
+                }))
+                .separator()
+                .item(PopupMenuItem::new(t("Delete analysis…")).danger().on_click(move |_, window, cx| {
+                    v3.update(cx, |this, cx| {
+                        let changed = Self::analysis_changed(cx);
+                        crate::analyses::confirm_delete(this.engine.clone(), &deleted, changed, window, cx);
+                    })
+                    .ok();
+                }))
+            })
+            .into_any_element()
+    }
+
+    fn toggle_group(&mut self, id: Option<i64>, cx: &mut Context<Self>) {
+        if !self.open_analyses.remove(&id) {
+            self.open_analyses.insert(id);
+        }
+        cx.notify();
+    }
+
+    /// Each analysis with its queries and datasets, then the datasets of none.
+    fn analysis_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut rows: Vec<AnyElement> = vec![];
+        for a in &self.analyses {
+            rows.push(self.group_row(rows.len(), Some(a), cx));
+            if !self.open_analyses.contains(&Some(a.id)) {
+                continue;
+            }
+            for q in &a.queries {
+                let (open, deleted, analysis, view) = (q.clone(), q.clone(), a.id, cx.entity().downgrade());
+                let row = Self::analysis_row(("saved-query", rows.len()), true, Lucide::FileText, q.title.clone(), cx)
+                    .on_click(cx.listener(move |_, event: &ClickEvent, _, cx| {
+                        if event.click_count() <= 1 {
+                            cx.emit(ExplorerEvent::OpenSavedQuery { title: open.title.clone(), sql: open.sql.clone(), conn: open.connection_id.clone() });
+                        }
+                    }))
+                    .context_menu(move |menu, _, _| {
+                        let (view, deleted) = (view.clone(), deleted.clone());
+                        menu.item(PopupMenuItem::new(t("Delete query…")).danger().on_click(move |_, window, cx| {
+                            view.update(cx, |this, cx| {
+                                let changed = Self::analysis_changed(cx);
+                                crate::analyses::confirm_delete_query(this.engine.clone(), analysis, &deleted, changed, window, cx);
+                            })
+                            .ok();
+                        }))
+                    });
+                rows.push(row.into_any_element());
+            }
+            for d in crate::analyses::datasets_of(a, &self.datasets) {
+                rows.push(self.dataset_row(rows.len(), &d, Some(a.id), true, cx));
+            }
+        }
+        let loose: Vec<&DatasetRef> = self.datasets.iter().filter(|d| !self.analyses.iter().any(|a| a.datasets.contains(&d.id))).collect();
+        // Without analyses the datasets need no group.
+        let grouped = !self.analyses.is_empty();
+        if grouped && !loose.is_empty() {
+            rows.push(self.group_row(rows.len(), None, cx));
+        }
+        if !grouped || self.open_analyses.contains(&None) {
+            for d in loose {
+                rows.push(self.dataset_row(rows.len(), d, None, grouped, cx));
+            }
+        }
+        rows
+    }
+
+    fn render_analysis(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme().clone();
         let open = self.analysis_open;
+        let rows = if open { self.analysis_rows(cx) } else { vec![] };
+        let view = cx.entity().downgrade();
+        let count = if self.analyses.is_empty() { self.datasets.len() } else { self.analyses.len() };
         v_flex()
             .flex_shrink_0()
             .border_t_1()
             .border_color(theme.border)
-            .when(open, |el| el.max_h(px(260.)))
+            .when(open, |el| el.max_h(relative(0.5)))
             .child(
                 h_flex()
                     .id("analysis-toggle")
                     .h(px(36.))
+                    .flex_shrink_0()
                     .px_3()
                     .gap_2()
                     .cursor_pointer()
@@ -827,58 +1075,26 @@ impl Explorer {
                         cx.notify();
                     }))
                     .child(Icon::new(if open { Lucide::ChevronDown } else { Lucide::ChevronRight }).xsmall().text_color(theme.muted_foreground))
-                    .child(div().flex_1().text_xs().font_weight(FontWeight::BOLD).text_color(theme.muted_foreground).child(t("Local analysis").to_uppercase()))
-                    .when(!self.datasets.is_empty(), |el| el.child(div().text_xs().text_color(theme.muted_foreground).child(self.datasets.len().to_string())))
-                    .child(
-                        Button::new("import-file")
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::Plus)
-                            .tooltip(t("Import a CSV, Parquet or JSON file"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.import_file(window, cx);
-                            })),
-                    ),
+                    .child(div().flex_1().text_xs().font_weight(FontWeight::BOLD).text_color(theme.muted_foreground).child(t("Analyses").to_uppercase()))
+                    .when(count > 0, |el| el.child(div().text_xs().text_color(theme.muted_foreground).child(count.to_string())))
+                    .child(div().id("analysis-add").on_click(|_, _, cx| cx.stop_propagation()).child(
+                        Button::new("import-file").ghost().xsmall().icon(IconName::Plus).tooltip(t("New analysis or import a file")).dropdown_menu(move |menu, _, _| {
+                            let (v1, v2) = (view.clone(), view.clone());
+                            menu.item(PopupMenuItem::new(t("New analysis…")).on_click(move |_, window, cx| {
+                                v1.update(cx, |this, cx| this.new_analysis(window, cx)).ok();
+                            }))
+                            .item(PopupMenuItem::new(t("Import a CSV, Excel, Parquet or JSON file…")).on_click(move |_, window, cx| {
+                                v2.update(cx, |this, cx| this.import_file(None, window, cx)).ok();
+                            }))
+                        }),
+                    )),
             )
             .when(open, |el| {
-                let view = cx.entity().downgrade();
-                el.child(
-                    div().id("datasets").flex_1().min_h_0().overflow_y_scroll().pb_2().child(if self.datasets.is_empty() {
-                        div().px_3().py_1().text_xs().text_color(theme.muted_foreground).child(t("No datasets. Import a file, or send a result with Analyze locally.")).into_any_element()
-                    } else {
-                        v_flex()
-                            .children(self.datasets.iter().enumerate().map(|(i, d)| {
-                                let relation = d.relation_name.clone();
-                                let (open_rel, drop_rel, open_view, drop_view) = (relation.clone(), relation.clone(), view.clone(), view.clone());
-                                h_flex()
-                                    .id(("dataset", i))
-                                    .px_3()
-                                    .py_1()
-                                    .gap_2()
-                                    .text_sm()
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(theme.list_hover))
-                                    .child(Icon::new(Lucide::Table).small().text_color(theme.muted_foreground))
-                                    .child(div().flex_1().min_w_0().truncate().child(d.relation_name.clone()))
-                                    .child(div().text_xs().text_color(theme.muted_foreground).child(tr!("{count} rows", count = d.row_count)))
-                                    .on_click(move |event: &ClickEvent, window, cx| {
-                                        // The second click of a double click opens nothing more.
-                                        if event.click_count() > 1 {
-                                            return;
-                                        }
-                                        open_view.update(cx, |this, cx| this.open_dataset(open_rel.clone(), window, cx)).ok();
-                                    })
-                                    .context_menu(move |menu, _, _| {
-                                        let (view, relation) = (drop_view.clone(), drop_rel.clone());
-                                        menu.item(PopupMenuItem::new(t("Delete dataset…")).danger().on_click(move |_, window, cx| {
-                                            view.update(cx, |this, cx| this.drop_dataset(relation.clone(), window, cx)).ok();
-                                        }))
-                                    })
-                            }))
-                            .into_any_element()
-                    }),
-                )
+                el.child(div().id("datasets").flex_1().min_h_0().overflow_y_scroll().pb_2().child(if rows.is_empty() {
+                    div().px_3().py_1().text_xs().text_color(theme.muted_foreground).child(t("No analyses or data yet. Create an analysis, import a file, or send a result with Analyze locally.")).into_any_element()
+                } else {
+                    v_flex().children(rows).into_any_element()
+                }))
             })
     }
 }

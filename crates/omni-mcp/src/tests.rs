@@ -22,6 +22,9 @@ struct FakeHost {
     approvals: Mutex<Vec<ApprovalRequest>>,
     proposals: Mutex<Vec<String>>,
     calls: Mutex<Vec<CallRecord>>,
+    refuse_imports: Mutex<bool>,
+    imports: Mutex<Vec<ImportRequest>>,
+    changes: Mutex<usize>,
 }
 
 #[async_trait]
@@ -36,6 +39,16 @@ impl Host for FakeHost {
     async fn propose(&self, proposal: Proposal) -> Result<bool, ToolError> {
         self.proposals.lock().push(proposal.sql);
         Ok(true)
+    }
+    async fn approve_import(&self, request: ImportRequest) -> Result<bool, ToolError> {
+        self.imports.lock().push(request);
+        Ok(!*self.refuse_imports.lock())
+    }
+    fn datasets_changed(&self) {
+        *self.changes.lock() += 1;
+    }
+    fn analyses_changed(&self) {
+        *self.changes.lock() += 1;
     }
     fn record(&self, call: CallRecord) {
         self.calls.lock().push(call);
@@ -125,13 +138,13 @@ async fn serves_tools(engine: Engine) {
     names.sort();
     assert_eq!(
         names,
-        ["executeSql", "explainSql", "getActiveConnectionContext", "getActiveSql", "getLatestSqlExecutionError", "getSchemaSummary", "getTableIndexes", "listConnections", "proposeSqlEdit"]
+        ["executeSql", "explainSql", "getActiveConnectionContext", "getActiveSql", "getAnalysis", "getLatestSqlExecutionError", "getSchemaSummary", "getTableIndexes", "importFile", "importQueryResult", "listAnalyses", "listConnections", "proposeSqlEdit", "saveAnalysis", "saveAnalysisQuery"]
     );
     assert!(tools.iter().all(|t| t.output_schema.is_some()), "every tool declares an output schema");
     let execute = tools.iter().find(|t| t.name == "executeSql").unwrap();
     assert_eq!(execute.annotations.as_ref().unwrap().destructive_hint, Some(true));
     let skill_names: Vec<String> = client.list_all_skills().await.unwrap().into_iter().map(|s| s.name().to_string()).collect();
-    assert_eq!(skill_names.len(), 4, "{skill_names:?}");
+    assert_eq!(skill_names.len(), 5, "{skill_names:?}");
 
     // Connections: Off is hidden, environment is reported, nothing secret.
     let list = structured(&call(&client, "listConnections", json!({})).await);
@@ -201,6 +214,122 @@ async fn serves_tools(engine: Engine) {
     tokio::time::timeout(std::time::Duration::from_secs(10), changes.wait_for(|n| *n == 0)).await.unwrap().unwrap();
     local.stop();
     assert!(!file.exists(), "the endpoint file goes away with the server");
+}
+
+/// A file and a query result joined in DuckDB, as an agent would.
+#[test]
+fn analyzes_a_file_with_a_query_result() {
+    let dir = std::env::temp_dir().join(format!("omni-mcp-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let engine = Engine::with_store(Store::open_in_memory().unwrap()).unwrap();
+    engine.open_analysis_at(&dir.join("local.duckdb")).unwrap();
+    engine.runtime().block_on(analyzes(engine.clone(), dir));
+}
+
+async fn analyzes(engine: Engine, dir: std::path::PathBuf) {
+    let shop = sqlite(&engine, &dir, "shop", "write", Some("auto"), None);
+    let hidden = sqlite(&engine, &dir, "hidden", "off", None, None);
+    for sql in ["create table sales (region text, total real)", "insert into sales values ('N', 10), ('N', 5), ('S', 7)"] {
+        engine.run_bounded(&shop, sql, 10, false, CancellationToken::new()).await.unwrap().unwrap();
+    }
+    let mut local = engine.local_analysis_connection("Local analysis").unwrap();
+    let csv = dir.join("targets.csv");
+    std::fs::write(&csv, "region;target\nN;12\nS;9\n").unwrap();
+
+    let host = Arc::new(FakeHost::default());
+    let file = dir.join("endpoint.json");
+    let server = start_local(OmniSqlMcp::new(engine.clone(), host.clone(), None, "test"), &file).await.unwrap();
+    let endpoint: Endpoint = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let (read, mut write) = tokio::io::split(crate::transport::connect(&endpoint.address).await.unwrap());
+    write.write_all(format!("{}\n", endpoint.token).as_bytes()).await.unwrap();
+    let client = ().serve((read, write)).await.unwrap();
+
+    let targets = structured(&call(&client, "importFile", json!({ "path": csv })).await);
+    assert_eq!((&targets["relation"], &targets["rowCount"], &targets["coverage"]), (&json!("targets"), &json!(2), &json!("complete")));
+    assert_eq!(targets["sample"], json!([["N", 12], ["S", 9]]));
+    let import = json!({ "connectionId": shop, "sql": "select region, sum(total) as total from sales group by region", "name": "Sales by region" });
+    let sales = structured(&call(&client, "importQueryResult", import.clone()).await);
+    assert_eq!(sales["relation"], "sales_by_region");
+    // Imports ask even where SQL runs by itself, and never replace a dataset.
+    assert_eq!(structured(&call(&client, "importQueryResult", import.clone()).await)["relation"], "sales_by_region_2");
+    assert_eq!((host.imports.lock().len(), *host.changes.lock()), (3, 3));
+    assert!(matches!(&host.imports.lock()[0].source, ImportSource::File { path, bytes, .. } if path.ends_with("targets.csv") && *bytes > 0));
+
+    // The new tables are in the schema, and a join of both answers.
+    let summary = structured(&call(&client, "getSchemaSummary", json!({ "connectionId": local.id })).await);
+    assert_eq!(summary["schemas"][0]["relations"].as_array().unwrap().len(), 3, "{summary}");
+    *host.answer.lock() = Some(local.id.clone());
+    let join = "select t.region from targets t join sales_by_region s using (region) where s.total >= t.target";
+    let r = structured(&call(&client, "executeSql", json!({ "connectionId": targets["connectionId"], "sql": join })).await);
+    assert_eq!(r["rows"], json!([["N"]]));
+
+    // The analysis groups them: created once, with the dataset and the SQL.
+    let title = |t: &str| json!({ "title": t, "notes": "Who met the target?" });
+    let analysis = structured(&call(&client, "saveAnalysis", title("Época 2026")).await);
+    let id = analysis["analysisId"].clone();
+    assert_eq!(structured(&call(&client, "saveAnalysis", title("época 2026")).await), json!({ "analysisId": id, "created": false }));
+    let linked = structured(&call(&client, "importFile", json!({ "path": csv, "name": "goals", "analysisId": id })).await);
+    assert_eq!(linked["analysisId"], id);
+    assert_eq!(host.imports.lock().last().unwrap().analysis.as_deref(), Some("Época 2026"));
+    let save = |title: &str, sql: &str| json!({ "analysisId": id, "title": title, "sql": sql });
+    structured(&call(&client, "saveAnalysisQuery", save("Met it", join)).await);
+    // One the user saved on a connection hidden from MCP stays in the app.
+    let secret = NewQuery { title: "Private".into(), sql: "select salary from staff".into(), connection_id: Some(hidden.clone()), ..Default::default() };
+    engine.store().save_analysis_query(id.as_i64().unwrap(), &secret).unwrap();
+    let read = structured(&call(&client, "getAnalysis", json!({ "analysisId": id })).await);
+    assert_eq!((read["queries"].as_array().unwrap().len(), &read["queries"][0]["sql"], &read["queries"][0]["savedBy"]), (1, &json!(join), &json!("agent")));
+    assert_eq!((&read["datasets"][0]["relation"], &read["datasets"][0]["sourceFile"]), (&json!("goals"), &json!("targets.csv")));
+    let found = async |search: &str| structured(&call(&client, "listAnalyses", json!({ "search": search })).await)["analyses"].as_array().unwrap().len();
+    assert_eq!((found("ÉPOCA").await, found("sales_by_region").await, found("salary").await), (1, 1, 0));
+    let mut on_hidden = save("x", "select 1");
+    on_hidden["connectionId"] = json!(hidden);
+    assert_eq!(error_code(&call(&client, "saveAnalysisQuery", on_hidden).await), "rejected");
+    assert_eq!(error_code(&call(&client, "importFile", json!({ "path": csv, "analysisId": 999 })).await), "invalid");
+    // The file changed: the same table gets the new rows, still in the analysis.
+    std::fs::write(&csv, "region;target\nN;12\nS;9\nW;1\n").unwrap();
+    let refreshed = engine.refresh_dataset("goals").await.unwrap().unwrap();
+    assert_eq!((refreshed.relation_name.as_str(), refreshed.row_count), ("goals", 3));
+    assert_eq!(engine.store().analysis(id.as_i64().unwrap()).unwrap().unwrap().datasets, [refreshed.id]);
+    // From a query: its connection runs it again.
+    let again = engine.refresh_dataset("sales_by_region").await.unwrap().unwrap();
+    assert_eq!((again.relation_name.as_str(), again.row_count as u64), ("sales_by_region", sales["rowCount"].as_u64().unwrap()));
+    // Its source is gone: the rows stay.
+    std::fs::rename(&csv, dir.join("moved.csv")).unwrap();
+    assert!(engine.refresh_dataset("goals").await.unwrap().is_err());
+    std::fs::rename(dir.join("moved.csv"), &csv).unwrap();
+    assert_eq!(engine.dataset_sample("goals", 5).await.unwrap().unwrap().rows.len(), 3);
+    engine.drop_dataset("goals").await.unwrap().unwrap();
+    assert!(engine.store().analysis(id.as_i64().unwrap()).unwrap().unwrap().datasets.is_empty());
+
+    // Refused before anyone is asked.
+    let asked = host.imports.lock().len();
+    std::fs::write(dir.join("notes.txt"), "secret").unwrap();
+    for path in [r"\\server\share\a.csv", "//server/share/a.csv", r"\\?\C:\a.csv", "targets.csv"] {
+        assert_eq!(error_code(&call(&client, "importFile", json!({ "path": path })).await), "invalid", "{path}");
+    }
+    for name in ["notes.txt", "missing.csv", "shop.db"] {
+        assert_eq!(error_code(&call(&client, "importFile", json!({ "path": dir.join(name) })).await), "invalid", "{name}");
+    }
+    assert_eq!(error_code(&call(&client, "importFile", json!({ "path": csv, "sheet": "x" })).await), "invalid");
+    let query = |id: &str, sql: &str| json!({ "connectionId": id, "sql": sql, "name": "x" });
+    assert_eq!(error_code(&call(&client, "importQueryResult", query(&shop, "delete from sales")).await), "read_only");
+    assert_eq!(error_code(&call(&client, "importQueryResult", query(&shop, "select 1; select 2")).await), "read_only");
+    assert_eq!(error_code(&call(&client, "importQueryResult", query(&hidden, "select 1")).await), "rejected");
+    assert_eq!(host.imports.lock().len(), asked);
+    // Rejected by the user: nothing is copied.
+    *host.refuse_imports.lock() = true;
+    assert_eq!(error_code(&call(&client, "importFile", json!({ "path": csv })).await), "rejected");
+    assert_eq!(engine.datasets(omni_engine::LOCAL_WORKSPACE).unwrap().len(), 3);
+    *host.refuse_imports.lock() = false;
+
+    // Off for the local datasets: nothing can be imported.
+    local.options.insert("mcpAccess".into(), OptionValue::Text("off".into()));
+    engine.save_connection(local, None).unwrap();
+    assert_eq!(error_code(&call(&client, "importFile", json!({ "path": csv })).await), "rejected");
+    assert_eq!(error_code(&call(&client, "listAnalyses", json!({})).await), "rejected");
+
+    client.cancel().await.unwrap();
+    server.stop();
 }
 
 #[test]

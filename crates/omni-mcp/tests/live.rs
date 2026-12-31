@@ -10,7 +10,7 @@ mod firestore {
     use omni_engine::Engine;
     use omni_engine::omni_store::Store;
     use omni_mcp::transport::{Endpoint, connect, start_local};
-    use omni_mcp::{ActiveTab, ApprovalRequest, CallRecord, Host, OmniSqlMcp, Proposal, ToolError};
+    use omni_mcp::{ActiveTab, ApprovalRequest, CallRecord, Host, ImportRequest, ImportSource, OmniSqlMcp, Proposal, ToolError};
     use parking_lot::Mutex;
     use rmcp::ServiceExt;
     use rmcp::model::{CallToolRequestParams, CallToolResult};
@@ -36,6 +36,14 @@ mod firestore {
         async fn propose(&self, _: Proposal) -> Result<bool, ToolError> {
             Ok(false)
         }
+        async fn approve_import(&self, request: ImportRequest) -> Result<bool, ToolError> {
+            if let ImportSource::Query { warnings, .. } = request.source {
+                self.asked.lock().push(warnings);
+            }
+            Ok(*self.approves.lock())
+        }
+        fn datasets_changed(&self) {}
+        fn analyses_changed(&self) {}
         fn record(&self, call: CallRecord) {
             if call.tool == "executeSql" {
                 self.auto.lock().push(call.auto_approved);

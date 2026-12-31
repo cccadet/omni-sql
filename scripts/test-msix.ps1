@@ -90,7 +90,7 @@ try {
     Assert (Wait-Until { (Get-ConnectionIds $appData).Count -gt 0 } 60) "an ordinary copy has a connection in %APPDATA%\omni-sql"
     Start-Sleep -Seconds 2
     Stop-Copy $ordinary
-    $theirs = (Get-ConnectionIds $appData)[0]
+    $theirs = @(Get-ConnectionIds $appData)[0] # @(): one id alone comes back as text
     $credential = "connection:$theirs"
     & cmdkey "/generic:$credential.dev.omnisql" "/user:$credential" "/pass:package-test" | Out-Null
     Assert ($LASTEXITCODE -eq 0) "it has a saved password"
@@ -122,7 +122,7 @@ try {
     Assert ($answer.Code -eq 0 -and $answer.Out -match '"serverInfo"') "an MCP client reaches the window through the alias (exit $($answer.Code): $($answer.Err.Trim()))"
 
     # ── import: what the window's Import button does, then the next start
-    Assert ((Get-ConnectionIds $data) -notcontains $theirs) "the ordinary copy's connection is not here before the import"
+    Assert ("$theirs".StartsWith("conn-") -and (Get-ConnectionIds $data) -notcontains $theirs) "the ordinary copy's connection is not here before the import"
     Stop-Copy $installed.InstallLocation
     $import = Invoke-Bridge "" "import-installed"
     Assert ($import.Code -eq 0) "the ordinary copy's data is copied (exit $($import.Code): $($import.Err.Trim()))"

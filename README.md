@@ -65,7 +65,7 @@ It all happens on your computer, and nothing is written to the source database.
 | <img src="docs/images/database-icons/scylladb.svg" width="18" height="18" alt="" /> ScyllaDB <sup>beta</sup> | <img src="docs/images/database-icons/hana.svg" width="18" height="18" alt="" /> SAP HANA <sup>beta</sup> | <img src="docs/images/database-icons/db2.svg" width="18" height="18" alt="" /> IBM Db2 <sup>beta</sup> | <img src="docs/images/database-icons/flightsql.svg" width="18" height="18" alt="" /> Arrow Flight SQL <sup>beta</sup> |
 | <img src="docs/images/database-icons/firestore.svg" width="18" height="18" alt="" /> Firestore <sup>beta</sup> | | | |
 
-CSV, JSON, Parquet and S3 work too, and other databases connect through JDBC or ODBC
+CSV, Excel, JSON, Parquet and S3 work too, and other databases connect through JDBC or ODBC
 (experimental). [What works in each one](docs/DATABASE-SUPPORT.md)
 
 ## Install
@@ -80,7 +80,7 @@ omni-sql is young: try it with development data before a database that matters.
 
 ## Your first query
 
-**From a file:** click **+** beside **Local analysis**, choose a CSV, and query it
+**From a file:** click **+** beside **Analyses**, import a CSV, and query it
 from the **Local analysis** connection.
 
 **From a database:** press **Ctrl+Alt+O**, create a connection, write SQL and press
