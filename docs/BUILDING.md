@@ -7,6 +7,9 @@
 - Windows: [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/)
   with the C++ workload (native crates compile C/C++; DuckDB only in release
   builds).
+- macOS: Xcode's command line tools and unixODBC (`brew install unixodbc`).
+  On Intel, also set `MACOSX_DEPLOYMENT_TARGET=12.0`: the SQL Server driver does
+  not build for the older macOS that Rust assumes there.
 - Linux: a C/C++ toolchain and `unixodbc-dev` for the core crates. The GPUI
   window has not been built on Linux in this repository yet; its system
   packages (X11/Wayland, Vulkan, fontconfig) still have to be listed here.
@@ -63,6 +66,38 @@ libraries in the package (`scripts/third-party-licenses.ps1`) and writes to
 throwaway machine (the release workflow runs it), optionally over an
 installed previous version as its updater would.
 
+### Microsoft Store package
+
+```powershell
+./scripts/package-msix.ps1 -Version 0.31.0
+```
+
+It makes `target/package/store/omni-sql_<version>_x64-store.msix` from the files
+staged above (needs the Windows SDK), and `scripts/test-msix.ps1` tests it on a
+throwaway machine. How the Store version differs and how to submit it:
+[distribution/msix](../distribution/msix/README.md).
+
+## macOS package
+
+```bash
+bash scripts/package-macos.sh 0.31.0
+bash scripts/test-macos-app.sh target/package/out/omni-sql_0.31.0_aarch64.dmg 0.31.0
+```
+
+The first script builds the app for the Mac's own processor and writes
+`target/package/out/omni-sql_<version>_<aarch64|x64>.dmg`. Inside the app are
+DuckDB's official library, unixODBC (built from source, so that it runs on
+macOS 12), the JDBC jar and the Temurin JRE; the downloads are pinned in
+`distribution/macos/dependencies.json`. It needs Java 21, `jq` and PowerShell.
+
+The signature is ad hoc, the least that Apple silicon accepts. Without an Apple
+Developer certificate and notarization, macOS asks the user to allow the app
+([Installation](INSTALL.md#macos)).
+
+The second script installs the app into a temporary folder, with its own data,
+and checks its libraries, the JRE, the window and MCP. It opens the window for a
+few seconds.
+
 ## Updates
 
 The app checks `releases/latest/download/latest.json` 10 seconds after
@@ -72,18 +107,23 @@ beta versions" in Settings it also reads
 in the status bar; it downloads the installer, checks its minisign signature
 against the key built into the app and runs it with `/P /UPDATE /R`. The
 manifest format, the key and the installer flags are the previous (Tauri)
-app's, so v0.28 installs update to the native app. Only Windows has updates;
-macOS installs of v0.28 stay on it.
+app's, so v0.28 installs update to the native app. The Microsoft Store updates its
+own version, which makes no checks. On macOS the button opens the release page:
+the manifest has no macOS entry, so v0.28 there stays on its version.
 
 ## Releases
 
 `.github/workflows/release.yml`, apart from CI, on a tag:
 
+The macOS app is built and tested for both processors in the same workflow, and
+a release needs it as much as the Windows installer.
+
 - `vX.Y.Z`: waits for ci.yml to succeed on `main` for the tagged commit,
   builds and tests the installer (also as an update over v0.28.0), signs it
   with the `TAURI_SIGNING_PRIVATE_KEY` secret, checks the signature with the
   app's key, publishes the release with `latest.json` and `SHA256SUMS`, and
-  submits the WinGet update (`WINGET_TOKEN`).
+  submits the WinGet update (`WINGET_TOKEN`). The Store package, in the
+  `store-package` artifact, is submitted by hand.
 - `vX.Y.Z-beta.N`: a commit of `develop` with green CI and the database
   integration published for it; a prerelease, and its `latest.json` goes to
   the `beta-channel` release.
@@ -113,9 +153,7 @@ Steps of a stable release: after a short manual check of the last beta, open the
 PR from `develop` to `main` with only the version and notes changed since that
 beta, merge it with a merge commit, and tag the merge commit.
 
-Before the first of those PRs, update the required checks in the branch
-protection of `main`: they still name the jobs of the previous app, which no
-longer exist, so the PR would wait for them forever. The new ones are the job
-names in `ci.yml`, "Real database integration" included.
+The required checks in the branch protection of `main` are job names of `ci.yml`:
+update them there when a job is renamed.
 
 The winget manifests of past releases stay in `distribution/winget`.

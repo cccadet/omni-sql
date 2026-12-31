@@ -7,6 +7,7 @@ pub mod diagnostics;
 pub mod dialect;
 pub mod edit;
 pub mod editability;
+pub mod firestore;
 pub mod format;
 pub mod lexer;
 pub mod mongo_complete;
@@ -23,6 +24,7 @@ pub use diagnostics::{error_location, function_diagnostics, syntax_error_diagnos
 pub use dialect::SqlDialect;
 pub use edit::{edit_sql, EditTarget, RowEdit};
 pub use editability::{analyze_editability, Editability, NotEditableReason, SourceTable};
+pub use firestore::{firestore_query, FirestoreQuery};
 pub use format::{format_sql, format_sql_with, Case, FormatOptions};
 pub use mongo_complete::initial_mongo_query;
 pub use mongo_sql::{mongo_command_sql, mongo_sql_to_native};

@@ -878,7 +878,12 @@ fn dialect_functions(d: Dialect) -> &'static [&'static str] {
 const CQL_FUNCTIONS: &[&str] = &["ABS", "AVG", "CAST", "COUNT", "MAX", "MIN", "ROUND", "SUM"];
 
 fn common_functions(d: Dialect) -> &'static [&'static str] {
-    if d == Dialect::Cassandra { CQL_FUNCTIONS } else { BUILTIN_FUNCTIONS }
+    match d {
+        Dialect::Cassandra => CQL_FUNCTIONS,
+        // All that `firestore.rs` reads.
+        Dialect::Firestore => &["ARRAY_CONTAINS", "AVG", "COUNT", "SUM"],
+        _ => BUILTIN_FUNCTIONS,
+    }
 }
 
 /// Whether the cursor is inside a comment or a string, where names mean

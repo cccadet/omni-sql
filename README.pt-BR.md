@@ -64,8 +64,9 @@ dois com SQL. Tudo acontece no seu computador, e nada é gravado no banco de ori
 | <img src="docs/images/database-icons/cockroachdb.svg" width="18" height="18" alt="" /> CockroachDB <sup>beta</sup> | <img src="docs/images/database-icons/supabase.svg" width="18" height="18" alt="" /> Supabase <sup>beta</sup> | <img src="docs/images/database-icons/neon.svg" width="18" height="18" alt="" /> Neon <sup>beta</sup> | <img src="docs/images/database-icons/timescaledb.svg" width="18" height="18" alt="" /> TimescaleDB <sup>beta</sup> |
 | <img src="docs/images/database-icons/yugabytedb.svg" width="18" height="18" alt="" /> YugabyteDB <sup>beta</sup> | <img src="docs/images/database-icons/tidb.svg" width="18" height="18" alt="" /> TiDB <sup>beta</sup> | <img src="docs/images/database-icons/singlestore.svg" width="18" height="18" alt="" /> SingleStore <sup>beta</sup> | <img src="docs/images/database-icons/cassandra.svg" width="18" height="18" alt="" /> Cassandra <sup>beta</sup> |
 | <img src="docs/images/database-icons/scylladb.svg" width="18" height="18" alt="" /> ScyllaDB <sup>beta</sup> | <img src="docs/images/database-icons/hana.svg" width="18" height="18" alt="" /> SAP HANA <sup>beta</sup> | <img src="docs/images/database-icons/db2.svg" width="18" height="18" alt="" /> IBM Db2 <sup>beta</sup> | <img src="docs/images/database-icons/flightsql.svg" width="18" height="18" alt="" /> Arrow Flight SQL <sup>beta</sup> |
+| <img src="docs/images/database-icons/firestore.svg" width="18" height="18" alt="" /> Firestore <sup>beta</sup> | | | |
 
-CSV, JSON, Parquet e S3 também funcionam, e outros bancos se conectam por JDBC ou
+CSV, Excel, JSON, Parquet e S3 também funcionam, e outros bancos se conectam por JDBC ou
 ODBC (experimental). [O que funciona em cada um](docs/DATABASE-SUPPORT.md)
 
 ## Instalação
@@ -78,7 +79,8 @@ O omni-sql funciona no Windows 10 e 11 (x64). Escolha uma opção:
   na versão mais recente.
 
 O WinGet, o instalador e o zip ainda não têm assinatura digital, então o Windows pode
-exibir um aviso. Atualizações e outros sistemas estão no
+exibir um aviso. Há também uma [versão beta para macOS](docs/INSTALL.md#macos).
+Atualizações e outros sistemas estão no
 [guia de instalação](docs/INSTALL.md).
 
 O omni-sql é recente: experimente com dados de desenvolvimento antes de usar em um
@@ -86,8 +88,8 @@ banco importante.
 
 ## Sua primeira consulta
 
-**Com um arquivo:** clique em **+** ao lado de **Análise local**, escolha um CSV e
-consulte-o em uma conexão DuckDB.
+**Com um arquivo:** clique em **+** ao lado de **Análises**, importe um CSV e
+consulte-o na conexão **Análise local**.
 
 **Com um banco:** pressione **Ctrl+Alt+O**, crie uma conexão, escreva o SQL e
 pressione **Ctrl+Enter**.

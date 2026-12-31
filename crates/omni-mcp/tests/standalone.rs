@@ -30,7 +30,7 @@ async fn lists_the_tools_and_refuses_every_call() {
     names.sort();
     assert_eq!(
         names,
-        ["executeSql", "explainSql", "getActiveConnectionContext", "getActiveSql", "getLatestSqlExecutionError", "getSchemaSummary", "getTableIndexes", "listConnections", "proposeSqlEdit"]
+        ["executeSql", "explainSql", "getActiveConnectionContext", "getActiveSql", "getAnalysis", "getLatestSqlExecutionError", "getSchemaSummary", "getTableIndexes", "importFile", "importQueryResult", "listAnalyses", "listConnections", "proposeSqlEdit", "saveAnalysis", "saveAnalysisQuery"]
     );
     assert!(tools.iter().all(|t| t.output_schema.is_some() && t.annotations.is_some()), "same schemas and annotations as the app's server");
 

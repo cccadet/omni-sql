@@ -83,7 +83,7 @@ impl Render for S3Info {
                     }))
                     .when(!info.columns.is_empty(), |el| {
                         el.child(div().mt_3().text_sm().font_weight(FontWeight::SEMIBOLD).child(tr!("Columns ({count})", count = info.columns.len()))).child(
-                            div().id("s3-cols").max_h(px(220.)).overflow_y_scroll().font_family("monospace").text_xs().children(
+                            div().id("s3-cols").max_h(px(220.)).overflow_y_scroll().font_family(cx.theme().mono_font_family.clone()).text_xs().children(
                                 info.columns.iter().map(|c| h_flex().gap_2().child(c.name.clone()).child(div().text_color(muted).child(c.data_type.clone()))),
                             ),
                         )

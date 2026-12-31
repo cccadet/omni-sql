@@ -56,11 +56,11 @@ pub fn mongo_sql_to_native(sql: &str, default_database: Option<&str>, mongo_matc
 
 // ───────── JSON helpers over the externally tagged AST
 
-fn is(e: &Value, kind: &str) -> bool {
+pub(crate) fn is(e: &Value, kind: &str) -> bool {
     e.as_object().is_some_and(|o| o.contains_key(kind))
 }
 
-fn at<'a>(e: &'a Value, path: &[&str]) -> &'a Value {
+pub(crate) fn at<'a>(e: &'a Value, path: &[&str]) -> &'a Value {
     let mut v = e;
     for k in path {
         v = v.get(k).unwrap_or(&Value::Null);
@@ -68,16 +68,16 @@ fn at<'a>(e: &'a Value, path: &[&str]) -> &'a Value {
     v
 }
 
-fn s<'a>(e: &'a Value, path: &[&str]) -> Option<&'a str> {
+pub(crate) fn s<'a>(e: &'a Value, path: &[&str]) -> Option<&'a str> {
     at(e, path).as_str()
 }
 
 /// Set in the JavaScript sense the old code used: not null, false or `[]`.
-fn present(v: &Value) -> bool {
+pub(crate) fn present(v: &Value) -> bool {
     !(v.is_null() || *v == Value::Bool(false) || v.as_array().is_some_and(Vec::is_empty))
 }
 
-fn items(v: &Value) -> &[Value] {
+pub(crate) fn items(v: &Value) -> &[Value] {
     v.as_array().map(Vec::as_slice).unwrap_or(&[])
 }
 

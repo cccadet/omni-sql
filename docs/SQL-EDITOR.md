@@ -64,7 +64,8 @@ variables and safety checks apply. Previews are refused for data-modifying CTEs
 
 Type `/catalog` to browse SQL templates for the active dialect, grouped by data,
 schema, indexes, security, transactions and diagnostics. `/catalog insert`, for
-example, inserts an **Insert row** example.
+example, inserts an **Insert row** example. In MongoDB the templates are native commands, or
+SELECTs when **SQL mode** is on.
 
 When a statement uses syntax from another dialect, a diagnostic can offer a quick
 fix that rewrites it for the active database (**Ctrl+.**). When the database rejects a
@@ -123,6 +124,7 @@ The menu of an object in the sidebar opens its first 100 rows, shows its DDL and
 | SQLite | `EXPLAIN QUERY PLAN`, as a tree |
 | ClickHouse, Trino, Snowflake, SAP HANA | The database's own `EXPLAIN` |
 | BigQuery | A dry run, with the bytes the query would read |
+| Firestore | The indexes the query uses, without running it (1 read) |
 | IBM Db2 | `EXPLAIN PLAN`; needs Db2's explain tables |
 | MongoDB | Native explain, plus the DuckDB plan when both engines are used |
 

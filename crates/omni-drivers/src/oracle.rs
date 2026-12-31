@@ -340,6 +340,7 @@ impl Connection for OracleConnection {
                     description: r.get(2).cloned().flatten(),
                     columns: vec![],
                     constraints: vec![],
+                    stats: None,
                 })
                 .collect();
             let find = |rels: &mut Vec<RelationMeta>, name: &str| rels.iter().position(|r| r.name == name);

@@ -157,7 +157,7 @@ impl Render for RiskDialog {
                         .p_2()
                         .rounded_md()
                         .bg(theme.secondary)
-                        .font_family("monospace")
+                        .font_family(cx.theme().mono_font_family.clone())
                         .text_xs()
                         .whitespace_normal()
                         .child(f.statement.clone()),

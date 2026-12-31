@@ -29,6 +29,8 @@ pub enum Dialect {
     FlightSql,
     #[serde(rename = "mongodb")]
     MongoDb,
+    #[serde(rename = "firestore")]
+    Firestore,
     #[serde(rename = "duckdb")]
     DuckDb,
     #[serde(rename = "s3")]
@@ -51,7 +53,7 @@ pub enum Dialect {
 }
 
 impl Dialect {
-    pub const ALL: [Dialect; 19] = [
+    pub const ALL: [Dialect; 20] = [
         Dialect::Postgres,
         Dialect::MySql,
         Dialect::MariaDb,
@@ -63,6 +65,7 @@ impl Dialect {
         Dialect::Jdbc,
         Dialect::FlightSql,
         Dialect::MongoDb,
+        Dialect::Firestore,
         Dialect::S3,
         Dialect::BigQuery,
         Dialect::Snowflake,
@@ -85,6 +88,7 @@ impl Dialect {
             Dialect::FlightSql => "flight-sql",
             Dialect::Odbc => "odbc",
             Dialect::MongoDb => "mongodb",
+            Dialect::Firestore => "firestore",
             Dialect::DuckDb => "duckdb",
             Dialect::S3 => "s3",
             Dialect::BigQuery => "bigquery",
@@ -113,6 +117,7 @@ impl Dialect {
             Dialect::FlightSql => "Arrow Flight SQL",
             Dialect::Odbc => "ODBC",
             Dialect::MongoDb => "MongoDB",
+            Dialect::Firestore => "Firestore",
             Dialect::DuckDb => "DuckDB",
             Dialect::S3 => "S3",
             Dialect::BigQuery => "BigQuery",
@@ -163,7 +168,7 @@ impl Dialect {
         matches!(
             self,
             Dialect::Postgres | Dialect::MySql | Dialect::MariaDb | Dialect::BigQuery | Dialect::Snowflake | Dialect::ClickHouse | Dialect::Trino
-                | Dialect::Cassandra | Dialect::Hana | Dialect::Db2
+                | Dialect::Cassandra | Dialect::Hana | Dialect::Db2 | Dialect::Firestore
         )
     }
 
@@ -387,6 +392,20 @@ pub struct RelationMeta {
     pub columns: Vec<ColumnMeta>,
     #[serde(default)]
     pub constraints: Vec<ConstraintMeta>,
+    /// Counted when the user asks (Firestore charges for it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stats: Option<RelationStats>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelationStats {
+    pub rows: u64,
+    /// Milliseconds since 1970.
+    pub counted_at: i64,
+    /// `None`: they could not be read.
+    #[serde(default)]
+    pub indexes: Option<Vec<IndexMeta>>,
 }
 
 impl RelationMeta {

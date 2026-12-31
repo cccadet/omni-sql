@@ -123,7 +123,25 @@ fn translate(language: Language, english: &'static str) -> &'static str {
 
 /// `english` in the current language (English when there is no translation).
 pub fn t(english: &'static str) -> &'static str {
-    translate(current(), english)
+    shortcuts(translate(current(), english))
+}
+
+/// Shortcuts in a text, as this platform has them (`workspace::primary!`).
+#[cfg(not(target_os = "macos"))]
+fn shortcuts(text: &'static str) -> &'static str {
+    text
+}
+
+/// The texts say Ctrl and Alt; on macOS they are Cmd and Option.
+#[cfg(target_os = "macos")]
+fn shortcuts(text: &'static str) -> &'static str {
+    static MAC: OnceLock<std::sync::Mutex<HashMap<&'static str, &'static str>>> = OnceLock::new();
+    if !text.contains("Ctrl+") {
+        return text;
+    }
+    let Ok(mut known) = MAC.get_or_init(Default::default).lock() else { return text };
+    // Few texts, each kept once.
+    known.entry(text).or_insert_with(|| text.replace("Ctrl+", "Cmd+").replace("Alt+", "Option+").leak())
 }
 
 /// Marks a text kept in a `const` table for translation where it is shown

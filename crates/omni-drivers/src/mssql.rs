@@ -201,7 +201,12 @@ impl Connection for MssqlConnection {
         let tds = self.client.inner_mut();
         let _ = tds.close_query().await;
         let opts = ExecuteOptions { cancel: Some(&handle), ..ExecuteOptions::new() };
-        let first = tds.execute(sql.to_string(), opts).await;
+        let mut text = sql.to_string();
+        // The editor sends a statement without its `;`, and MERGE needs one.
+        if matches!(crate::clickhouse::first_word(sql).as_str(), "MERGE" | "WITH") {
+            text.push_str("\n;");
+        }
+        let first = tds.execute(text, opts).await;
         let mut writer: Option<BatchWriter> = None;
         let mut affected: Option<u64> = None;
         let mut stopped = false;
@@ -346,6 +351,7 @@ impl Connection for MssqlConnection {
                     description: Self::os(r, 3),
                     columns: vec![],
                     constraints: vec![],
+                    stats: None,
                 });
             }
             if let Some(name) = Self::os(r, 4) {

@@ -552,6 +552,7 @@ impl Connection for JdbcConnection {
                             })
                             .collect(),
                         constraints: vec![],
+                        stats: None,
                     })
                     .collect(),
                 functions: vec![],

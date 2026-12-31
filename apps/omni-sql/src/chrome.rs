@@ -38,6 +38,7 @@ pub fn dialect_icon(dialect: Dialect) -> Icon {
         Dialect::Sqlite => 0x5aa9e6,
         Dialect::DuckDb => 0xf4c430,
         Dialect::MongoDb => 0x4faa41,
+        Dialect::Firestore => 0xffa000,
         Dialect::S3 => 0xe8912d,
         Dialect::Jdbc | Dialect::Odbc => 0x9aa0a6,
         Dialect::FlightSql => 0x3b9ec9,
@@ -113,6 +114,7 @@ fn dialect_svg(dialect: Dialect) -> &'static str {
         Dialect::S3 => r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M3 5.5C3 4.1 5.2 3 8 3s5 1.1 5 2.5S10.8 8 8 8 3 6.9 3 5.5Z" fill="#E8722B"/><path d="M3 5.5v5C3 11.9 5.2 13 8 13s5-1.1 5-2.5v-5" stroke="#E8722B" stroke-width="1.5" fill="none"/></svg>"##,
         Dialect::Jdbc => r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect x="5" y="2" width="6" height="5" rx="1" fill="#999"/><rect x="6.5" y="3.5" width="1" height="2" rx="0.3" fill="#555"/><rect x="8.5" y="3.5" width="1" height="2" rx="0.3" fill="#555"/><rect x="7.2" y="7" width="1.6" height="4" rx="0.5" fill="#999"/><rect x="6" y="10" width="4" height="2" rx="1" fill="#999"/></svg>"##,
         Dialect::FlightSql => r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M2 3.5L6 8L2 12.5M6.5 3.5L10.5 8L6.5 12.5M11 3.5L15 8L11 12.5" stroke="#3b9ec9" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>"##,
+        Dialect::Firestore => r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="#FFA000" d="M2 5.500L14 1v4L2 9.500Z"/><path fill="#F57C00" d="M2 10.500L8 8.250L14 10.500V14L8 11.750L2 14Z"/></svg>"##,
         Dialect::BigQuery => r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M4.500 1.500H11.500L15 8L11.500 14.500H4.500L1 8L4.500 1.500Z" fill="#4386FA"/><circle cx="7.500" cy="7.500" r="2.800" stroke="#fff" stroke-width="1.300" fill="none"/><path d="M9.700 9.700L11.500 11.500" stroke="#fff" stroke-width="1.500" stroke-linecap="round"/></svg>"##,
         Dialect::Snowflake => r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M8 1.500V14.500M2.400 4.700L13.600 11.300M13.600 4.700L2.400 11.300M6.300 2.800L8 4.300L9.700 2.800M6.300 13.200L8 11.700L9.700 13.200" stroke="#29B5E8" stroke-width="1.500" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>"##,
         Dialect::ClickHouse => r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M2 2H3.700V14H2ZM5 2H6.700V14H5ZM8 2H9.700V14H8ZM11 2H12.700V14H11Z" fill="#E0C200"/><path d="M13.500 6.800H15V9.200H13.500Z" fill="#E03A3A"/></svg>"##,
@@ -169,7 +171,7 @@ pub fn database_name(c: &ConnectionConfig) -> String {
     match c.dialect {
         Dialect::Sqlite | Dialect::DuckDb => std::path::Path::new(e).file_name().and_then(|n| n.to_str()).unwrap_or(e).to_string(),
         Dialect::Odbc | Dialect::Jdbc | Dialect::FlightSql | Dialect::S3 => String::new(),
-        Dialect::BigQuery => e.to_string(),
+        Dialect::BigQuery | Dialect::Firestore => e.to_string(),
         Dialect::Snowflake => c.option_str("database").unwrap_or_default().to_string(),
         _ => {
             let rest = e.split_once("://").map_or(e, |(_, r)| r);

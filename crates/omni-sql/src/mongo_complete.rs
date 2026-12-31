@@ -271,7 +271,7 @@ mod tests {
     }
 
     fn catalog() -> Catalog {
-        let rel = |name: &str, columns| RelationMeta { name: name.into(), kind: RelationKind::Table, description: None, columns, constraints: vec![] };
+        let rel = |name: &str, columns| RelationMeta { name: name.into(), kind: RelationKind::Table, description: None, columns, constraints: vec![], stats: None };
         Catalog::new(
             vec![SchemaMeta {
                 name: "shop".into(),

@@ -398,7 +398,7 @@ fn group(tables: Vec<Table>) -> Vec<SchemaMeta> {
             continue;
         }
         let kind = if t.view { RelationKind::View } else { RelationKind::Table };
-        grouped.entry(schema).or_default().push(RelationMeta { name: t.name, kind, description: None, columns: t.columns, constraints: vec![] });
+        grouped.entry(schema).or_default().push(RelationMeta { name: t.name, kind, description: None, columns: t.columns, constraints: vec![], stats: None });
     }
     grouped
         .into_iter()

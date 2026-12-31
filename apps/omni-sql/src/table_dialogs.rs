@@ -384,7 +384,7 @@ impl TableDialog {
             Page::Ddl => match &e.ddl {
                 None => div().text_sm().text_color(muted).child(t("Loading DDL…")).into_any_element(),
                 Some(Err(err)) => div().text_sm().text_color(cx.theme().danger).child(err.clone()).into_any_element(),
-                Some(Ok(sql)) => div().p_2().rounded_md().bg(cx.theme().secondary).font_family("monospace").text_xs().child(sql.clone()).into_any_element(),
+                Some(Ok(sql)) => div().p_2().rounded_md().bg(cx.theme().secondary).font_family(cx.theme().mono_font_family.clone()).text_xs().child(sql.clone()).into_any_element(),
             },
         }
     }
@@ -452,7 +452,7 @@ impl Render for TableDialog {
                     v_flex()
                         .gap_1()
                         .child(div().text_sm().child("SQL"))
-                        .child(div().id("sql-preview").max_h(px(180.)).overflow_y_scroll().p_2().rounded_md().bg(cx.theme().secondary).font_family("monospace").text_xs().child(text)),
+                        .child(div().id("sql-preview").max_h(px(180.)).overflow_y_scroll().p_2().rounded_md().bg(cx.theme().secondary).font_family(cx.theme().mono_font_family.clone()).text_xs().child(text)),
                 )
             })
             .when(matches!(self.dialect, Dialect::Jdbc | Dialect::Odbc | Dialect::FlightSql), |el| {

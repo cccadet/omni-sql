@@ -15,6 +15,7 @@ use parking_lot::Mutex;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
+pub mod analyses;
 pub mod local_storage;
 pub mod transfer;
 pub mod secrets;
@@ -77,7 +78,7 @@ pub fn default_path() -> PathBuf {
     if let Ok(p) = std::env::var("OMNI_SQL_DB") {
         return PathBuf::from(p);
     }
-    dirs::data_dir()
+    omni_core::paths::data_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join("omni-sql")
         .join("omni-sql.db")
@@ -175,6 +176,7 @@ impl Store {
         let db = Connection::open(&path).with_context(|| format!("opening {}", path.display()))?;
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.execute_batch(SCHEMA)?;
+        db.execute_batch(analyses::SCHEMA)?;
         migrate(&db)?;
         Ok(Self { db: Arc::new(Mutex::new(db)), path })
     }
@@ -182,6 +184,7 @@ impl Store {
     pub fn open_in_memory() -> Result<Self> {
         let db = Connection::open_in_memory()?;
         db.execute_batch(SCHEMA)?;
+        db.execute_batch(analyses::SCHEMA)?;
         migrate(&db)?;
         Ok(Self { db: Arc::new(Mutex::new(db)), path: PathBuf::from(":memory:") })
     }
@@ -302,6 +305,17 @@ impl Store {
                  ON CONFLICT(connection_id, schema) DO UPDATE SET payload_json = ?3, synced_at = ?4",
                 params![connection_id, s.name, serde_json::to_string(s)?, now],
             )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Saves details learned about a cached catalog, which stays as old as it was.
+    pub fn update_metadata(&self, connection_id: &str, schemas: &[SchemaMeta]) -> Result<()> {
+        let mut db = self.db.lock();
+        let tx = db.transaction()?;
+        for s in schemas {
+            tx.execute("UPDATE metadata SET payload_json = ?3 WHERE connection_id = ?1 AND schema = ?2", params![connection_id, s.name, serde_json::to_string(s)?])?;
         }
         tx.commit()?;
         Ok(())
@@ -542,6 +556,7 @@ mod tests {
                     fields: vec![],
                 }],
                 constraints: vec![],
+                stats: None,
             }],
             functions: vec![],
         };

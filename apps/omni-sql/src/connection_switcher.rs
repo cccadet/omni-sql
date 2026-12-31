@@ -13,7 +13,7 @@ use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, IconName, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use omni_core::ConnectionConfig;
+use omni_core::{ConnectionConfig, Dialect};
 use omni_engine::Engine;
 
 pub enum SwitcherEvent {
@@ -295,6 +295,8 @@ impl ConnectionSwitcher {
         let id = c.id.clone();
         let view = cx.entity().downgrade();
         let groups = self.engine.store().groups().unwrap_or_default();
+        // A copy would open the same datasets; the last one stays.
+        let (copies, removes) = (c.dialect != Dialect::DuckDb, !self.engine.is_local_analysis(&c.id));
         let current_group = c.group_id.clone();
         let actions = Button::new(("conn-actions", index)).ghost().xsmall().icon(Icon::new(IconName::Ellipsis)).dropdown_menu(move |menu, window, cx| {
             let (v1, v2, v3, v4) = (view.clone(), view.clone(), view.clone(), view.clone());
@@ -304,9 +306,11 @@ impl ConnectionSwitcher {
             menu.item(PopupMenuItem::new(t("Edit connection")).on_click(move |_, _, cx| {
                 v1.update(cx, |_, cx| cx.emit(SwitcherEvent::Edit(i1.clone()))).ok();
             }))
-            .item(PopupMenuItem::new(t("Duplicate connection")).on_click(move |_, _, cx| {
-                v2.update(cx, |this, cx| this.duplicate(&i2, cx)).ok();
-            }))
+            .when(copies, |menu| {
+                menu.item(PopupMenuItem::new(t("Duplicate connection")).on_click(move |_, _, cx| {
+                    v2.update(cx, |this, cx| this.duplicate(&i2, cx)).ok();
+                }))
+            })
             .submenu(t("Move to folder"), window, cx, move |mut sub, _, _| {
                 for g in &groups {
                     let (v, i, gid) = (v3.clone(), i3.clone(), g.id.clone());
@@ -325,10 +329,11 @@ impl ConnectionSwitcher {
                     vn.update(cx, |this, cx| this.new_folder_with(iname.clone(), window, cx)).ok();
                 }))
             })
-            .separator()
-            .item(PopupMenuItem::new(t("Remove…")).danger().on_click(move |_, _, cx| {
-                v4.update(cx, |_, cx| cx.emit(SwitcherEvent::Delete(i4.clone()))).ok();
-            }))
+            .when(removes, |menu| {
+                menu.separator().item(PopupMenuItem::new(t("Remove…")).danger().on_click(move |_, _, cx| {
+                    v4.update(cx, |_, cx| cx.emit(SwitcherEvent::Delete(i4.clone()))).ok();
+                }))
+            })
         });
         let choose = c.id.clone();
         h_flex()

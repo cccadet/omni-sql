@@ -12,8 +12,8 @@ apps/omni-sql          Native app (package omni-sql-app, binary omni-sql): GPUI 
 crates/omni-core       Domain types, Driver/Connection traits, ResultSet (Arrow)
 crates/omni-drivers    tokio-postgres, mysql_async (MySQL/MariaDB), mssql-rs, oracledb (thin),
                        rusqlite, odbc-api, arrow-flight (Flight SQL), mongodb (+ SQL
-                       translation), reqwest (BigQuery, Snowflake, ClickHouse,
-                       Trino), scylla (Cassandra), hdbconnect_async (SAP HANA),
+                       translation), reqwest (BigQuery, Snowflake, Firestore,
+                       ClickHouse, Trino), scylla (Cassandra), hdbconnect_async (SAP HANA),
                        JDBC through the JVM (also Db2)
 crates/omni-sql        Dialects, lexer, completion, polyglot-sql (CTE scope, diagnostics,
                        editability, risk, formatting)
@@ -115,10 +115,10 @@ Read [docs/TESTING.md](docs/TESTING.md) before push validation or changing CI.
   `cargo llvm-cov` line-coverage floor), the OS keyring on Windows and macOS and the
   Kotlin tests. CI on `main`, and on the PR to it, adds real database integration; evidence in
   `artifacts/integration` is uploaded even on failure.
-- Releases are Windows only, by `.github/workflows/release.yml` (separate from
-  CI) on a `vX.Y.Z` or `vX.Y.Z-beta.N` tag: NSIS installer, portable zip,
+- Releases are for Windows and macOS (beta), by `.github/workflows/release.yml`
+  (separate from CI) on a `vX.Y.Z` or `vX.Y.Z-beta.N` tag: NSIS installer, portable zip,
   signed `latest.json` for the in-app updater (`apps/omni-sql/src/update.rs`),
-  WinGet. The workspace version must equal the tag; see `docs/BUILDING.md`.
+  WinGet; a `.dmg` per processor for macOS, without an Apple certificate. The workspace version must equal the tag; see `docs/BUILDING.md`.
   A beta needs, for the tagged commit, green CI on `develop` and the result of
   `bash scripts/integration-native.sh --publish`.
 - Before tagging, commit `docs/releases/vX.Y.Z.md`

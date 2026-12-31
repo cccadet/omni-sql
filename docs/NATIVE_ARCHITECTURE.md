@@ -37,8 +37,8 @@ crates/
                             execução de consultas, ResultSet (Arrow), eventos
   omni-drivers              trait Driver + Postgres, MySQL/MariaDB, SQL Server,
                             Oracle, SQLite, ODBC, Flight SQL, MongoDB,
-                            BigQuery, Snowflake, ClickHouse, Trino,
-                            Cassandra, SAP HANA, Db2 (JVM),
+                            BigQuery, Snowflake, Firestore, ClickHouse,
+                            Trino, Cassandra, SAP HANA, Db2 (JVM),
                             JDBC (JVM), DuckDB
   omni-sql                  dialetos, lexer, autocomplete, polyglot-sql
                             (CTE, diagnósticos, editabilidade, formatação)
@@ -159,10 +159,20 @@ services/jvm-sidecar        só JDBC, por stdio
 - `local.duckdb` em `<dados>/omni-sql/analysis/` (ou `OMNI_SQL_ANALYSIS_DB`),
   aberto no primeiro uso; o do app antigo (`<dados>/dev.omnisql/analysis/`,
   ou `OMNI_SQL_LEGACY_ANALYSIS_DB`) é copiado uma vez.
-- Conexão **DuckDB**: os datasets locais (workspace `local-duckdb`) como
+- Conexão **Análise local** (DuckDB; criada na abertura se não houver, MCP só
+  leitura, a última não sai): os datasets locais (workspace `local-duckdb`) como
   tabelas de `main`, consulta só leitura em Arrow direto para a grade.
   Explorer: "Import file…" (CSV com `;`, tab ou `,` detectado no cabeçalho,
-  TSV, Parquet, JSON) e "Delete dataset…".
+  TSV, Excel, Parquet, JSON) e "Delete dataset…". O Excel (`.xlsx`) é lido pela
+  extensão `excel` do DuckDB, baixada no primeiro uso, numa conexão própria em
+  memória que grava um Parquet temporário (como o JSON): a conexão do
+  `local.duckdb` segue sem acesso a arquivos.
+- **Análises** (`omni-store/src/analyses.rs`, telas em `apps/omni-sql/src/analyses.rs`):
+  título, observações, consultas salvas e os ids dos datasets, no `omni-sql.db`; um
+  dataset pode estar em várias. "Atualizar" importa de novo com outro nome e troca a
+  tabela numa transação (`replace_dataset`), que mantém id e nome; as opções de
+  leitura do arquivo ficam no registro do dataset, e a consulta de origem só roda de
+  novo se for somente leitura. As abas de análise ficam depois das de consulta.
 - Conexão **S3**: buckets, região, endpoint opcional (MinIO/compatível),
   chave de acesso no usuário e segredo no keyring; o formato das opções é o
   do app antigo (`buckets`, `region`, `endpoint`, `ducklakeMappings`), então
@@ -231,7 +241,7 @@ services/jvm-sidecar        só JDBC, por stdio
   output schema (`Json<T>`), limites (SQL 32 KiB, justificativa 8 KiB,
   resultado 256 KiB, 100 linhas por padrão e no máximo 1.000, aprovação em
   até 120 s) e erros (`isError` com `{"code","message"}`). As instruções e
-  as 4 skills (agora `crates/omni-mcp/skills/*/SKILL.md`, embutidas no
+  as skills (5 com `local-analysis`, agora `crates/omni-mcp/skills/*/SKILL.md`, embutidas no
   binário e gravadas em `<dados>/omni-sql/mcp-skills` ao abrir o app).
 - Acesso por conexão, como antes: `mcpAccess` (off/read/write) e
   `mcpApproval` (ask/autoRead/auto), agora no diálogo de conexão. Off some
@@ -256,6 +266,13 @@ services/jvm-sidecar        só JDBC, por stdio
     Bearer com 16+ caracteres sem espaço (não fica salvo), sem sessão,
     resposta JSON, corpo até 64 KiB, até 16 pedidos simultâneos, Host
     restrito a loopback (proteção contra DNS rebinding).
+- `importFile` e `importQueryResult` copiam arquivos e consultas para a Análise
+  local. Sempre pedem aprovação; o caminho é resolvido antes de mostrar e
+  caminhos de rede são recusados sem abrir (abrir um UNC envia a credencial do
+  Windows). A consulta roda com `readOnly` no driver, quando ele impõe leitura.
+- `listAnalyses`, `getAnalysis`, `saveAnalysis` e `saveAnalysisQuery`: histórico de
+  análises para o agente. Salvar não pede aprovação porque não executa nem
+  substitui nada; consultas de conexões com acesso Off não são devolvidas.
 - Painel MCP (botão "MCP" na barra de abas): estado do endpoint local,
   configuração do cliente para copiar, iniciar/parar HTTP e as últimas
   chamadas (ferramenta, conexão, resultado, se foi automática; nunca as
@@ -507,8 +524,13 @@ Para o fim:
     partições (`apple-tool:` só). O teste agora acrescenta o `cdhash` do
     binário com `set-generic-password-partition-list`, usando a senha do
     keychain temporário (`OMNI_SQL_KEYCHAIN_PASSWORD`, só no CI). **Passou no
-    PR #85 (2026-12-20, execução 50636640017): os dois testes.** O app ainda
-    não é compilado nem lançado para macOS.
+    PR #85 (2026-12-20, execução 50636640017): os dois testes.**
+    **App no macOS (2026-12-25):** pacote `.dmg` por processador, pedido pelo
+    usuário para a beta.16 (`scripts/package-macos.sh`, testado pelo
+    `scripts/test-macos-app.sh` no `release.yml`). Assinatura ad hoc, sem
+    certificado da Apple nem notarização; a atualização abre a página da
+    versão. unixODBC compilado do fonte e a biblioteca oficial do DuckDB vão
+    dentro do app.
 ## Ordem das etapas pendentes
 
 Decidida pelo usuário em 2026-12-16: o layout fica por último; o teste de

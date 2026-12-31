@@ -3,7 +3,7 @@
 use async_trait::async_trait;
 pub use tokio_util::sync::CancellationToken;
 
-use crate::model::{ConnectionConfig, DefinitionKind, IndexMeta, Plan, RelationMeta, SchemaMeta};
+use crate::model::{ColumnMeta, ConnectionConfig, DefinitionKind, IndexMeta, Plan, RelationMeta, SchemaMeta};
 use crate::result::ResultSet;
 
 /// Everything a driver needs to open a connection.
@@ -29,6 +29,17 @@ pub struct CatalogNotes {
     pub truncated: bool,
     /// S3 prefixes holding DuckLake data files that no configured catalog covers.
     pub ducklake_candidates: Vec<String>,
+}
+
+/// What a statement would meet if it ran, for databases that charge by what
+/// is read (Firestore).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunWarning {
+    /// The database refuses it until an index exists. `create_url` opens the
+    /// provider's own page for creating it.
+    MissingIndex { message: String, create_url: Option<String> },
+    /// It would read this many documents or more.
+    ManyReads { at_least: u64 },
 }
 
 /// The statements that recreate a table in a dump, by when they must run.
@@ -79,6 +90,22 @@ pub trait Connection: Send {
 
     /// Execution plan without running the statement.
     async fn explain(&mut self, sql: &str) -> anyhow::Result<Plan>;
+
+    /// The columns seen in a few rows, for databases whose listing has none.
+    async fn sample(&mut self, _schema: &str, _table: &str) -> anyhow::Result<Vec<ColumnMeta>> {
+        anyhow::bail!("this database lists its columns")
+    }
+
+    /// How many rows the table has now.
+    async fn count_rows(&mut self, _schema: &str, _table: &str) -> anyhow::Result<u64> {
+        anyhow::bail!("counting rows is not available for this database")
+    }
+
+    /// Checks a statement before it runs with at most `max_rows` rows kept.
+    /// `known_rows` is the table's last count.
+    async fn preflight(&mut self, _sql: &str, _max_rows: usize, _known_rows: Option<u64>) -> anyhow::Result<Vec<RunWarning>> {
+        Ok(vec![])
+    }
 
     /// Notes about the last `introspect`; none by default.
     fn catalog_notes(&self) -> CatalogNotes {

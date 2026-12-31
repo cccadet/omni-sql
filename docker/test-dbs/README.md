@@ -75,6 +75,7 @@ docker compose -f docker/test-dbs/docker-compose.engines.yml --profile clickhous
 | `singlestore` | 3317 | `root` / `omni` |
 | `bigquery` (emulator) | 9050 | project `test`, no credentials |
 | `snowflake` (emulator) | 8086 | no credentials |
+| `firestore` (emulator) | 8087 | any project id, no credentials |
 | `clickhouse` | 8123 | `omni` / `omni` |
 | `trino` | 8085 | any user, no password |
 | `cassandra`, `scylladb` | 9042, 9043 | none |

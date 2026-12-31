@@ -34,13 +34,13 @@ Claude, Codex, VS Code and other clients can connect through MCP. By default the
 DATABASES
 PostgreSQL, MySQL, MariaDB, SQL Server, Oracle, SQLite, MongoDB and DuckDB.
 In beta: Snowflake, BigQuery, Firestore, ClickHouse, Trino, CockroachDB, YugabyteDB, TimescaleDB, Supabase, Neon, TiDB, SingleStore, Cassandra, ScyllaDB, SAP HANA, IBM Db2 and Arrow Flight SQL.
-CSV, JSON and Parquet files and S3 work too. Other databases connect through JDBC or ODBC, which are experimental and need their own driver, as does IBM Db2.
+CSV, Excel, JSON and Parquet files and S3 work too. Other databases connect through JDBC or ODBC, which are experimental and need their own driver, as does IBM Db2.
 
 YOUR DATA STAYS YOURS
 There is no telemetry or advertising. Passwords are kept in Windows Credential Manager.
 
 GOOD TO KNOW
-This version keeps its own connections, apart from a copy installed from GitHub or WinGet. Uninstalling it deletes its connections, history and local datasets. You can export your connections first; passwords are not included.
+This version keeps its own connections, apart from a copy installed from GitHub or WinGet. If you have one, the first start offers to import its data. Uninstalling it deletes its connections, history and local datasets. You can export your connections first; passwords are not included.
 
 omni-sql is early-stage software: try it with development data first. Database names are trademarks of their owners, who are not affiliated with this project.
 ```
@@ -51,7 +51,7 @@ One per line in Partner Center.
 
 ```text
 Completion for tables, columns, keys and CTE columns, without AI
-Join query results with CSV, JSON and Parquet files in the built-in DuckDB
+Join query results with CSV, Excel, JSON and Parquet files in the built-in DuckDB
 Edit rows in the grid and review the changes before applying them
 Rewrite SQL from another database's syntax with a quick fix
 Preview a CTE without changing your query
@@ -115,13 +115,13 @@ Claude, Codex, VS Code e outros clientes podem se conectar por MCP. Por padrão 
 BANCOS DE DADOS
 PostgreSQL, MySQL, MariaDB, SQL Server, Oracle, SQLite, MongoDB e DuckDB.
 Em beta: Snowflake, BigQuery, Firestore, ClickHouse, Trino, CockroachDB, YugabyteDB, TimescaleDB, Supabase, Neon, TiDB, SingleStore, Cassandra, ScyllaDB, SAP HANA, IBM Db2 e Arrow Flight SQL.
-Arquivos CSV, JSON e Parquet e o S3 também funcionam. Outros bancos se conectam por JDBC ou ODBC, que são experimentais e precisam do próprio driver, assim como o IBM Db2.
+Arquivos CSV, Excel, JSON e Parquet e o S3 também funcionam. Outros bancos se conectam por JDBC ou ODBC, que são experimentais e precisam do próprio driver, assim como o IBM Db2.
 
 SEUS DADOS CONTINUAM SEUS
 Não há telemetria nem publicidade. As senhas ficam no Gerenciador de Credenciais do Windows.
 
 BOM SABER
-Esta versão guarda as próprias conexões, separadas das de uma cópia instalada pelo GitHub ou pelo WinGet. Desinstalar apaga as conexões, o histórico e os conjuntos de dados locais dela. Antes disso, você pode exportar as conexões; as senhas não vão junto.
+Esta versão guarda as próprias conexões, separadas das de uma cópia instalada pelo GitHub ou pelo WinGet. Se você tiver uma, a primeira abertura oferece importar os dados dela. Desinstalar apaga as conexões, o histórico e os conjuntos de dados locais dela. Antes disso, você pode exportar as conexões; as senhas não vão junto.
 
 O omni-sql está em estágio inicial: experimente primeiro com dados de desenvolvimento. Os nomes dos bancos são marcas de seus donos, que não têm vínculo com este projeto.
 ```
@@ -130,7 +130,7 @@ O omni-sql está em estágio inicial: experimente primeiro com dados de desenvol
 
 ```text
 Autocomplete de tabelas, colunas, chaves e colunas de CTE, sem IA
-Combine resultados com arquivos CSV, JSON e Parquet no DuckDB integrado
+Combine resultados com arquivos CSV, Excel, JSON e Parquet no DuckDB integrado
 Edite linhas na grade e revise as alterações antes de aplicar
 Adapte SQL escrito para outro banco com uma correção rápida
 Veja o resultado de uma CTE sem mudar a consulta

@@ -64,8 +64,9 @@ winget install cccadet.omni-sql
 | <img src="docs/images/database-icons/cockroachdb.svg" width="18" height="18" alt="" /> CockroachDB <sup>beta</sup> | <img src="docs/images/database-icons/supabase.svg" width="18" height="18" alt="" /> Supabase <sup>beta</sup> | <img src="docs/images/database-icons/neon.svg" width="18" height="18" alt="" /> Neon <sup>beta</sup> | <img src="docs/images/database-icons/timescaledb.svg" width="18" height="18" alt="" /> TimescaleDB <sup>beta</sup> |
 | <img src="docs/images/database-icons/yugabytedb.svg" width="18" height="18" alt="" /> YugabyteDB <sup>beta</sup> | <img src="docs/images/database-icons/tidb.svg" width="18" height="18" alt="" /> TiDB <sup>beta</sup> | <img src="docs/images/database-icons/singlestore.svg" width="18" height="18" alt="" /> SingleStore <sup>beta</sup> | <img src="docs/images/database-icons/cassandra.svg" width="18" height="18" alt="" /> Cassandra <sup>beta</sup> |
 | <img src="docs/images/database-icons/scylladb.svg" width="18" height="18" alt="" /> ScyllaDB <sup>beta</sup> | <img src="docs/images/database-icons/hana.svg" width="18" height="18" alt="" /> SAP HANA <sup>beta</sup> | <img src="docs/images/database-icons/db2.svg" width="18" height="18" alt="" /> IBM Db2 <sup>beta</sup> | <img src="docs/images/database-icons/flightsql.svg" width="18" height="18" alt="" /> Arrow Flight SQL <sup>beta</sup> |
+| <img src="docs/images/database-icons/firestore.svg" width="18" height="18" alt="" /> Firestore <sup>beta</sup> | | | |
 
-同样支持 CSV、JSON、Parquet 和 S3；其他数据库可通过 JDBC 或 ODBC 连接（实验性）。
+同样支持 CSV、Excel、JSON、Parquet 和 S3；其他数据库可通过 JDBC 或 ODBC 连接（实验性）。
 [各数据库支持的功能](docs/DATABASE-SUPPORT.md)
 
 ## 安装
@@ -76,13 +77,13 @@ omni-sql 支持 Windows 10 和 11（x64）。任选一种方式：
 - **WinGet：** 使用上面的命令。
 - **[安装程序或便携版 zip](https://github.com/cccadet/omni-sql/releases/latest)：** 从最新版本下载。
 
-WinGet、安装程序和 zip 目前没有代码签名，Windows 可能会显示警告。升级和其他系统的说明见[安装指南](docs/INSTALL.md)。
+WinGet、安装程序和 zip 目前没有代码签名，Windows 可能会显示警告。另有 [macOS 测试版](docs/INSTALL.md#macos)。升级和其他系统的说明见[安装指南](docs/INSTALL.md)。
 
 omni-sql 仍处于早期阶段：请先使用开发数据试用，再连接重要的数据库。
 
 ## 第一次查询
 
-**从文件开始：**点击**本地分析**旁边的 **+**，选择一个 CSV，然后在 DuckDB 连接中查询。
+**从文件开始：**点击**分析**旁边的 **+**，导入一个 CSV，然后在**本地分析**连接中查询。
 
 **从数据库开始：**按 **Ctrl+Alt+O** 新建连接，编写 SQL，然后按 **Ctrl+Enter** 运行。
 

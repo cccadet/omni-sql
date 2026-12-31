@@ -16,3 +16,4 @@ tokio.workspace = true
 uuid.workspace = true
 async-trait.workspace = true
 tokio-util.workspace = true
+dirs.workspace = true

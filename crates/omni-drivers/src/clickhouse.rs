@@ -222,7 +222,7 @@ fn check_read_only(sql: &str) -> Result<()> {
 
 /// The first keyword after comments, in upper case. It only chooses how the
 /// answer is read, except in [`check_read_only`].
-fn first_word(sql: &str) -> String {
+pub(crate) fn first_word(sql: &str) -> String {
     let mut rest = sql;
     loop {
         rest = rest.trim_start_matches(|c: char| c.is_whitespace() || c == '(');
@@ -759,6 +759,7 @@ impl Connection for ClickHouseConnection {
                 description: comment.filter(|c| !c.is_empty()),
                 columns,
                 constraints,
+                stats: None,
             });
         }
         // Functions belong to no database: listed once, under the current one.

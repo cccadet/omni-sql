@@ -8,7 +8,9 @@ pub mod clickhouse;
 pub mod db2;
 pub mod ddl;
 pub mod endpoint;
+pub mod firestore;
 pub mod flight;
+mod google;
 pub mod hana;
 pub mod http;
 pub mod jdbc;
@@ -37,6 +39,7 @@ pub fn driver_for(dialect: Dialect) -> Option<Arc<dyn Driver>> {
         Dialect::Sqlite => Arc::new(sqlite::SqliteDriver),
         Dialect::Oracle => Arc::new(oracle::OracleDriver),
         Dialect::MongoDb => Arc::new(mongo::MongoDriver),
+        Dialect::Firestore => Arc::new(firestore::FirestoreDriver),
         Dialect::Odbc => Arc::new(odbc::OdbcDriver),
         Dialect::Jdbc => Arc::new(jdbc::JdbcDriver),
         Dialect::FlightSql => Arc::new(flight::FlightDriver),

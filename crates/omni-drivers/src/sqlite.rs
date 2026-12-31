@@ -247,6 +247,7 @@ impl Connection for SqliteConnection {
                         description: None,
                         columns,
                         constraints,
+                        stats: None,
                     });
                 }
                 out.push(SchemaMeta { name: db, relations, functions: vec![] });

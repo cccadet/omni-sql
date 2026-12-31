@@ -21,6 +21,7 @@ use std::rc::Rc;
 
 
 
+use crate::analyses::{AnalysisEvent, AnalysisView, Item};
 use crate::connection_dialog::{ConnectionDialog, Mode};
 use crate::connections::{ConnectionAction, ManageConnections, OnAction};
 use crate::explorer::{Explorer, ExplorerEvent};
@@ -29,22 +30,38 @@ use crate::query_tab::{QueryTab, QueryTabEvent};
 
 actions!(omni, [RunStatement, RunAll, Cancel, Explain, PreviewCte, FormatSql, NewTab, CloseTab, ReopenTab, ToggleTheme, NextTab, FocusSearch, SaveTab, SwitchConnection]);
 
+/// The keys with the platform's main modifier: Cmd on macOS, Ctrl elsewhere.
+/// Ctrl+Space and Ctrl+Tab are the same on both.
+#[cfg(target_os = "macos")]
+macro_rules! primary {
+    ($keys:literal) => {
+        concat!("cmd-", $keys)
+    };
+}
+#[cfg(not(target_os = "macos"))]
+macro_rules! primary {
+    ($keys:literal) => {
+        concat!("ctrl-", $keys)
+    };
+}
+pub(crate) use primary;
+
 pub fn init(cx: &mut App) {
     cx.bind_keys([
-        KeyBinding::new("ctrl-enter", RunStatement, Some("QueryTab")),
+        KeyBinding::new(primary!("enter"), RunStatement, Some("QueryTab")),
         KeyBinding::new("f5", RunAll, Some("QueryTab")),
-        KeyBinding::new("ctrl-shift-enter", RunAll, Some("QueryTab")),
-        KeyBinding::new("ctrl-shift-c", Cancel, Some("QueryTab")),
-        KeyBinding::new("ctrl-e", Explain, Some("QueryTab")),
-        KeyBinding::new("ctrl-alt-enter", PreviewCte, Some("QueryTab")),
-        KeyBinding::new("ctrl-s", SaveTab, Some("QueryTab")),
+        KeyBinding::new(primary!("shift-enter"), RunAll, Some("QueryTab")),
+        KeyBinding::new(primary!("shift-c"), Cancel, Some("QueryTab")),
+        KeyBinding::new(primary!("e"), Explain, Some("QueryTab")),
+        KeyBinding::new(primary!("alt-enter"), PreviewCte, Some("QueryTab")),
+        KeyBinding::new(primary!("s"), SaveTab, Some("QueryTab")),
         KeyBinding::new("ctrl-space", gpui_kit::component::input::ShowCompletions, Some("Input && mode == editor")),
-        KeyBinding::new("ctrl-t", NewTab, Some("Workspace")),
-        KeyBinding::new("ctrl-w", CloseTab, Some("Workspace")),
-        KeyBinding::new("ctrl-shift-t", ReopenTab, Some("Workspace")),
+        KeyBinding::new(primary!("t"), NewTab, Some("Workspace")),
+        KeyBinding::new(primary!("w"), CloseTab, Some("Workspace")),
+        KeyBinding::new(primary!("shift-t"), ReopenTab, Some("Workspace")),
         KeyBinding::new("ctrl-tab", NextTab, Some("Workspace")),
-        KeyBinding::new("ctrl-p", FocusSearch, Some("Workspace")),
-        KeyBinding::new("ctrl-alt-o", SwitchConnection, Some("Workspace")),
+        KeyBinding::new(primary!("p"), FocusSearch, Some("Workspace")),
+        KeyBinding::new(primary!("alt-o"), SwitchConnection, Some("Workspace")),
     ]);
 }
 
@@ -78,6 +95,10 @@ pub struct Workspace {
     closed_tabs: Vec<(usize, omni_engine::omni_store::TabRecord)>,
     /// The question before closing with work in progress is open.
     asking_to_close: bool,
+    /// Open analyses, after the query tabs, and the one shown instead of
+    /// the active query tab.
+    analyses: Vec<Entity<AnalysisView>>,
+    analysis: Option<usize>,
     /// The mouse button went down on the window's close button.
     close_pressed: bool,
     _subs: Vec<Subscription>,
@@ -100,8 +121,23 @@ enum Health {
     Offline(String),
 }
 
+/// Setting with the analyses open in tabs.
+const OPEN_ANALYSES: &str = "analyses.open";
+
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct OpenAnalyses {
+    ids: Vec<i64>,
+    shown: Option<i64>,
+}
+
 /// Closed tabs kept to be reopened.
 const CLOSED_TABS: usize = 20;
+
+/// The connection of a new first tab: a database, not local analysis, so
+/// without one the window still offers to connect.
+fn default_connection(engine: &Engine) -> Option<String> {
+    engine.connections().into_iter().find(|c| c.dialect != omni_core::Dialect::DuckDb).map(|c| c.id)
+}
 
 /// Whether `at` is over the title bar's close button, its last one.
 fn on_close_button(at: Point<Pixels>, window: &Window) -> bool {
@@ -224,6 +260,8 @@ impl Workspace {
             stored_tabs: vec![],
             closed_tabs: vec![],
             asking_to_close: false,
+            analyses: vec![],
+            analysis: None,
             close_pressed: false,
             _subs: vec![sub, bounds, switcher_sub, focus_lost],
         };
@@ -241,7 +279,11 @@ impl Workspace {
             this.dock.follow(&workspace, cx);
         });
         let saved = engine.store().tabs().unwrap_or_default();
-        let default_conn = engine.connections().first().map(|c| c.id.clone());
+        // Local analysis is ready from the first start.
+        if let Err(e) = engine.local_analysis_connection(t("Local analysis")) {
+            tracing::warn!("creating the local analysis connection: {e:#}");
+        }
+        let default_conn = default_connection(&engine);
         if saved.is_empty() {
             this.add_tab(tr!("Query {number}", number = 1), default_conn, String::new(), window, cx);
         } else {
@@ -256,6 +298,11 @@ impl Workspace {
             this.sync_explorer(cx);
         }
         this.stored_tabs = saved;
+        let open: OpenAnalyses = engine.store().setting(OPEN_ANALYSES).unwrap_or_default();
+        for id in open.ids {
+            this.add_analysis(id, window, cx);
+        }
+        this.analysis = open.shown.and_then(|id| this.analyses.iter().position(|a| a.read(cx).id == id));
         this
     }
 
@@ -340,9 +387,9 @@ impl Workspace {
     }
 
     /// Downloads and verifies the installer, starts it and quits; the
-    /// installer starts the app again. A portable copy opens the release page.
+    /// installer starts the app again. A portable copy and macOS open the release page.
     fn install_update(&mut self, update: crate::update::Update, window: &mut Window, cx: &mut Context<Self>) {
-        if crate::update::is_portable() {
+        if crate::update::by_hand() {
             cx.open_url(&crate::update::release_page(&update.version));
             return;
         }
@@ -426,7 +473,7 @@ impl Workspace {
                                 .p_2()
                                 .rounded_md()
                                 .bg(cx.theme().muted)
-                                .font_family("Consolas")
+                                .font_family(cx.theme().mono_font_family.clone())
                                 .text_xs()
                                 .child(config.clone()),
                         )
@@ -500,12 +547,18 @@ impl Workspace {
                 let active = tab.and_then(|t| t.read(cx).connection());
                 crate::mcp::open_approval(self.engine.clone(), request, active, reply, window, cx);
             }
+            UiRequest::ApproveImport(request, reply) => crate::mcp::open_import(self.engine.clone(), request, reply, window, cx),
+            UiRequest::DatasetsChanged => self.explorer.update(cx, |e, cx| e.refresh_analysis(window, cx)),
+            UiRequest::AnalysesChanged => self.explorer.update(cx, |e, cx| e.load_datasets(cx)),
             UiRequest::Propose(proposal, reply) => {
                 let Some(tab) = tab else {
                     let _ = reply.send(Err(omni_mcp::ToolError::unavailable("There is no query tab")));
                     return;
                 };
-                let before = tab.read(cx).sql(cx);
+                let shown = {
+                    let t = tab.read(cx);
+                    crate::mcp::ProposalTarget { title: t.title.clone(), connection: t.connection().and_then(|id| self.engine.connection(&id)), sql: t.sql(cx) }
+                };
                 let target = tab.downgrade();
                 let apply = move |before: &str, after: &str, window: &mut Window, cx: &mut App| {
                     target
@@ -519,7 +572,7 @@ impl Workspace {
                         })
                         .unwrap_or(false)
                 };
-                crate::mcp::open_proposal(proposal, before, reply, apply, window, cx);
+                crate::mcp::open_proposal(proposal, shown, reply, apply, window, cx);
             }
         }
     }
@@ -528,6 +581,7 @@ impl Workspace {
         let id = format!("tab-{}", uuid::Uuid::new_v4());
         self.add_tab_with_id(id, title, conn, sql, window, cx);
         self.active = self.tabs.len() - 1;
+        self.show_analysis(None, cx);
         self.sync_explorer(cx);
         self.schedule_save(cx);
     }
@@ -546,6 +600,7 @@ impl Workspace {
                 cx.notify();
             }
             QueryTabEvent::DatasetsChanged => this.explorer.update(cx, |e, cx| e.refresh_analysis(window, cx)),
+            QueryTabEvent::OpenDataset(relation) => this.explorer.update(cx, |e, cx| e.open_dataset(relation.clone(), window, cx)),
             QueryTabEvent::RunFailed(conn, why) => {
                 // Another session may still be open with the old password.
                 if omni_engine::is_auth_error(why) {
@@ -556,7 +611,17 @@ impl Workspace {
                 }
             }
             QueryTabEvent::SchemaChanged(conn) => this.explorer.update(cx, |e, cx| e.refresh(conn.clone(), window, cx)),
+            QueryTabEvent::CatalogLearned => this.explorer.update(cx, |e, cx| e.rebuild(cx)),
             QueryTabEvent::OpenHistory => this.open_history(window, cx),
+            QueryTabEvent::SaveToAnalysis => {
+                let item = {
+                    let t = tab.read(cx);
+                    Item::Query { title: t.title.clone(), sql: t.sql(cx), conn: t.connection() }
+                };
+                let preferred = this.analyses.last().map(|a| a.read(cx).id);
+                let saved = this.analysis_saved();
+                crate::analyses::add_to(this.engine.clone(), item, preferred, saved, window, cx);
+            }
             QueryTabEvent::ColumnComment => cx.notify(),
             QueryTabEvent::OpenFile { title, sql, path } => {
                 let conn = tab.read(cx).connection();
@@ -575,6 +640,86 @@ impl Workspace {
         // The status bar shows the cursor position of the active tab.
         self._subs.push(cx.observe(&tab, |_, _, cx| cx.notify()));
         self.tabs.push(tab);
+    }
+
+    /// After a dialog changed an analysis: the sidebar and the tabs follow.
+    fn analysis_saved(&self) -> crate::analyses::OnSaved {
+        let explorer = self.explorer.downgrade();
+        Rc::new(move |_, _, cx| {
+            explorer.update(cx, |e, cx| e.load_datasets(cx)).ok();
+        })
+    }
+
+    /// Opens an analysis in a tab, or shows the one already open.
+    fn open_analysis(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        let ix = match self.analyses.iter().position(|a| a.read(cx).id == id) {
+            Some(ix) => ix,
+            None => {
+                self.add_analysis(id, window, cx);
+                self.analyses.len() - 1
+            }
+        };
+        self.show_analysis(Some(ix), cx);
+        self.focus_active(window, cx);
+    }
+
+    fn add_analysis(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        let view = cx.new(|_| AnalysisView::new(self.engine.clone(), id));
+        self._subs.push(cx.subscribe_in(&view, window, |this, view, event: &AnalysisEvent, window, cx| match event {
+            AnalysisEvent::Changed => this.explorer.update(cx, |e, cx| e.load_datasets(cx)),
+            AnalysisEvent::DatasetsChanged => this.explorer.update(cx, |e, cx| e.refresh_analysis(window, cx)),
+            AnalysisEvent::OpenQuery { title, sql, conn } => {
+                let conn = conn.clone().filter(|c| this.engine.connection(c).is_some());
+                this.add_tab(title.clone(), conn, sql.clone(), window, cx);
+                this.focus_active(window, cx);
+            }
+            AnalysisEvent::NewQuery => {
+                let conn = this.engine.local_analysis_connection(t("Local analysis")).ok().map(|c| c.id);
+                let title = this.next_title(cx);
+                this.add_tab(title, conn, String::new(), window, cx);
+                this.focus_active(window, cx);
+            }
+            AnalysisEvent::OpenDataset(relation) => this.explorer.update(cx, |e, cx| e.open_dataset(relation.clone(), window, cx)),
+            AnalysisEvent::AddFile => {
+                let id = view.read(cx).id;
+                this.explorer.update(cx, |e, cx| e.import_file(Some(id), window, cx));
+            }
+        }));
+        self._subs.push(cx.observe(&view, |_, _, cx| cx.notify()));
+        self.analyses.push(view);
+    }
+
+    fn show_analysis(&mut self, ix: Option<usize>, cx: &mut Context<Self>) {
+        self.analysis = ix;
+        let open = OpenAnalyses {
+            ids: self.analyses.iter().map(|a| a.read(cx).id).collect(),
+            shown: ix.and_then(|ix| self.analyses.get(ix)).map(|a| a.read(cx).id),
+        };
+        if let Err(e) = self.engine.store().set_setting(OPEN_ANALYSES, &open) {
+            tracing::warn!("saving the open analyses: {e:#}");
+        }
+        cx.notify();
+    }
+
+    fn close_analysis(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if ix >= self.analyses.len() {
+            return;
+        }
+        self.analyses.remove(ix);
+        let shown = self.analysis.filter(|shown| *shown != ix).map(|shown| if shown > ix { shown - 1 } else { shown });
+        self.show_analysis(shown, cx);
+        self.focus_active(window, cx);
+    }
+
+    /// The sidebar read the analyses again: the tabs follow, and those of
+    /// deleted ones close.
+    fn reload_analyses(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for ix in (0..self.analyses.len()).rev() {
+            if !self.analyses[ix].clone().update(cx, |a, cx| a.reload(cx)) {
+                self.close_analysis(ix, window, cx);
+            }
+        }
+        cx.notify();
     }
 
     fn open_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -647,7 +792,7 @@ impl Workspace {
             self.engine.close_session(&conn, &id);
         }
         if self.tabs.is_empty() {
-            let conn = self.engine.connections().first().map(|c| c.id.clone());
+            let conn = default_connection(&self.engine);
             self.add_tab(tr!("Query {number}", number = 1), conn, String::new(), window, cx);
         }
         self.active = self.active.min(self.tabs.len() - 1);
@@ -666,6 +811,7 @@ impl Workspace {
         let ix = ix.min(self.tabs.len());
         self.tabs.insert(ix, tab);
         self.active = ix;
+        self.show_analysis(None, cx);
         self.sync_explorer(cx);
         self.schedule_save(cx);
         self.focus_active(window, cx);
@@ -710,17 +856,33 @@ impl Workspace {
     }
 
     fn close_tab(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_tab_at(self.active, window, cx);
+        match self.analysis {
+            Some(ix) => self.close_analysis(ix, window, cx),
+            None => self.close_tab_at(self.active, window, cx),
+        }
     }
 
     fn next_tab(&mut self, _: &NextTab, window: &mut Window, cx: &mut Context<Self>) {
-        self.active = (self.active + 1) % self.tabs.len().max(1);
+        // The query tabs, then the analyses.
+        match self.analysis {
+            Some(ix) if ix + 1 < self.analyses.len() => self.show_analysis(Some(ix + 1), cx),
+            Some(_) => {
+                self.active = 0;
+                self.show_analysis(None, cx);
+            }
+            None if self.active + 1 >= self.tabs.len() && !self.analyses.is_empty() => self.show_analysis(Some(0), cx),
+            None => self.active = (self.active + 1) % self.tabs.len().max(1),
+        }
         self.sync_explorer(cx);
         self.focus_active(window, cx);
         cx.notify();
     }
 
     fn focus_active(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.analysis.is_some() {
+            self.focus.focus(window, cx);
+            return;
+        }
         if let Some(t) = self.tabs.get(self.active) {
             t.update(cx, |t, cx| t.focus_editor(window, cx));
         }
@@ -924,7 +1086,21 @@ impl Workspace {
                 self.sync_explorer(cx);
                 self.focus_active(window, cx);
             }
+            ExplorerEvent::ShowRows { conn, title, sql } => {
+                self.add_tab(title.clone(), Some(conn.clone()), sql.clone(), window, cx);
+                self.focus_active(window, cx);
+                if let Some(tab) = self.tabs.get(self.active) {
+                    tab.update(cx, |t, cx| t.run_all(&RunAll, window, cx));
+                }
+            }
             ExplorerEvent::NewConnection => self.open_connection_dialog(None, Mode::New, window, cx),
+            ExplorerEvent::OpenAnalysis(id) => self.open_analysis(*id, window, cx),
+            ExplorerEvent::OpenSavedQuery { title, sql, conn } => {
+                let conn = conn.clone().filter(|c| self.engine.connection(c).is_some());
+                self.add_tab(title.clone(), conn, sql.clone(), window, cx);
+                self.focus_active(window, cx);
+            }
+            ExplorerEvent::AnalysesLoaded => self.reload_analyses(window, cx),
             ExplorerEvent::InsertText(text) => {
                 if let Some(tab) = self.tabs.get(self.active) {
                     tab.update(cx, |t, cx| t.insert_at_cursor(text.clone(), window, cx));
@@ -1164,16 +1340,17 @@ impl Workspace {
     fn render_tabs(&self, active: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let amber = crate::chrome::amber();
-        let shown = Some((active, self.tabs.len()));
+        let position = self.analysis.map_or(active, |ix| self.tabs.len() + ix);
+        let shown = Some((position, self.tabs.len() + self.analyses.len()));
         if self.revealed.replace(shown) != shown {
-            self.tab_scroll.scroll_to_item(active);
+            self.tab_scroll.scroll_to_item(position);
         }
         let renaming = self.renaming.as_ref().map(|(i, input, _)| (*i, input.clone()));
-        let count = self.tabs.len();
+        let count = self.tabs.len() + self.analyses.len();
         let tabs = self.tabs.iter().enumerate().map(|(i, t)| {
             let t = t.read(cx);
             let conn = t.connection().and_then(|id| self.engine.connection(&id));
-            let selected = i == active;
+            let selected = i == active && self.analysis.is_none();
             let subtitle = crate::chrome::tab_subtitle(conn.as_ref());
             // What a screen reader says; the unsaved mark is only a dot on screen.
             let spoken = if t.dirty(cx) { tr!("{tab}, {connection}, not saved", tab = t.title, connection = subtitle) } else { format!("{}, {subtitle}", t.title) };
@@ -1230,6 +1407,7 @@ impl Workspace {
                 )
                 .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                     this.active = i;
+                    this.show_analysis(None, cx);
                     this.sync_explorer(cx);
                     if event.click_count() >= 2 {
                         this.start_rename(i, window, cx);
@@ -1240,13 +1418,58 @@ impl Workspace {
                     cx.notify();
                 }))
         });
+        let queries = self.tabs.len();
+        let analyses = self.analyses.iter().enumerate().map(|(i, a)| {
+            let title = a.read(cx).title();
+            let selected = self.analysis == Some(i);
+            h_flex()
+                .id(("analysis-tab", i))
+                .role(Role::Tab)
+                .aria_label(tr!("{analysis}, analysis", analysis = title))
+                .aria_selected(selected)
+                .aria_position_in_set(queries + i + 1)
+                .aria_size_of_set(count)
+                .h_full()
+                .flex_shrink_0()
+                .pl_3()
+                .pr_1()
+                .gap_2()
+                .border_b_2()
+                .border_color(if selected { amber } else { transparent_black() })
+                .when(selected, |el| el.bg(theme.background))
+                .cursor_pointer()
+                .hover(|s| s.bg(theme.list_hover))
+                .child(Icon::new(Lucide::ChartPie).small().text_color(amber))
+                .child(
+                    v_flex()
+                        .max_w(px(200.))
+                        .child(div().text_sm().truncate().when(selected, |el| el.font_weight(FontWeight::SEMIBOLD)).child(title.clone()))
+                        .child(div().text_xs().text_color(theme.muted_foreground).child(t("Analysis"))),
+                )
+                .child(
+                    Button::new(("close-analysis", i))
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::Close)
+                        .tooltip(crate::i18n::t("Close (Ctrl+W)"))
+                        .accessibility_label(tr!("Close {tab}", tab = title))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.close_analysis(i, window, cx);
+                        })),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.show_analysis(Some(i), cx);
+                    this.focus_active(window, cx);
+                }))
+        }).collect::<Vec<_>>();
         h_flex()
             .h(px(46.))
             .flex_shrink_0()
             .bg(theme.title_bar)
             .border_b_1()
             .border_color(theme.border)
-            .child(h_flex().id("query-tabs").role(Role::TabList).aria_label(t("Open queries")).h_full().min_w_0().overflow_x_scroll().track_scroll(&self.tab_scroll).children(tabs))
+            .child(h_flex().id("query-tabs").role(Role::TabList).aria_label(t("Open queries")).h_full().min_w_0().overflow_x_scroll().track_scroll(&self.tab_scroll).children(tabs).children(analyses))
             .child(
                 div().px_1().child(
                     Button::new("new-tab")
@@ -1282,7 +1505,7 @@ impl Workspace {
         let theme = cx.theme().clone();
         let conn = self.active_connection(cx);
         let comment = self.tabs.get(self.active).and_then(|t| t.read(cx).column_comment.clone());
-        let line_col = self.tabs.get(self.active).map(|t| t.read(cx).line_col(cx));
+        let line_col = self.tabs.get(self.active).filter(|_| self.analysis.is_none()).map(|t| t.read(cx).line_col(cx));
         // Connections that run on the local DuckDB engine show its memory limit.
         let analysis = conn.as_ref().is_some_and(|c| matches!(c.dialect, Dialect::DuckDb | Dialect::S3 | Dialect::MongoDb));
         let memory = analysis.then(|| {
@@ -1347,7 +1570,7 @@ impl Workspace {
 impl Workspace {
     /// The status bar's update button: offered, downloading or failed.
     fn render_update(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let portable = crate::update::is_portable();
+        let by_hand = crate::update::by_hand();
         Some(match &self.update {
             UpdateState::None => return None,
             UpdateState::Available(u) => {
@@ -1357,7 +1580,7 @@ impl Workspace {
                     .primary()
                     .xsmall()
                     .label(format!("{}{channel}", tr!("Update to {version}", version = u.version)))
-                    .tooltip(if portable {
+                    .tooltip(if by_hand {
                         t("Open the release page to download the new version")
                     } else {
                         t("Download, verify and install the new version; omni-sql closes and opens again")
@@ -1383,7 +1606,10 @@ impl Workspace {
     /// editor.
     pub fn render_editor_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let active = self.active.min(self.tabs.len().saturating_sub(1));
-        let editor = self.tabs.get(active).cloned().map(|t| t.update(cx, |t, cx| t.render_editor_pane(window, cx)));
+        let editor = match self.analysis.and_then(|ix| self.analyses.get(ix).cloned()) {
+            Some(a) => Some(a.update(cx, |a, cx| a.render_main(cx))),
+            None => self.tabs.get(active).cloned().map(|t| t.update(cx, |t, cx| t.render_editor_pane(window, cx))),
+        };
         v_flex()
             .size_full()
             .child(self.render_tabs(active, cx))
@@ -1391,10 +1617,13 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The results panel: the active tab's results.
+    /// The results panel: the active tab's results, or the analysis's data.
     pub fn render_results_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let active = self.active.min(self.tabs.len().saturating_sub(1));
-        let results = self.tabs.get(active).cloned().map(|t| t.update(cx, |t, cx| t.render_results_pane(window, cx)));
+        let results = match self.analysis.and_then(|ix| self.analyses.get(ix).cloned()) {
+            Some(a) => Some(a.update(cx, |a, cx| a.render_data(cx))),
+            None => self.tabs.get(active).cloned().map(|t| t.update(cx, |t, cx| t.render_results_pane(window, cx))),
+        };
         div().size_full().children(results).into_any_element()
     }
 }

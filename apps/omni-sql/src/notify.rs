@@ -23,9 +23,23 @@ pub fn desktop(title: &str, body: &str, window: &mut Window, cx: &App) {
         let mut note = notify_rust::Notification::new();
         note.appname("omni-sql").summary(&title).body(&body);
         // Without an identity of its own Windows shows it as PowerShell's.
+        // The Store version has the package's, and may use no other.
         #[cfg(windows)]
-        if register_identity() {
+        if let Some(family) = omni_core::paths::package_family() {
+            // The application's `Id` in distribution/msix/AppxManifest.xml.
+            note.app_id(&format!("{family}!App"));
+        } else if register_identity() {
             note.app_id(APP_ID);
+        }
+        // As omni-sql, with its icon; otherwise macOS shows it as Finder's.
+        #[cfg(target_os = "macos")]
+        {
+            static NAMED: std::sync::Once = std::sync::Once::new();
+            NAMED.call_once(|| {
+                if let Err(e) = notify_rust::set_application("dev.omnisql") {
+                    tracing::warn!("notifications without the app's name: {e}");
+                }
+            });
         }
         match note.show() {
             Ok(_) => tracing::info!("desktop notification shown: {title}"),
@@ -51,6 +65,23 @@ fn register_identity() -> bool {
     let (key, name, value) = (wide(&format!("Software\\Classes\\AppUserModelId\\{APP_ID}")), wide("DisplayName"), wide("omni-sql"));
     // SAFETY: the strings end with a null and outlive the call; the size counts it.
     unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), REG_SZ, value.as_ptr(), (value.len() * 2) as u32) == 0 }
+}
+
+/// In-window notice with a button that opens what it tells about.
+pub fn with_open(message: String, open: impl Fn(&mut Window, &mut App) + 'static, window: &mut Window, cx: &mut App) {
+    use gpui_kit::component::button::{Button, ButtonVariants as _};
+    use gpui_kit::component::notification::Notification;
+    use gpui_kit::component::{h_flex, v_flex, Sizable as _, WindowExt as _};
+    let open = std::rc::Rc::new(open);
+    let note = Notification::new().autohide(true).content(move |_, _, _| {
+        let open = open.clone();
+        v_flex()
+            .gap_2()
+            .child(message.clone())
+            .child(h_flex().child(Button::new("notice-open").xsmall().primary().label(t("Open")).on_click(move |_, window, cx| open(window, cx))))
+            .into_any_element()
+    });
+    window.push_notification(note, cx);
 }
 
 /// In-window notice that a file was written, with buttons to open it in its

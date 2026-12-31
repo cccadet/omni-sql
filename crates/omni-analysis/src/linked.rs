@@ -993,7 +993,7 @@ let rows = self.stream_linked(reader, &staging, &plan.columns, connection_id, &q
         let mut rows = 0_usize;
         let mut bytes = 0_usize;
         for query in queries {
-            let complete = self.with_source_stream(operation_id, connection_id, query, |stream| {
+            let complete = self.with_source_stream(operation_id, connection_id, query, false, |stream| {
                 if stream.schema.fields().len() != columns.len() {
                     return Err("linked table returned unexpected columns".to_string());
                 }
@@ -1113,6 +1113,7 @@ mod tests {
             retained_target: None, scanned_rows: 0, source_total: None, source_connection_id: Some("oracle".into()),
             source_sql: Some("SELECT * FROM \"DW\".\"DIM_DOCUMENTO\"".into()), source_uri: None, source_started_at_ms: None,
             source_finished_at_ms: None, linked: true, source_dialect: Some("oracle".into()),
+ source_options: None,
         }
     }
 

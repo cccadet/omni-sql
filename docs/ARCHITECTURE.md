@@ -10,7 +10,7 @@ the migration from the previous Tauri/React/Node app are in
 ```mermaid
 flowchart LR
   UI[GPUI window\napps/omni-sql] -->|futures and events| Engine[omni-engine\nTokio runtime]
-  Engine --> Drivers[omni-drivers\nPostgres, MySQL/MariaDB, SQL Server,\nOracle, SQLite, ODBC, Flight SQL, MongoDB,\nBigQuery, Snowflake, ClickHouse, Trino,\nCassandra, SAP HANA, Db2]
+  Engine --> Drivers[omni-drivers\nPostgres, MySQL/MariaDB, SQL Server,\nOracle, SQLite, ODBC, Flight SQL, MongoDB,\nBigQuery, Snowflake, Firestore, ClickHouse, Trino,\nCassandra, SAP HANA, Db2]
   Engine -->|stdio JSON lines, on demand| JVM[JVM\nservices/jvm-sidecar\nJDBC only]
   Engine --> Analysis[omni-analysis\nDuckDB local.duckdb, S3, DuckLake]
   Engine --> Store[(omni-store\nomni-sql.db + OS keyring)]

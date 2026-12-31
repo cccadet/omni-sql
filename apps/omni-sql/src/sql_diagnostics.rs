@@ -144,7 +144,7 @@ impl CodeActionProvider for ConvertAction {
                     v_flex()
                         .gap_1()
                         .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(label.to_string()))
-                        .child(div().p_2().rounded_md().bg(cx.theme().secondary).font_family("monospace").text_sm().child(text.to_string()))
+                        .child(div().p_2().rounded_md().bg(cx.theme().secondary).font_family(cx.theme().mono_font_family.clone()).text_sm().child(text.to_string()))
                 };
                 dialog
                     .title(title.clone())

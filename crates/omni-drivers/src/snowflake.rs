@@ -1103,7 +1103,7 @@ impl Connection for SnowflakeConnection {
                 continue;
             }
             let kind = if kind.contains("VIEW") { RelationKind::View } else { RelationKind::Table };
-            found.insert((schema, name.clone()), RelationMeta { name, kind, description: some(comment), columns: vec![], constraints: vec![] });
+            found.insert((schema, name.clone()), RelationMeta { name, kind, description: some(comment), columns: vec![], constraints: vec![], stats: None });
         }
         for [schema, table, name, data_type, length, precision, scale, nullable, default, comment] in columns?.pick(["s", "t", "n", "d", "l", "p", "e", "y", "v", "c"]) {
             let Some(relation) = found.get_mut(&(schema, table)) else { continue };

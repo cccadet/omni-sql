@@ -31,17 +31,29 @@ AI client ──HTTP 127.0.0.1:41922/mcp + Bearer token────────�
 | `getLatestSqlExecutionError` | Latest execution error in the active tab |
 | `proposeSqlEdit` | Before/after proposal that you apply or reject in the desktop; stale proposals are rejected |
 | `executeSql` | Runs SQL after desktop approval; accepts `sql`, `limit` (default 100, max 1,000) and a suggested `connectionId`, and returns the `connectionId` actually used, columns, rows, timing, affected count and `truncated`/`rowsMoreAvailable`, capped at 256 KiB |
+| `importFile` | Copies a local CSV, TSV, Excel (`.xlsx`), Parquet or JSON file into Local analysis after desktop approval; accepts `path`, `name`, `delimiter` (CSV) and `sheet`, `range`, `header` (Excel), and `analysisId` |
+| `importQueryResult` | Copies the rows of one read-only query into Local analysis after desktop approval; accepts `connectionId`, `sql`, `name` and `analysisId` |
+| `listAnalyses` | The [analyses](LOCAL-ANALYSIS.md#analyses) kept in the app, the last one changed first (up to 50); accepts `search`, over titles, notes and saved SQL |
+| `getAnalysis` | One analysis: notes, datasets with their source and `copiedAt`, and saved SQL; accepts `analysisId` |
+| `saveAnalysis` | Creates an analysis; accepts `title` and `notes`. With an existing title it returns that analysis unchanged |
+| `saveAnalysisQuery` | Keeps SQL in an analysis without running it; accepts `analysisId`, `title`, `sql`, `notes` and `connectionId` (default: Local analysis) |
+
+Both imports return the `relation` to query, the `connectionId` of Local analysis,
+`rowCount`, `coverage` (`complete` or `truncated`), the columns and the first five
+rows.
 
 Every tool declares an output schema, so clients receive typed
-`structuredContent`, and annotations: only `proposeSqlEdit` and `executeSql`
-are not read-only, and only `executeSql` is marked destructive. A failed call
+`structuredContent`, and annotations: only `proposeSqlEdit`, `executeSql`,
+`importFile`, `importQueryResult`, `saveAnalysis` and `saveAnalysisQuery` are not
+read-only, and only `executeSql` is
+marked destructive. A failed call
 returns `isError` with `{"code", "message"}` (`invalid`, `rejected`,
 `read_only`, `unavailable`, `timeout`, `stale`, `backend_error`).
 
 ### Skills
 
 Clients that support the MCP Skills extension (`io.modelcontextprotocol/skills`,
-for example Claude Code and VS Code) also get four skills that teach complete
+for example Claude Code and VS Code) also get five skills that teach complete
 workflows with these tools. They are plain instructions bundled with the app
 (`crates/omni-mcp/skills`); clients list their names and load a skill only when
 they use it.
@@ -52,6 +64,7 @@ they use it.
 | `fix-failed-query` | Latest error → active SQL → schema check → validated fix proposed with `proposeSqlEdit` |
 | `optimize-query` | Read the plan per dialect, compare with indexes, propose rewrites; index DDL only when asked |
 | `explore-schema` | Page through schemas, relations, columns and indexes without flooding the context |
+| `local-analysis` | Find or create an analysis, import files and query results into it, check types and coverage, join them in DuckDB, validate the totals and save the queries |
 
 Skills never contain credentials, connection details or data, and clients that
 do not support the extension simply ignore them.
@@ -72,10 +85,44 @@ instead. The dialog warns when the target is not the active connection, is a
 production environment, or the SQL is destructive, and disables **Run** when
 the chosen connection is read-only and the SQL is not.
 
-There are no tools to read stored credentials, connection endpoints, files, the
-shell or processes. SQL, schema names, metadata and permitted results returned
+There are no tools to read stored credentials, connection endpoints, the shell or
+processes. Files are read only by `importFile`, one at a time and after you approve
+its path (see [Importing data](#importing-data)). SQL, schema names, metadata and permitted results returned
 by the tools are visible to the connected client; use the integration only when
 that exposure is acceptable.
+
+## Importing data
+
+`importFile` and `importQueryResult` let an agent analyze files and join data from
+different connections in [Local analysis](LOCAL-ANALYSIS.md), without passing the
+rows through the conversation. They always show an approval window, whatever the
+approval mode of the connection:
+
+- **Files:** the window shows the full path, with links resolved, and that is the
+  file read. Only `.csv`, `.tsv`, `.xlsx`, `.parquet`, `.json`, `.jsonl` and
+  `.ndjson` are accepted. Network and device paths (`\\server\share`, `//server`) are
+  refused before they are opened.
+- **Queries:** a single read-only statement, even where the connection allows
+  writes, run on a separate session where the driver refuses writes when it can
+  (see below). All its rows are copied. MongoDB, Firestore and S3 results do not
+  stream, so about 10,000 rows are kept and `coverage` says `truncated`.
+
+An import only adds a dataset: it never replaces or deletes one, and it does not
+need write access to Local analysis. Setting **MCP access** to Off on the Local
+analysis connection refuses both tools.
+
+## Analyses
+
+An agent can create an [analysis](LOCAL-ANALYSIS.md#analyses), import data into it and
+save the queries that gave the answer, so that you, or a later conversation, can
+find them. Creating an analysis and saving a query need no approval: they run
+nothing, read no data, and never replace or delete what is there. The tab of the
+analysis says which queries an agent saved. Editing and deleting happen only in the
+app.
+
+Titles, notes and saved SQL are returned to the client. Queries saved for a
+connection whose MCP access is Off, or that was removed, are left out, and
+**MCP access** Off on the Local analysis connection refuses all four tools.
 
 ## Per-connection access
 
@@ -97,7 +144,7 @@ anywhere in the text, ignoring strings, comments and quoted identifiers.
 Side-effecting functions cannot be detected from text, so on PostgreSQL, MySQL
 and MariaDB the statement also runs inside a read-only transaction that is
 always rolled back, and on SQLite it runs on a connection opened read-only.
-On those three, and on BigQuery, Snowflake, ClickHouse, Trino, Cassandra, SAP HANA
+On those three, and on BigQuery, Snowflake, Firestore, ClickHouse, Trino, Cassandra, SAP HANA
 and Db2, it runs on a separate session where the driver refuses writes as well,
 including known functions with effects outside the transaction. TiDB and
 SingleStore have no read-only transaction: the driver's check is their only one.
@@ -129,7 +176,12 @@ Each connection with MCP access also has an **MCP approval** setting
 
 Destructive SQL (`DROP`, `TRUNCATE`, `DELETE`/`UPDATE` without `WHERE`, MongoDB
 deletes and updates without a filter) always shows the dialog, whatever the
-mode. Auto-approved runs appear in the MCP history marked as such.
+mode. So does a Firestore query that lacks its index or may read many documents,
+which Google bills: the dialog says why, and checks again when you choose another
+connection. The same settings as in the editor apply (**Warn before reading this
+many documents** and **Check indexes and size before large queries**); a client
+gets at most 1,000 rows, so with the default limit of 10,000 documents only a
+large `OFFSET` reaches the second warning. Auto-approved runs appear in the MCP history marked as such.
 
 **☰ → MCP server…**, or the MCP state in the status bar, opens the MCP panel: the
 local endpoint's state, the configuration for each client, the HTTP listener and,
@@ -218,7 +270,7 @@ STDIO without the app. It exists so registries and catalogs such as Glama can
 build the server and run introspection (`initialize`, `tools/list`) without a
 desktop. It is not a way to use omni-sql:
 
-- It lists the same nine tools with the same input/output schemas, annotations
+- It lists the same fifteen tools with the same input/output schemas, annotations
   and instructions as the app's server (both come from the same tool router).
 - Every tool call returns an `unavailable` error ("omni-sql desktop is not
   running") without doing anything; there is no engine, endpoint, token,
@@ -250,7 +302,7 @@ request or a proposed edit (**Settings → General → Desktop notifications**).
 ## Verifying the setup
 
 1. Open a connected SQL tab.
-2. From the client, list the nine tools and call `getActiveSql`.
+2. From the client, list the fifteen tools and call `getActiveSql`.
 3. Call `proposeSqlEdit` with, for example,
    `{"sql": "SELECT id, name FROM customers ORDER BY name;", "rationale": "Make the columns and order explicit."}`.
    The desktop shows the current and proposed SQL without changing the tab.

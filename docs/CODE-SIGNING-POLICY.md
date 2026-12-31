@@ -36,7 +36,7 @@ and go only to the databases and services you connect to.
 The app contacts other systems in these cases:
 
 - **Updates:** the Microsoft Store updates its own version, which makes no checks.
-  Every other Windows copy asks GitHub for the latest version shortly after
+  Every other copy asks GitHub for the latest version shortly after
   it starts and every 6 hours. The request carries the app's version and, like
   any web request, your IP address. An update is downloaded only when you choose
   it. To turn the check off, set the environment variable
@@ -56,7 +56,7 @@ stays on your computer unless you send it.
 ## Uninstalling
 
 Remove omni-sql in **Windows Settings → Apps**. For the portable copy, delete its
-folder. [Where data is stored](INSTALL.md#where-data-is-stored) lists the files
+folder; on macOS, delete the app. [Where data is stored](INSTALL.md#where-data-is-stored) lists the files
 the app keeps.
 
 ## Report a problem

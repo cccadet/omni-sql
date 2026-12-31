@@ -64,8 +64,9 @@ It all happens on your computer, and nothing is written to the source database.
 | <img src="docs/images/database-icons/cockroachdb.svg" width="18" height="18" alt="" /> CockroachDB <sup>beta</sup> | <img src="docs/images/database-icons/supabase.svg" width="18" height="18" alt="" /> Supabase <sup>beta</sup> | <img src="docs/images/database-icons/neon.svg" width="18" height="18" alt="" /> Neon <sup>beta</sup> | <img src="docs/images/database-icons/timescaledb.svg" width="18" height="18" alt="" /> TimescaleDB <sup>beta</sup> |
 | <img src="docs/images/database-icons/yugabytedb.svg" width="18" height="18" alt="" /> YugabyteDB <sup>beta</sup> | <img src="docs/images/database-icons/tidb.svg" width="18" height="18" alt="" /> TiDB <sup>beta</sup> | <img src="docs/images/database-icons/singlestore.svg" width="18" height="18" alt="" /> SingleStore <sup>beta</sup> | <img src="docs/images/database-icons/cassandra.svg" width="18" height="18" alt="" /> Cassandra <sup>beta</sup> |
 | <img src="docs/images/database-icons/scylladb.svg" width="18" height="18" alt="" /> ScyllaDB <sup>beta</sup> | <img src="docs/images/database-icons/hana.svg" width="18" height="18" alt="" /> SAP HANA <sup>beta</sup> | <img src="docs/images/database-icons/db2.svg" width="18" height="18" alt="" /> IBM Db2 <sup>beta</sup> | <img src="docs/images/database-icons/flightsql.svg" width="18" height="18" alt="" /> Arrow Flight SQL <sup>beta</sup> |
+| <img src="docs/images/database-icons/firestore.svg" width="18" height="18" alt="" /> Firestore <sup>beta</sup> | | | |
 
-CSV, JSON, Parquet and S3 work too, and other databases connect through JDBC or ODBC
+CSV, Excel, JSON, Parquet and S3 work too, and other databases connect through JDBC or ODBC
 (experimental). [What works in each one](docs/DATABASE-SUPPORT.md)
 
 ## Install
@@ -78,14 +79,15 @@ omni-sql runs on Windows 10 and 11 (x64). Choose one:
   from the latest release.
 
 WinGet, the installer and the zip are not code-signed yet, so Windows may warn about
-them. Upgrades and other systems are in the [installation guide](docs/INSTALL.md).
+them. There is also a [beta for macOS](docs/INSTALL.md#macos). Upgrades and other
+systems are in the [installation guide](docs/INSTALL.md).
 
 omni-sql is young: try it with development data before a database that matters.
 
 ## Your first query
 
-**From a file:** click **+** beside **Local analysis**, choose a CSV, and query it
-from a DuckDB connection.
+**From a file:** click **+** beside **Analyses**, import a CSV, and query it
+from the **Local analysis** connection.
 
 **From a database:** press **Ctrl+Alt+O**, create a connection, write SQL and press
 **Ctrl+Enter**.

@@ -7,13 +7,11 @@ first: see [Installation](INSTALL.md).
 
 You do not need a database to start.
 
-1. Click **+** beside **Local analysis**, at the bottom of the sidebar, and pick a
-   CSV, JSON or Parquet file. For CSV, check the preview and the delimiter, then
+1. Click **+** beside **Analyses**, at the bottom of the sidebar, choose to import a file and pick a
+   CSV, Excel, JSON or Parquet file. For CSV, check the preview and the delimiter, then
    choose **Import**.
-2. The file becomes a dataset listed under **Local analysis**.
-3. Create a DuckDB connection, only the first time: open the connection menu,
-   choose **New connection**, then **DuckDB**, and save. There is nothing to fill in.
-4. Click the dataset to open it in a tab, write a query and press **Ctrl+Enter**:
+2. The file becomes a dataset listed under **Analyses**.
+3. Click the dataset to open it in a tab, write a query and press **Ctrl+Enter**:
 
    ```sql
    SELECT region, count(*) AS orders, sum(total) AS revenue
@@ -22,8 +20,9 @@ You do not need a database to start.
    ORDER BY revenue DESC;
    ```
 
-Datasets persist across restarts. See [Local analysis](LOCAL-ANALYSIS.md) for
-exports and S3.
+Datasets persist across restarts. To keep the files and queries of a question
+together, create an [analysis](LOCAL-ANALYSIS.md#analyses). See
+[Local analysis](LOCAL-ANALYSIS.md) for exports and S3.
 
 ## Connect to a database
 
@@ -58,8 +57,8 @@ More in [SQL editor](SQL-EDITOR.md).
 ## Join a query result with a file
 
 After running a query, choose **Analyze locally → Copy into DuckDB…** and name the
-dataset. It appears under **Local analysis**, where you can join it with imported
-files in a tab of the DuckDB connection. The [database + CSV tutorial](demo/README.md) walks through
+dataset. It appears under **Analyses**, where you can join it with imported
+files in a tab of the **Local analysis** connection. The [database + CSV tutorial](demo/README.md) walks through
 a complete example.
 
 ## Next steps

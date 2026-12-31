@@ -89,6 +89,13 @@ services:
     mem_limit: 1g
     ports: ["127.0.0.1:8086:8080"]
 
+  firestore:
+    profiles: [firestore]
+    image: gcr.io/google.com/cloudsdktool/google-cloud-cli:596.0.2-emulators
+    command: gcloud emulators firestore start --host-port=0.0.0.0:8080 --project=test
+    mem_limit: 1g
+    ports: ["127.0.0.1:8087:8080"]
+
   clickhouse:
     profiles: [clickhouse]
     image: clickhouse/clickhouse-server:26.3.84.3-alpine
