@@ -17,7 +17,7 @@ Query your databases and join the results with files on your computer. A native 
 omni-sql is a SQL editor for people who write queries and need to work with what they return. It is a native Windows app, free and open source, and it needs no account.
 
 JOIN A QUERY RESULT WITH A FILE
-Your sales are in the database and the targets are in a CSV. Copy the result into the built-in DuckDB, import the file and join them with SQL. It happens on your computer, and nothing is written to the source database.
+Your sales are in the database and the targets are in a CSV. Copy the result into the built-in DuckDB, import the file and join them with SQL. It happens on your computer, and nothing is written to the source database. Group the data and the queries in an analysis, such as "Sales 2026", to find them later.
 
 WRITE SQL FASTER
 Completion knows your tables, columns, keys and types, and even the columns of a CTE. It runs on your computer, without AI. Preview a CTE without changing your query, format your SQL and see the execution plan.
@@ -52,6 +52,7 @@ One per line in Partner Center.
 ```text
 Completion for tables, columns, keys and CTE columns, without AI
 Join query results with CSV, Excel, JSON and Parquet files in the built-in DuckDB
+Analyses that keep the data and the queries of a question together
 Edit rows in the grid and review the changes before applying them
 Rewrite SQL from another database's syntax with a quick fix
 Preview a CTE without changing your query
@@ -98,7 +99,7 @@ Consulte seus bancos e combine os resultados com arquivos do seu computador. Edi
 O omni-sql é um editor SQL para quem escreve consultas e precisa trabalhar com o que elas retornam. É um aplicativo nativo para Windows, gratuito e de código aberto, e não exige conta.
 
 COMBINE O RESULTADO DE UMA CONSULTA COM UM ARQUIVO
-As vendas estão no banco e as metas, em um CSV. Copie o resultado para o DuckDB integrado, importe o arquivo e combine os dois com SQL. Tudo acontece no seu computador, e nada é gravado no banco de origem.
+As vendas estão no banco e as metas, em um CSV. Copie o resultado para o DuckDB integrado, importe o arquivo e combine os dois com SQL. Tudo acontece no seu computador, e nada é gravado no banco de origem. Agrupe os dados e as consultas em uma análise, como "Vendas 2026", para encontrá-los depois.
 
 ESCREVA SQL MAIS RÁPIDO
 O autocomplete conhece suas tabelas, colunas, chaves e tipos, e até as colunas de uma CTE. Ele roda no seu computador, sem IA. Veja o resultado de uma CTE sem mudar a consulta, formate o SQL e consulte o plano de execução.
@@ -131,6 +132,7 @@ O omni-sql está em estágio inicial: experimente primeiro com dados de desenvol
 ```text
 Autocomplete de tabelas, colunas, chaves e colunas de CTE, sem IA
 Combine resultados com arquivos CSV, Excel, JSON e Parquet no DuckDB integrado
+Análises que guardam juntos os dados e as consultas de um mesmo assunto
 Edite linhas na grade e revise as alterações antes de aplicar
 Adapte SQL escrito para outro banco com uma correção rápida
 Veja o resultado de uma CTE sem mudar a consulta
