@@ -4,15 +4,12 @@
 
 <h1 align="center">omni-sql</h1>
 
-<p align="center">面向 Windows 的原生 SQL IDE。自动补全了解你的数据库结构，<br />查询结果可以直接与本地文件关联分析。免费开源，无需注册账号。</p>
-
-```powershell
-winget install cccadet.omni-sql
-```
+<p align="center">面向 Windows 的原生 SQL IDE，另有 macOS 和 Linux 测试版。自动补全了解你的数据库结构，<br />查询结果可以直接与本地文件关联分析。免费开源，无需注册账号。</p>
 
 <p align="center">
   <a href="https://apps.microsoft.com/detail/9PF4NQLD6DF6"><strong>Microsoft Store</strong></a> ·
-  <a href="https://github.com/cccadet/omni-sql/releases/latest"><strong>下载 Windows 版</strong></a> ·
+  <a href="docs/INSTALL.md#macos"><strong>macOS</strong></a> (测试版) ·
+  <a href="docs/INSTALL.md#linux"><strong>Linux</strong></a> (测试版) ·
   <a href="https://cccadet.github.io/omni-sql/docs/">文档（英文）</a> ·
   <a href="#支持的数据库">支持的数据库</a>
 </p>
@@ -71,13 +68,17 @@ winget install cccadet.omni-sql
 
 ## 安装
 
-omni-sql 支持 Windows 10 和 11（x64）。任选一种方式：
+- **Windows 10 和 11（x64）：** 从 [Microsoft Store](https://apps.microsoft.com/detail/9PF4NQLD6DF6) 安装，由 Microsoft 签名并负责更新。
+- **macOS 12 或更高版本（测试版）：** 适用于 Apple 芯片或 Intel 的[磁盘映像](docs/INSTALL.md#macos)。
+- **Ubuntu 22.04 或更高版本、Debian 12（x64，测试版）：** [`.deb` 软件包](docs/INSTALL.md#linux)。
 
-- **[Microsoft Store](https://apps.microsoft.com/detail/9PF4NQLD6DF6)：** 由 Microsoft 签名并负责更新。
-- **WinGet：** 使用上面的命令。
-- **[安装程序或便携版 zip](https://github.com/cccadet/omni-sql/releases/latest)：** 从最新版本下载。
+在 Windows 上，也可以使用[安装程序或便携版 zip](https://github.com/cccadet/omni-sql/releases/latest)，或通过 WinGet 安装：
 
-WinGet、安装程序和 zip 目前没有代码签名，Windows 可能会显示警告。另有 [macOS](docs/INSTALL.md#macos) 和 [Linux](docs/INSTALL.md#linux) 测试版。升级的说明见[安装指南](docs/INSTALL.md)。
+```powershell
+winget install cccadet.omni-sql
+```
+
+这三种方式目前没有代码签名，Windows 可能会显示警告。升级的说明见[安装指南](docs/INSTALL.md)。
 
 omni-sql 仍处于早期阶段：请先使用开发数据试用，再连接重要的数据库。
 

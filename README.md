@@ -4,15 +4,12 @@
 
 <h1 align="center">omni-sql</h1>
 
-<p align="center">A native SQL IDE for Windows. Write queries with completion that knows your schema,<br />and join the results with files on your computer. Free and open source, no account.</p>
-
-```powershell
-winget install cccadet.omni-sql
-```
+<p align="center">A native SQL IDE for Windows, with macOS and Linux in beta. Write queries with completion that knows your schema,<br />and join the results with files on your computer. Free and open source, no account.</p>
 
 <p align="center">
   <a href="https://apps.microsoft.com/detail/9PF4NQLD6DF6"><strong>Microsoft Store</strong></a> ·
-  <a href="https://github.com/cccadet/omni-sql/releases/latest"><strong>Download for Windows</strong></a> ·
+  <a href="docs/INSTALL.md#macos"><strong>macOS</strong></a> (beta) ·
+  <a href="docs/INSTALL.md#linux"><strong>Linux</strong></a> (beta) ·
   <a href="https://cccadet.github.io/omni-sql/docs/">Documentation</a> ·
   <a href="#databases">Databases</a>
 </p>
@@ -71,16 +68,20 @@ CSV, Excel, JSON, Parquet and S3 work too, and other databases connect through J
 
 ## Install
 
-omni-sql runs on Windows 10 and 11 (x64). Choose one:
+- **Windows 10 and 11 (x64):** get it from the [Microsoft Store](https://apps.microsoft.com/detail/9PF4NQLD6DF6).
+  Microsoft signs it and keeps it up to date.
+- **macOS 12 or later (beta):** a [disk image](docs/INSTALL.md#macos) for Apple silicon or Intel.
+- **Ubuntu 22.04 or later and Debian 12 (x64, beta):** a [`.deb` package](docs/INSTALL.md#linux).
 
-- **[Microsoft Store](https://apps.microsoft.com/detail/9PF4NQLD6DF6):** signed by Microsoft, which also updates it.
-- **WinGet:** the command above.
-- **[Installer or portable zip](https://github.com/cccadet/omni-sql/releases/latest):**
-  from the latest release.
+On Windows you can also use the [installer or the portable zip](https://github.com/cccadet/omni-sql/releases/latest),
+or WinGet:
 
-WinGet, the installer and the zip are not code-signed yet, so Windows may warn about
-them. There are also betas for [macOS](docs/INSTALL.md#macos) and
-[Linux](docs/INSTALL.md#linux). Upgrades are in the [installation guide](docs/INSTALL.md).
+```powershell
+winget install cccadet.omni-sql
+```
+
+These three are not code-signed yet, so Windows may warn about them. Upgrades are in the
+[installation guide](docs/INSTALL.md).
 
 omni-sql is young: try it with development data before a database that matters.
 
