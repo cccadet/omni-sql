@@ -77,7 +77,7 @@ omni-sql 支持 Windows 10 和 11（x64）。任选一种方式：
 - **WinGet：** 使用上面的命令。
 - **[安装程序或便携版 zip](https://github.com/cccadet/omni-sql/releases/latest)：** 从最新版本下载。
 
-WinGet、安装程序和 zip 目前没有代码签名，Windows 可能会显示警告。另有 [macOS 测试版](docs/INSTALL.md#macos)。升级和其他系统的说明见[安装指南](docs/INSTALL.md)。
+WinGet、安装程序和 zip 目前没有代码签名，Windows 可能会显示警告。另有 [macOS](docs/INSTALL.md#macos) 和 [Linux](docs/INSTALL.md#linux) 测试版。升级的说明见[安装指南](docs/INSTALL.md)。
 
 omni-sql 仍处于早期阶段：请先使用开发数据试用，再连接重要的数据库。
 

@@ -1174,6 +1174,11 @@ impl DataEngine {
         Ok(dataset)
     }
 
+    /// Whether any workspace has datasets.
+    pub fn has_datasets(&self) -> Result<bool, String> {
+        Ok(!self.lock()?.datasets.is_empty())
+    }
+
     pub fn list_datasets(&self, workspace_id: &str) -> Result<Vec<DatasetRef>, String> {
         validate_workspace_id(workspace_id)?;
         let inner = self.lock()?;

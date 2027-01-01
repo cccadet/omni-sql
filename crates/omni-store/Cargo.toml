@@ -13,6 +13,7 @@ serde.workspace = true
 serde_json.workspace = true
 dirs.workspace = true
 parking_lot.workspace = true
+tracing.workspace = true
 rusqlite = { version = "0.44", features = ["bundled"] }
 keyring = "4.2"
 chrono.workspace = true

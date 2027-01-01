@@ -16,6 +16,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
 pub mod analyses;
+pub mod installed;
 pub mod local_storage;
 pub mod transfer;
 pub mod secrets;

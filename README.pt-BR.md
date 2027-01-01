@@ -79,9 +79,8 @@ O omni-sql funciona no Windows 10 e 11 (x64). Escolha uma opção:
   na versão mais recente.
 
 O WinGet, o instalador e o zip ainda não têm assinatura digital, então o Windows pode
-exibir um aviso. Há também uma [versão beta para macOS](docs/INSTALL.md#macos).
-Atualizações e outros sistemas estão no
-[guia de instalação](docs/INSTALL.md).
+exibir um aviso. Há também versões beta para [macOS](docs/INSTALL.md#macos) e
+[Linux](docs/INSTALL.md#linux). As atualizações estão no [guia de instalação](docs/INSTALL.md).
 
 O omni-sql é recente: experimente com dados de desenvolvimento antes de usar em um
 banco importante.

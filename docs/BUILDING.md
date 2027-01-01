@@ -10,9 +10,16 @@
 - macOS: Xcode's command line tools and unixODBC (`brew install unixodbc`).
   On Intel, also set `MACOSX_DEPLOYMENT_TARGET=12.0`: the SQL Server driver does
   not build for the older macOS that Rust assumes there.
-- Linux: a C/C++ toolchain and `unixodbc-dev` for the core crates. The GPUI
-  window has not been built on Linux in this repository yet; its system
-  packages (X11/Wayland, Vulkan, fontconfig) still have to be listed here.
+- Linux (Debian or Ubuntu names):
+
+  ```bash
+  sudo apt install build-essential clang cmake pkg-config unixodbc-dev libssl-dev \
+    libdbus-1-dev libfontconfig-dev libfreetype-dev libxkbcommon-dev \
+    libxkbcommon-x11-dev libx11-xcb-dev libxcb1-dev libwayland-dev
+  ```
+
+  The core crates need only the C/C++ toolchain and `unixodbc-dev`. To run the
+  window: `libvulkan1` and a Vulkan driver (`mesa-vulkan-drivers`).
 - Java 21+ only to build the JDBC bridge (`services/jvm-sidecar`) and to use
   JDBC connections.
 
@@ -69,7 +76,7 @@ installed previous version as its updater would.
 ### Microsoft Store package
 
 ```powershell
-./scripts/package-msix.ps1 -Version 0.31.0
+./scripts/package-msix.ps1 -Version 1.0.0
 ```
 
 It makes `target/package/store/omni-sql_<version>_x64-store.msix` from the files
@@ -98,6 +105,26 @@ The second script installs the app into a temporary folder, with its own data,
 and checks its libraries, the JRE, the window and MCP. It opens the window for a
 few seconds.
 
+## Linux package
+
+On Ubuntu 22.04, because the package needs the glibc of the system that builds it
+or a later one:
+
+```bash
+bash scripts/package-linux.sh 1.0.0
+docker run --rm -v "$PWD:/src" -w /src ubuntu:24.04 bash scripts/test-linux-package.sh \
+  target/package/out/omni-sql_1.0.0_amd64.deb 1.0.0 shots
+```
+
+The first script writes `target/package/out/omni-sql_<version>_amd64.deb`: the app,
+DuckDB's official library, the JDBC jar and the Temurin JRE pinned in
+`distribution/linux/dependencies.json`, in `/usr/lib/omni-sql`. It needs Java 21,
+`jq` and PowerShell. The package has the previous app's name, so it replaces it.
+
+The second installs the package on a throwaway system (over a previous package, given
+as a fourth argument) and checks its libraries, the JRE, the window on X11 and on
+Wayland, MCP and the removal.
+
 ## Updates
 
 The app checks `releases/latest/download/latest.json` 10 seconds after
@@ -108,15 +135,15 @@ in the status bar; it downloads the installer, checks its minisign signature
 against the key built into the app and runs it with `/P /UPDATE /R`. The
 manifest format, the key and the installer flags are the previous (Tauri)
 app's, so v0.28 installs update to the native app. The Microsoft Store updates its
-own version, which makes no checks. On macOS the button opens the release page:
-the manifest has no macOS entry, so v0.28 there stays on its version.
+own version, which makes no checks. On macOS and Linux the button opens the release page:
+the manifest has no entry for them, so v0.28 there stays on its version.
 
 ## Releases
 
 `.github/workflows/release.yml`, apart from CI, on a tag:
 
-The macOS app is built and tested for both processors in the same workflow, and
-a release needs it as much as the Windows installer.
+The macOS app, for both processors, and the Linux package are built and tested in
+the same workflow, and a release needs them as much as the Windows installer.
 
 - `vX.Y.Z`: waits for ci.yml to succeed on `main` for the tagged commit,
   builds and tests the installer (also as an update over v0.28.0), signs it

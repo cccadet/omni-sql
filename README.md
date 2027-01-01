@@ -79,8 +79,8 @@ omni-sql runs on Windows 10 and 11 (x64). Choose one:
   from the latest release.
 
 WinGet, the installer and the zip are not code-signed yet, so Windows may warn about
-them. There is also a [beta for macOS](docs/INSTALL.md#macos). Upgrades and other
-systems are in the [installation guide](docs/INSTALL.md).
+them. There are also betas for [macOS](docs/INSTALL.md#macos) and
+[Linux](docs/INSTALL.md#linux). Upgrades are in the [installation guide](docs/INSTALL.md).
 
 omni-sql is young: try it with development data before a database that matters.
 

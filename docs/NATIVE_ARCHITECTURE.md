@@ -531,6 +531,11 @@ Para o fim:
     certificado da Apple nem notarização; a atualização abre a página da
     versão. unixODBC compilado do fonte e a biblioteca oficial do DuckDB vão
     dentro do app.
+    **App no Linux (2026-12-31):** pacote `.deb` x64, pedido pelo usuário para
+    a 1.0.0 (`scripts/package-linux.sh`, testado pelo
+    `scripts/test-linux-package.sh` no `release.yml` em Ubuntu 22.04 e 24.04 e
+    Debian 12, em X11 e Wayland). Compilado no Ubuntu 22.04 por causa da glibc;
+    a atualização abre a página da versão.
 ## Ordem das etapas pendentes
 
 Decidida pelo usuário em 2026-12-16: o layout fica por último; o teste de
@@ -597,11 +602,12 @@ na v0.28.0 (app Tauri); a `develop` contém o `main` inteiro
    napi-rs no app Tauri), e tags publicadas não se reescrevem. O beta do
    Flight foi abandonado e o PR #80 fechado. O Flight SQL voltou ao app
    nativo em 2026-12-23, como driver (ver RUST_MIGRATION.md).
-5. Versão `0.30.0` e `docs/releases/v0.30.0.md` (link de comparação
-   `v0.28.0...v0.30.0`).
+5. Versão `1.0.0` e `docs/releases/v1.0.0.md` (link de comparação
+   `v0.28.0...v1.0.0`). Decidido pelo usuário em 2026-12-31: a versão estável sai
+   como 1.0.0, e não 0.30.0, e as seguintes são 1.x.x.
 6. PR `develop` → `main` com **merge commit** (não squash, para manter
    o histórico). Esperar o CI do `main` (integração com bancos reais) verde.
-7. Tag `v0.30.0` no merge commit, no mesmo dia do merge (entre os dois, o
+7. Tag `v1.0.0` no merge commit, no mesmo dia do merge (entre os dois, o
    site já descreve o app nativo e o download ainda é o Tauri).
 8. Depois: Glama no novo Dockerfile (item 20) e conferir a atualização
    automática a partir da v0.28.
