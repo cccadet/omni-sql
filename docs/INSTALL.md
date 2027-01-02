@@ -1,8 +1,7 @@
 # Installation
 
 omni-sql is packaged for **Windows 10/11 x64** and, in beta, for
-[macOS](#macos) and [Linux](#linux). On Windows, get it from the
-[Microsoft Store](https://apps.microsoft.com/detail/9PF4NQLD6DF6), or with
+[macOS](#macos) and [Linux](#linux). On Windows, the quickest way is
 [WinGet](https://learn.microsoft.com/windows/package-manager/winget/):
 
 ```powershell
@@ -19,6 +18,8 @@ client. Generic JDBC and ODBC connections still need their database drivers
 (see [Database support](DATABASE-SUPPORT.md)).
 
 ## Microsoft Store
+
+**Coming soon:** the Store version is waiting for Microsoft's approval.
 
 Microsoft signs this version, so Windows does not warn about it, and the Store
 updates it. It has no beta versions.
