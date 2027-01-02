@@ -10,8 +10,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::{Result, anyhow, bail};
 use async_trait::async_trait;
-#[allow(deprecated)] // ColumnarDynBuffer has no typed text views yet.
-use odbc_api::buffers::{BufferDesc, ColumnarAnyBuffer};
+use odbc_api::buffers::{BufferDesc, ColumnarDynBuffer};
 use odbc_api::{ConnectionOptions, Cursor, DataType, Environment};
 use omni_core::{
     CancellationToken, ColumnMeta, ConnectParams, Connection, DefinitionKind, Driver, IndexMeta, Plan, RelationKind, RelationMeta,
@@ -169,15 +168,14 @@ fn read_cursor(mut cursor: impl Cursor, out: &ResultSet, cancel: &CancellationTo
         specs.push(ColSpec { name: if name.is_empty() { format!("column_{i}") } else { name }, db_type: type_name(t), kind: kind_of(t) });
     }
     let descs = (0..n).map(|_| BufferDesc::WText { max_str_len: MAX_TEXT });
-    #[allow(deprecated)]
-    let buffer = ColumnarAnyBuffer::from_descs(BATCH_ROWS, descs);
+    let buffer = ColumnarDynBuffer::from_descs(BATCH_ROWS, descs);
     let mut block = cursor.bind_buffer(buffer).map_err(odbc_err)?;
     let mut writer = BatchWriter::new(out, &specs);
     while let Some(batch) = block.fetch().map_err(odbc_err)? {
         if cancel.is_cancelled() {
             bail!("query cancelled");
         }
-        let columns: Vec<_> = (0..n as usize).map(|c| batch.column(c).as_w_text_view()).collect();
+        let columns: Vec<_> = (0..n as usize).map(|c| batch.column(c).as_wide_text()).collect();
         for row in 0..batch.num_rows() {
             let values = columns.iter().zip(&numeric).map(|(col, numeric)| match col.as_ref().and_then(|c| c.get(row)) {
                 None => Val::Null,
