@@ -30,7 +30,7 @@ arrow = { version = "60", default-features = false, features = ["csv", "ipc", "j
 chrono = "0.4"
 uuid = { version = "1", features = ["v4"] }
 tracing = "0.1"
-parking_lot = "0.12"
+parking_lot = "0.13"
 dirs = "6"
 
 # Dev builds: line tables only for our crates (backtraces keep file:line) and
