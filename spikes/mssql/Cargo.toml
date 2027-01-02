@@ -1,0 +1,15 @@
+[package]
+name = "spike-mssql"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+mssql-rs = "0.5"
+mssql-tds = "0.5"
+tiberius-ng = { version = "0.13.2", default-features = false, features = ["tds73", "rustls"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "net"] }
+tokio-util = { version = "0.7", features = ["compat"] }
+futures-util = "0.3"

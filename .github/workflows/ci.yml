@@ -1,242 +1,288 @@
 name: CI
 
+# Pull requests, and every push to develop and main: a tag is only released
+# when the push run of its commit is green (release.yml).
+#
+# Caches are written only by those pushes. GitHub lets a pull request read the
+# caches of its base branch, but not the ones of other pull requests.
 on:
   push:
-    branches: [main, master]
+    branches: [main, develop]
   pull_request:
 
 permissions:
   contents: read
-  pull-requests: read
 
-# A new push to a PR supersedes its previous run. Main runs are keyed by commit
-# and never cancelled, because each tagged commit needs its own successful run.
+# Each push has its own group: in a shared one, GitHub cancels a waiting run when
+# another arrives, and that commit could not be released.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.sha }}
+  group: ci-${{ github.ref }}-${{ github.event_name == 'push' && github.sha || 'pr' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_BUILD_JOBS: "4"
+  # Runners start from a clean checkout: incremental data only grows the cache.
+  CARGO_INCREMENTAL: "0"
+
 jobs:
-  verify-ts:
-    name: Typecheck, lint, tests and coverage
+  # A pull request that touches only documentation skips the Rust jobs. Pushes
+  # never skip: a release needs the result for its own commit.
+  changes:
+    name: What changed
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    permissions:
+      pull-requests: read
+    outputs:
+      rust: ${{ steps.files.outputs.rust }}
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: gradle/actions/wrapper-validation@0b6dd653ba04f4f93bf581ec31e66cbd7dcb644d # v4
-
-      - name: Setup Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          run_install: true
-
-      - name: Verify
-        run: python3 scripts/verify-push.test.py && node --test scripts/*.test.mjs && pnpm -r typecheck && pnpm -r lint && pnpm test:coverage
-
-      # Installer builds run only at release or when packaging changes, so bundle
-      # the frontend here to catch Vite failures before tagging.
-      - name: Build desktop frontend
-        run: pnpm --filter desktop build
-
-      - name: Upload TypeScript coverage
-        uses: actions/upload-artifact@v4
-        with:
-          name: typescript-coverage
-          path: |
-            apps/desktop/coverage/lcov.info
-            packages/*/coverage/lcov.info
-          if-no-files-found: error
-
-      - name: Reject mutable Actions in release workflow
-        shell: bash
+      - id: files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
-          if rg --pcre2 -n '^\s*uses:\s*[^@\s]+@(?![0-9a-f]{40}(?:\s|$|#))' .github/workflows/release.yml .github/workflows/release-beta.yml .github/workflows/release-cache.yml; then
-            echo "Release workflow actions must be pinned to a full commit SHA." >&2
-            exit 1
+          rust=true
+          if [[ "$EVENT" == pull_request ]]; then
+            files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)')
+            # Markdown elsewhere can be compiled in (the MCP skills), so only these count.
+            if [[ -n "$files" ]] && ! grep -qvE '^(docs|website|apps/docs)/|^[^/]+\.md$' <<< "$files"; then rust=false; fi
           fi
+          echo "rust=$rust" | tee -a "$GITHUB_OUTPUT"
 
-      - name: Validate Oracle backend build
-        run: pnpm --filter @omni-sql/backend build:validate
-
-  cargo-check:
-    name: cargo check (Tauri shell)
-    # On main, the SonarCloud job compiles the crate and its tests with
-    # cargo llvm-cov, which already covers this check. PRs keep it for fast
-    # feedback and for fork PRs, where SonarCloud does not run.
-    if: github.event_name != 'push' || github.ref != format('refs/heads/{0}', github.event.repository.default_branch)
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+  # The whole workspace, app included (GPUI), on the main desktop target.
+  windows-clippy:
+    name: Clippy (Windows, whole workspace)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Install system deps (Tauri Linux build deps)
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
-            librsvg2-dev patchelf libssl-dev
-
+      - uses: actions/checkout@v7
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache cargo
-        uses: actions/cache@v4
+        run: rustup show active-toolchain
+      - name: Restore cargo cache
+        id: cache
+        uses: actions/cache/restore@v6
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            apps/desktop/src-tauri/target
-          key: cargo-check-${{ runner.os }}-${{ hashFiles('apps/desktop/src-tauri/Cargo.lock', 'apps/desktop/src-tauri/Cargo.toml') }}
+            target
+          key: cargo-windows-clippy-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: cargo-windows-clippy-
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      # Part of the package; here so that a dependency does not stop a release.
+      - name: Third-party licenses
+        shell: pwsh
+        run: ./scripts/third-party-licenses.ps1 -Out "$env:RUNNER_TEMP/THIRD-PARTY-LICENSES.txt"
+      - name: Save cargo cache
+        if: github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ steps.cache.outputs.cache-primary-key }}
 
-      - name: cargo check
-        run: cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml
-
-  integration:
-    name: Real database integration
-    # Release tags require this CI run to succeed, so integration runs once per
-    # main commit instead of again at release time. PRs skip it to save runners.
-    if: github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
-    runs-on: ubuntu-22.04
-    timeout-minutes: 90
-    env:
-      CARGO_BUILD_JOBS: "2"
+  windows-tests:
+    name: Tests (Windows, whole workspace)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Setup Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          run_install: true
-
+      - uses: actions/checkout@v7
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Setup Java
-        uses: actions/setup-java@v4
+        run: rustup show active-toolchain
+      - name: Restore cargo cache
+        id: cache
+        uses: actions/cache/restore@v6
         with:
-          distribution: temurin
-          java-version: "21"
-
-      - name: Install native dependencies
-        run: sudo apt-get update && sudo apt-get install --no-install-recommends -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev patchelf libssl-dev libayatana-appindicator3-dev unixodbc-dev
-
-      - name: Run database integration
-        run: bash scripts/integration-release.sh
-
-      - name: Preserve integration evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: integration-${{ github.sha }}
-          path: artifacts/release-integration
-          if-no-files-found: error
-          retention-days: 14
-
-  sonarcloud:
-    name: SonarCloud analysis
-    needs: verify-ts
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    # Fork PRs cannot receive repository secrets. Keep the scan out of those
-    # runs rather than changing the workflow to pull untrusted code with a token.
-    if: >-
-      (github.event_name == 'push' &&
-       github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) ||
-      (github.event_name == 'pull_request' &&
-       github.event.pull_request.head.repo.full_name == github.repository)
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Install system deps (Tauri Linux build deps)
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
-            librsvg2-dev patchelf libssl-dev
-
-      - name: Validate SonarCloud token
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-windows-tests-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: cargo-windows-tests-
+      - name: Tests
+        # os_keyring writes to the runner's Credential Manager (fresh slot, removed after).
         env:
-          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
-        run: |
-          if [[ -z "$SONAR_TOKEN" ]]; then
-            echo "SONAR_TOKEN repository secret is required for SonarCloud analysis." >&2
-            exit 1
-          fi
-
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
+          OMNI_SQL_OS_KEYRING: "1"
+        run: cargo test --workspace
+      - name: Save cargo cache
+        if: github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
         with:
-          components: llvm-tools-preview
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ steps.cache.outputs.cache-primary-key }}
 
-      - name: Setup Rust coverage tools
+  # The core crates on Linux (the MCP local endpoint uses a Unix socket here).
+  linux-core:
+    name: Core crate tests (Linux)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install native dependencies
+        run: sudo apt-get update && sudo apt-get install --no-install-recommends -y unixodbc-dev
+      - name: Setup Rust
+        run: rustup show active-toolchain
+      - name: Restore cargo cache
+        id: cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-linux-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: cargo-linux-
+      - name: Install cargo-llvm-cov
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-llvm-cov
-
-      # Without this, every coverage run recompiles all instrumented Rust
-      # dependencies (most of the job's ~20 minutes). cargo llvm-cov only cleans
-      # workspace artifacts, so cached dependencies stay valid. Main saves the
-      # cache and PRs restore it.
-      - name: Cache instrumented Rust build
-        uses: actions/cache@v4
+      - name: Tests with coverage
+        # No Secret Service on the runner: secrets go to a throwaway file.
+        env:
+          OMNI_SQL_DEV_KEYRING_FILE: ${{ runner.temp }}/keyring.json
+        run: |
+          rustup component add llvm-tools-preview
+          cargo llvm-cov --locked --no-report -p omni-core -p omni-sql -p omni-store -p omni-drivers -p omni-analysis -p omni-engine -p omni-mcp
+      - name: Coverage gate
+        # Line coverage of the core crates (unit and in-process tests; the live
+        # database tests do not run here). Raise the floor as coverage grows.
+        run: |
+          cargo llvm-cov report --lcov --output-path lcov.info
+          cargo llvm-cov report --summary-only --fail-under-lines 65
+      - name: Preserve coverage report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-${{ github.sha }}
+          path: lcov.info
+          if-no-files-found: warn
+      - name: Save cargo cache
+        if: github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            apps/desktop/src-tauri/target/llvm-cov-target
-          key: cargo-llvm-cov-${{ runner.os }}-${{ hashFiles('apps/desktop/src-tauri/Cargo.lock', 'apps/desktop/src-tauri/Cargo.toml') }}
-          restore-keys: cargo-llvm-cov-${{ runner.os }}-
+            target
+          key: ${{ steps.cache.outputs.cache-primary-key }}
 
-      - name: Setup Node
-        uses: actions/setup-node@v4
+  # The real macOS Keychain, including a password written as the previous app did.
+  # Each keyring call in the test fails after 60 s, so a Keychain dialog shows up
+  # as a failure instead of a hang.
+  macos-keyring:
+    name: OS keyring (macOS)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - name: Setup Rust
+        run: rustup show active-toolchain
+      - name: Restore cargo cache
+        id: cache
+        uses: actions/cache/restore@v6
         with:
-          node-version: "22"
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-macos-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: cargo-macos-
+      - name: Build the keyring tests
+        run: cargo test --locked -p omni-store --test os_keyring --no-run
+      - name: Unlocked keychain
+        # A throwaway default keychain, so no dialog can ask for the login one.
+        run: |
+          security create-keychain -p ci omni-ci.keychain
+          security list-keychains -d user -s omni-ci.keychain
+          security default-keychain -s omni-ci.keychain
+          security unlock-keychain -p ci omni-ci.keychain
+          security set-keychain-settings omni-ci.keychain
+      - name: Keyring tests
+        timeout-minutes: 5
+        env:
+          OMNI_SQL_OS_KEYRING: "1"
+          OMNI_SQL_KEYCHAIN_PASSWORD: ci
+        run: cargo test --locked -p omni-store --test os_keyring -- --nocapture
+      - name: Save cargo cache
+        if: github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ steps.cache.outputs.cache-primary-key }}
 
+  jvm:
+    name: JDBC bridge (Kotlin)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: gradle/actions/wrapper-validation@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
       - name: Setup Java
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "21"
           cache: gradle
-      - name: Download TypeScript coverage
-        uses: actions/download-artifact@v4
-        with:
-          name: typescript-coverage
-          path: .
-      - name: Generate JVM and Rust coverage (including S3 integration)
-        run: bash scripts/coverage-native.sh
+      - name: Test and build the jar
+        working-directory: services/jvm-sidecar
+        run: ./gradlew --no-daemon test jar
 
-      - name: Cache SonarCloud packages
-        uses: actions/cache@v4
+  integration:
+    name: Real database integration
+    # Heavy, so only on main and on the pull request that takes develop to it.
+    # Betas use the run published by scripts/integration-native.sh --publish.
+    if: >-
+      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'pull_request' && github.base_ref == 'main' && github.head_ref == 'develop' &&
+      github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install native dependencies
+        # msodbcsql18: the ODBC live test runs against the SQL Server fixture,
+        # as it does on Windows with the bundled "SQL Server" driver.
+        run: |
+          sudo apt-get update
+          if ! apt-cache show msodbcsql18 > /dev/null 2>&1; then
+            curl -fsSL https://packages.microsoft.com/config/ubuntu/22.04/packages-microsoft-prod.deb -o "$RUNNER_TEMP/packages-microsoft-prod.deb"
+            sudo dpkg -i "$RUNNER_TEMP/packages-microsoft-prod.deb"
+            sudo apt-get update
+          fi
+          sudo ACCEPT_EULA=Y apt-get install --no-install-recommends -y unixodbc-dev msodbcsql18
+      - name: Setup Rust
+        run: rustup show active-toolchain
+      - name: Setup Java
+        uses: actions/setup-java@v6
         with:
-          path: ~/.sonar/cache
-          key: ${{ runner.os }}-sonar
-          restore-keys: ${{ runner.os }}-sonar
-
-      - name: SonarCloud scan
-        uses: SonarSource/sonarqube-scan-action@v6
-        with:
-          # Scanner 7.2 bundles Java 17, which SonarCloud stopped accepting in
-          # July 2026. Scanner 8.1 bundles the required Java 21 runtime.
-          scannerVersion: 8.1.0.6389
-          # Java 21 is provisioned above. Reuse it instead of asking the scanner
-          # bootstrap API to download another JRE before analysis.
-          args: >-
-            -Dsonar.qualitygate.wait=true
-            -Dsonar.scanner.skipJreProvisioning=true
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+      - name: Run database integration
+        # No Secret Service on the runner: secrets go to a throwaway file.
         env:
-          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          OMNI_SQL_DEV_KEYRING_FILE: ${{ runner.temp }}/keyring.json
+          OMNI_SQL_ODBC_CONNECTION: "DRIVER={ODBC Driver 18 for SQL Server};SERVER=127.0.0.1,1433;DATABASE=master;TrustServerCertificate=yes"
+        run: bash scripts/integration-native.sh
+      - name: Preserve integration evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: integration-${{ github.sha }}
+          path: artifacts/integration
+          if-no-files-found: warn

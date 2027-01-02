@@ -39,6 +39,15 @@ CREATE TABLE order_items (
     FOREIGN KEY (product_id) REFERENCES products(id)
 );
 
+-- ── Comentários (dica no cabeçalho do grid e na barra de status) ──
+
+ALTER TABLE customers COMMENT = 'Clientes cadastrados',
+    MODIFY name VARCHAR(100) NOT NULL COMMENT 'Nome completo do cliente',
+    MODIFY email VARCHAR(200) NOT NULL COMMENT 'E-mail único, usado no login',
+    MODIFY city VARCHAR(100) COMMENT 'Cidade de entrega';
+ALTER TABLE orders MODIFY total DECIMAL(12, 2) COMMENT 'Valor total do pedido em reais';
+ALTER TABLE products MODIFY price DECIMAL(10, 2) NOT NULL COMMENT 'Preço unitário em reais';
+
 -- ── Dados ──
 
 INSERT INTO customers (name, email, city) VALUES

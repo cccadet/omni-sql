@@ -1,7 +1,7 @@
 blank_issues_enabled: false
 contact_links:
   - name: Documentation
-    url: https://github.com/cccadet/omni-sql#documentation
+    url: https://cccadet.github.io/omni-sql/docs/
     about: Check connection, troubleshooting, MCP, build, and architecture guides first.
   - name: Security vulnerability
     url: https://github.com/cccadet/omni-sql/security/advisories/new

@@ -1,0 +1,10 @@
+[package]
+name = "spike-keyring"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+keyring = "4.2"

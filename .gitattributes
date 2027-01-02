@@ -1,2 +1,4 @@
 .githooks/* text eol=lf
 scripts/*.sh text eol=lf
+# Signed fixtures: byte-exact on every checkout.
+apps/omni-sql/tests/fixtures/** -text

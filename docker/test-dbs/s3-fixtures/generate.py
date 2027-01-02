@@ -1,4 +1,4 @@
-"""Create small, real CSV, Parquet, Delta and Iceberg tables in test MinIO."""
+"""Create small, real CSV, Parquet, Delta, Iceberg and DuckLake tables in test MinIO."""
 
 import io
 import os
@@ -6,6 +6,7 @@ import time
 from urllib.parse import urlparse
 
 import boto3
+import duckdb
 import pyarrow as pa
 import pyarrow.parquet as pq
 from deltalake import write_deltalake
@@ -88,4 +89,33 @@ s3.copy_object(
     CopySource={"Bucket": metadata.netloc, "Key": metadata.path.lstrip("/")},
     Key="iceberg/orders/metadata/current.metadata.json",
 )
-print("S3 fixtures ready: CSV, Parquet, Delta, Iceberg, second bucket")
+
+# DuckLake: DuckDB catalog file at ducklake/omni.ducklake, data under ducklake/data/.
+# Written with the DuckDB version the app links, so the catalog format matches.
+for page in s3.get_paginator("list_objects_v2").paginate(Bucket=BUCKET, Prefix="ducklake/"):
+    keys = [{"Key": item["Key"]} for item in page.get("Contents", [])]
+    if keys:
+        s3.delete_objects(Bucket=BUCKET, Delete={"Objects": keys})
+lake_catalog = "/tmp/omni.ducklake"
+for leftover in (lake_catalog, lake_catalog + ".wal"):
+    if os.path.exists(leftover):
+        os.remove(leftover)
+endpoint = urlparse(ENDPOINT)
+lake = duckdb.connect()
+lake.execute("LOAD httpfs; LOAD ducklake;")
+lake.execute(
+    f"CREATE SECRET (TYPE s3, KEY_ID '{ACCESS_KEY}', SECRET '{SECRET_KEY}', REGION '{REGION}', "
+    f"ENDPOINT '{endpoint.netloc}', URL_STYLE 'path', USE_SSL {str(endpoint.scheme == 'https').lower()})"
+)
+# No data inlining: small inserts would stay in the catalog, with no Parquet file
+# under DATA_PATH for the app's table listing (ducklake_list_files) to find.
+lake.execute(
+    f"ATTACH 'ducklake:{lake_catalog}' AS lake "
+    f"(DATA_PATH 's3://{BUCKET}/ducklake/data/', DATA_INLINING_ROW_LIMIT 0)"
+)
+lake.execute("CREATE TABLE lake.main.orders AS SELECT * FROM data")
+lake.execute("DETACH lake")
+lake.close()
+s3.upload_file(lake_catalog, BUCKET, "ducklake/omni.ducklake")
+
+print("S3 fixtures ready: CSV, Parquet, Delta, Iceberg, DuckLake, second bucket")

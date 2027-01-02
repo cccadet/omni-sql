@@ -5,8 +5,9 @@ The repository must have **Settings → Pages → Source → GitHub Actions** en
 
 Live site: https://cccadet.github.io/omni-sql/
 
-Keep feature descriptions aligned with the root README and `docs/`. Download
-links use `releases/latest` so they follow the current published release.
+Keep feature descriptions aligned with the root README (and its `pt-BR` and
+`zh-CN` versions) and `docs/`. Download links open `releases/latest`, the newest
+stable version.
 Changes under `website/` pushed to `main` automatically deploy through the Pages
 workflow; verify the workflow and live page after publishing.
 
@@ -15,17 +16,17 @@ at `/omni-sql/docs/` (see [Development](../docs/DEVELOPMENT.md#documentation-sit
 Links from this page to the docs use those site paths; the Portuguese page links
 to `/omni-sql/docs/pt/`.
 
-The page leads with the PostgreSQL + CSV local-analysis example in `docs/demo/`.
-Its result table repeats that example's fictional data; it is not a live database
-connection. Keep both aligned when changing the demo. The three primary benefits
-are file analysis, local joins, and contextual SQL editing. Secondary capabilities
-and import/export limits follow below the demonstration.
+The page leads with a capture of the app. The local-analysis section shows the
+example in `docs/demo/`; keep its steps and its final sentence aligned with that
+demo.
 
-Assets are served from `website/assets/` so each Pages deployment contains its
-own images. `local-analysis-join.png` is copied from the real demo capture in
-`docs/images/release-visuals/`; the logo and favicon come from the repository root.
-Update these copies together with their sources. The screenshot illustrates the
-demo workflow rather than promising an exact match to every subsequent release.
+Images are served from `website/assets/` so each Pages deployment contains its
+own. The ones in `assets/app/` are copies: change the sources in
+`docs/images/app/` and run `bash scripts/build-visuals.sh`, which rebuilds the GIF
+and the social card (`og:image`) and updates the copies. The logo, also
+the favicon, is a copy of the app's icon (`apps/omni-sql/assets/omni-sql.svg`), as
+is `omni-sql.svg` in the repository root. `node scripts/visuals/database-icons.mjs`
+exports the database icons of the root README from the app.
 
 Preview with a static server rooted at `website/` (for example,
 `python -m http.server 8080 --directory website`). Before publishing, check mobile
@@ -43,20 +44,13 @@ entry page, falling back to English. The header's English / Português links use
 `?lang=` to select and save a manual preference in localStorage. That choice wins
 on later visits to `/`. Direct `/pt/` links remain Portuguese. When storage is
 blocked, explicit language links and browser detection still work, but choices
-cannot persist. The demo screenshot and linked guides retain their source language.
+cannot persist. Captures and linked guides stay in English.
 
-Run the language-routing checks with `node --test scripts/website-language.test.mjs`
-and lint with `pnpm exec eslint website/language.js scripts/website-language.test.mjs`.
+Run the language-routing checks with `node --test scripts/website-language.test.mjs`.
 
 ## Feature sections
 
-Both homepages group the features at `#features`, with a four-link section index,
-the local-analysis walkthrough, and separate visual blocks for SQL editing,
-results, MongoDB, imports, S3, and MCP. Keep matching section IDs in both languages
-so automatic language navigation can preserve deep links.
-
-`assets/features/` mirrors the existing CTE and MCP captures in `docs/images/`
-and the query-result/import captures in `docs/images/release-visuals/`. These are
-illustrations of the workflows, not a guarantee of exact current toolbar layout.
-MongoDB Extended JSON and S3 SQL are labeled illustrative examples, not app
-screenshots. The feature index and code examples also work without JavaScript.
+Both pages group the features at `#features`, with a four-link index, and separate
+blocks for SQL editing, results, local analysis, MongoDB, S3 and MCP. Keep the
+section IDs equal in both languages so the automatic language redirect preserves
+deep links. With reduced motion, the GIF is replaced by its final capture.
