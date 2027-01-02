@@ -18,7 +18,8 @@
 
 Send the log file with your report: **☰ → Show log file**, or
 `%APPDATA%\omni-sql\logs\omni-sql.log` if the window does not open
-(`~/Library/Application Support/omni-sql/logs/omni-sql.log` on macOS). It stays on
+(`~/Library/Application Support/omni-sql/logs/omni-sql.log` on macOS,
+`~/.local/share/omni-sql/logs/omni-sql.log` on Linux). It stays on
 your computer until you send it, and takes at most two files of 1 MB.
 
 - It has the version, when the app started and closed, the app's own warnings

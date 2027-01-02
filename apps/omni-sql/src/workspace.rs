@@ -415,7 +415,7 @@ impl Workspace {
     }
 
     /// Downloads and verifies the installer, starts it and quits; the
-    /// installer starts the app again. A portable copy and macOS open the release page.
+    /// installer starts the app again. A portable copy, macOS and Linux open the release page.
     fn install_update(&mut self, update: crate::update::Update, window: &mut Window, cx: &mut Context<Self>) {
         if crate::update::by_hand() {
             cx.open_url(&crate::update::release_page(&update.version));

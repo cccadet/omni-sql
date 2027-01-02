@@ -13,9 +13,8 @@ connections [from DBeaver](CONNECTIONS.md).
 
 ## Does it work on Linux or macOS?
 
-On macOS, yes, in beta: see [Installation](INSTALL.md#macos). There is no package
-for Linux. You can build from source, but the window has not been built there
-yet. See [Building](BUILDING.md).
+Yes, in beta: a disk image for [macOS](INSTALL.md#macos) and a `.deb` package for
+[Ubuntu and Debian](INSTALL.md#linux).
 
 ## Does completion use AI?
 
