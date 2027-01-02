@@ -4,14 +4,13 @@
 
 <h1 align="center">omni-sql</h1>
 
-<p align="center">Uma IDE SQL nativa para Windows. Escreva consultas com um autocomplete que conhece o seu esquema<br />e combine os resultados com arquivos do seu computador. Gratuita, de código aberto e sem conta.</p>
-
-```powershell
-winget install cccadet.omni-sql
-```
+<p align="center">Uma IDE SQL nativa para Windows, com macOS e Linux em beta. Escreva consultas com um autocomplete que conhece o seu esquema<br />e combine os resultados com arquivos do seu computador. Gratuita, de código aberto e sem conta.</p>
 
 <p align="center">
   <a href="https://github.com/cccadet/omni-sql/releases/latest"><strong>Baixar para Windows</strong></a> ·
+  <strong>Microsoft Store</strong> (em breve) ·
+  <a href="docs/INSTALL.md#macos"><strong>macOS</strong></a> (beta) ·
+  <a href="docs/INSTALL.md#linux"><strong>Linux</strong></a> (beta) ·
   <a href="https://cccadet.github.io/omni-sql/docs/">Documentação (em inglês)</a> ·
   <a href="#bancos-de-dados">Bancos de dados</a>
 </p>
@@ -70,11 +69,18 @@ ODBC (experimental). [O que funciona em cada um](docs/DATABASE-SUPPORT.md)
 
 ## Instalação
 
-O omni-sql funciona no Windows 10 e 11 (x64). Use o comando do WinGet acima ou baixe
-o instalador ou o zip portátil na
-[versão mais recente](https://github.com/cccadet/omni-sql/releases/latest). Há também
-uma [versão beta para macOS](docs/INSTALL.md#macos). Atualizações, avisos de segurança e outros sistemas estão no
-[guia de instalação](docs/INSTALL.md).
+- **Windows 10 e 11 (x64):** use o comando do WinGet abaixo, ou o
+  [instalador ou o zip portátil](https://github.com/cccadet/omni-sql/releases/latest).
+  **Em breve** na Microsoft Store, assinado e atualizado pela Microsoft.
+- **macOS 12 ou mais novo (beta):** [imagem de disco](docs/INSTALL.md#macos) para Apple Silicon ou Intel.
+- **Ubuntu 22.04 ou mais novo e Debian 12 (x64, beta):** [pacote `.deb`](docs/INSTALL.md#linux).
+
+```powershell
+winget install cccadet.omni-sql
+```
+
+Os pacotes para Windows ainda não têm assinatura digital, então o Windows pode exibir um
+aviso. As atualizações estão no [guia de instalação](docs/INSTALL.md).
 
 O omni-sql é recente: experimente com dados de desenvolvimento antes de usar em um
 banco importante.

@@ -445,8 +445,8 @@ Para o fim:
     `omni-sql-mcp --standalone` em `crates/omni-mcp` (sem GPUI), com as mesmas
     ferramentas e instruções do servidor do app (o mesmo `tool_router`) e toda
     chamada respondendo `unavailable`; `crates/omni-mcp/Dockerfile` (Debian,
-    DuckDB pré-compilado). Ver `docs/MCP.md`, "Standalone mode". Falta apontar
-    o Glama para o novo caminho do Dockerfile.
+    DuckDB pré-compilado). Ver `docs/MCP.md`, "Standalone mode". O Glama
+    usa passos de build próprios, registrados nessa mesma seção.
 21. Quando a versão sair: aviso no app explicando que o cliente MCP precisa
     ser reconfigurado para `omni-sql mcp`. **Feito (2026-12-19):** na primeira
     abertura depois de importar os dados do app anterior, um diálogo mostra a
@@ -531,6 +531,11 @@ Para o fim:
     certificado da Apple nem notarização; a atualização abre a página da
     versão. unixODBC compilado do fonte e a biblioteca oficial do DuckDB vão
     dentro do app.
+    **App no Linux (2026-12-31):** pacote `.deb` x64, pedido pelo usuário para
+    a 1.0.0 (`scripts/package-linux.sh`, testado pelo
+    `scripts/test-linux-package.sh` no `release.yml` em Ubuntu 22.04 e 24.04 e
+    Debian 12, em X11 e Wayland). Compilado no Ubuntu 22.04 por causa da glibc;
+    a atualização abre a página da versão.
 ## Ordem das etapas pendentes
 
 Decidida pelo usuário em 2026-12-16: o layout fica por último; o teste de

@@ -2,10 +2,12 @@ version: 2
 
 # Weekly grouped version updates. Security updates are raised separately by
 # Dependabot alerts and are not limited by these groups or schedules.
+# Work branches and PRs go to `develop`; `main` only receives `develop`.
 updates:
   # npm: only the documentation site (apps/docs) and the website.
   - package-ecosystem: npm
     directory: /
+    target-branch: develop
     schedule:
       interval: weekly
       day: monday
@@ -16,10 +18,16 @@ updates:
 
   - package-ecosystem: cargo
     directory: /
+    target-branch: develop
     schedule:
       interval: weekly
       day: monday
     open-pull-requests-limit: 3
+    ignore:
+      # DuckDB 2.0.1 and later wait for the community `mongo` extension built for
+      # the same version (see crates/omni-analysis/Cargo.toml).
+      - dependency-name: duckdb
+        versions: [">=1.20001.0"]
     groups:
       cargo-minor-patch:
         update-types: [minor, patch]
@@ -28,6 +36,7 @@ updates:
   # Dependabot alerts) does not see it; version updates are its only coverage.
   - package-ecosystem: gradle
     directory: /services/jvm-sidecar
+    target-branch: develop
     schedule:
       interval: weekly
       day: monday
@@ -38,6 +47,7 @@ updates:
 
   - package-ecosystem: github-actions
     directory: /
+    target-branch: develop
     schedule:
       interval: monthly
     groups:

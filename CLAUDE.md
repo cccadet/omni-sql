@@ -51,6 +51,8 @@ UI awaits engine futures and receives events through channels.
 Detail: `docs/NATIVE_ARCHITECTURE.md` (decisions, per-feature notes, pending
 steps; Portuguese), `docs/ARCHITECTURE.md`, `docs/MCP.md`, `docs/MONGODB.md`;
 index in `docs/README.md`. The migration plan is `docs/RUST_MIGRATION.md`.
+Work left for the next versions is in `PENDENCIAS.md` (Portuguese): read it before
+planning a release, add what is postponed, and remove what is done.
 
 ## Commands
 
@@ -115,10 +117,10 @@ Read [docs/TESTING.md](docs/TESTING.md) before push validation or changing CI.
   `cargo llvm-cov` line-coverage floor), the OS keyring on Windows and macOS and the
   Kotlin tests. CI on `main`, and on the PR to it, adds real database integration; evidence in
   `artifacts/integration` is uploaded even on failure.
-- Releases are for Windows and macOS (beta), by `.github/workflows/release.yml`
+- Releases are for Windows, macOS and Linux (both beta), by `.github/workflows/release.yml`
   (separate from CI) on a `vX.Y.Z` or `vX.Y.Z-beta.N` tag: NSIS installer, portable zip,
   signed `latest.json` for the in-app updater (`apps/omni-sql/src/update.rs`),
-  WinGet; a `.dmg` per processor for macOS, without an Apple certificate. The workspace version must equal the tag; see `docs/BUILDING.md`.
+  WinGet; a `.dmg` per processor for macOS, without an Apple certificate; a `.deb` for Linux. The workspace version must equal the tag; see `docs/BUILDING.md`.
   A beta needs, for the tagged commit, green CI on `develop` and the result of
   `bash scripts/integration-native.sh --publish`.
 - Before tagging, commit `docs/releases/vX.Y.Z.md`

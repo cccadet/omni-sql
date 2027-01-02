@@ -4,14 +4,13 @@
 
 <h1 align="center">omni-sql</h1>
 
-<p align="center">A native SQL IDE for Windows. Write queries with completion that knows your schema,<br />and join the results with files on your computer. Free and open source, no account.</p>
-
-```powershell
-winget install cccadet.omni-sql
-```
+<p align="center">A native SQL IDE for Windows, with macOS and Linux in beta. Write queries with completion that knows your schema,<br />and join the results with files on your computer. Free and open source, no account.</p>
 
 <p align="center">
   <a href="https://github.com/cccadet/omni-sql/releases/latest"><strong>Download for Windows</strong></a> ·
+  <strong>Microsoft Store</strong> (coming soon) ·
+  <a href="docs/INSTALL.md#macos"><strong>macOS</strong></a> (beta) ·
+  <a href="docs/INSTALL.md#linux"><strong>Linux</strong></a> (beta) ·
   <a href="https://cccadet.github.io/omni-sql/docs/">Documentation</a> ·
   <a href="#databases">Databases</a>
 </p>
@@ -70,11 +69,18 @@ CSV, Excel, JSON, Parquet and S3 work too, and other databases connect through J
 
 ## Install
 
-omni-sql runs on Windows 10 and 11 (x64). Use the WinGet command above, or get the
-installer or the portable zip from the
-[latest release](https://github.com/cccadet/omni-sql/releases/latest). There is also
-a [beta for macOS](docs/INSTALL.md#macos). Upgrades,
-security warnings and other systems are in the [installation guide](docs/INSTALL.md).
+- **Windows 10 and 11 (x64):** use the WinGet command below, or the
+  [installer or the portable zip](https://github.com/cccadet/omni-sql/releases/latest).
+  **Coming soon** to the Microsoft Store, signed and kept up to date by Microsoft.
+- **macOS 12 or later (beta):** a [disk image](docs/INSTALL.md#macos) for Apple silicon or Intel.
+- **Ubuntu 22.04 or later and Debian 12 (x64, beta):** a [`.deb` package](docs/INSTALL.md#linux).
+
+```powershell
+winget install cccadet.omni-sql
+```
+
+The Windows packages are not code-signed yet, so Windows may warn about them. Upgrades
+are in the [installation guide](docs/INSTALL.md).
 
 omni-sql is young: try it with development data before a database that matters.
 
