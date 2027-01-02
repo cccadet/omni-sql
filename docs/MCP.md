@@ -290,6 +290,28 @@ docker build -f crates/omni-mcp/Dockerfile -t omni-sql-mcp .
 docker run -i --rm omni-sql-mcp
 ```
 
+Glama does not read that Dockerfile. It generates its own from the values on the
+server's admin page (Dockerfile tab), so change them there when the build of this
+binary changes. The build there is unoptimized on purpose: the optimized one was
+aborted at 25 minutes, and this binary only lists the tools. Base image
+`debian:trixie-slim`; build steps:
+
+```json
+[
+  "apt-get update && apt-get install -y --no-install-recommends build-essential clang cmake pkg-config unixodbc-dev libssl-dev && rm -rf /var/lib/apt/lists/*",
+  "curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.100.1",
+  "PATH=/root/.cargo/bin:$PATH CARGO_PROFILE_RELEASE_OPT_LEVEL=0 CARGO_PROFILE_RELEASE_CODEGEN_UNITS=256 CARGO_PROFILE_RELEASE_STRIP=true cargo build --release --locked -p omni-mcp --bin omni-sql-mcp",
+  "cp target/release/omni-sql-mcp /usr/local/bin/ && find target/release -name libduckdb.so -exec cp {} /usr/local/lib/ \\; -quit && test -f /usr/local/lib/libduckdb.so && ldconfig",
+  "rm -rf target /root/.cargo/registry"
+]
+```
+
+CMD arguments:
+
+```json
+["mcp-proxy", "--", "/usr/local/bin/omni-sql-mcp", "--standalone"]
+```
+
 ## Coming from v0.28 or earlier
 
 The client configuration changed once and is now fixed: the app's executable and

@@ -51,6 +51,8 @@ UI awaits engine futures and receives events through channels.
 Detail: `docs/NATIVE_ARCHITECTURE.md` (decisions, per-feature notes, pending
 steps; Portuguese), `docs/ARCHITECTURE.md`, `docs/MCP.md`, `docs/MONGODB.md`;
 index in `docs/README.md`. The migration plan is `docs/RUST_MIGRATION.md`.
+Work left for the next versions is in `PENDENCIAS.md` (Portuguese): read it before
+planning a release, add what is postponed, and remove what is done.
 
 ## Commands
 

@@ -17,6 +17,18 @@ Java (for JDBC) and an ODBC driver manager come with omni-sql or with the system
 client. Generic JDBC and ODBC connections still need their database drivers
 (see [Database support](DATABASE-SUPPORT.md)).
 
+## Microsoft Store
+
+**Coming soon:** the Store version is waiting for Microsoft's approval.
+
+Microsoft signs this version, so Windows does not warn about it, and the Store
+updates it. It has no beta versions.
+
+It keeps its own connections, tabs and history, apart from an installed or portable
+copy. When there is one, the first start offers to
+[import its data](CONNECTIONS.md#from-the-installed-app-to-the-microsoft-store-version),
+saved passwords included. **Uninstalling the Store version deletes its data.**
+
 ## Installer and portable copy
 
 Download and run `omni-sql_<version>_x64-setup.exe` from the release. It installs
@@ -98,7 +110,9 @@ first start shows the `mcpServers` entry to use (see [MCP](MCP.md)).
 ## Where data is stored
 
 Connections and passwords are shared between an installed and a portable copy
-on the same account.
+on the same account. The Microsoft Store version keeps the first three in
+`%LOCALAPPDATA%\Packages\<its package>\LocalState\omni-sql` instead, and its
+passwords under `dev.omnisql.store`.
 
 | Data | Windows | macOS | Linux |
 | --- | --- | --- | --- |
