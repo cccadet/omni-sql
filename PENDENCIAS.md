@@ -1,5 +1,13 @@
 # Pendências para as próximas versões
 
+## Microsoft Store: trocar o "em breve" pelo link
+
+Os três README, o site (inglês e português), `docs/INSTALL.md`, `docs/README.md` e
+`apps/docs/content/index.mdx` dizem que a versão da Store sai em breve. Quando ela
+for publicada, colocar a Store como download principal do Windows, com o link
+`https://apps.microsoft.com/detail/9PF4NQLD6DF6`. Os textos prontos estão no commit
+`fd67a15`.
+
 ## Microsoft Store: página em chinês
 
 O app tem a interface em chinês e o pacote declara `zh-CN`, mas a página da Store
